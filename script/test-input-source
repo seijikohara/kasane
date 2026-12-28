@@ -1,0 +1,71 @@
+#!/bin/bash
+set -uo pipefail
+cd "$(dirname "$0")/.."
+readonly bundle="io.github.seijikohara.inputmethod.Kasane"
+readonly output="${1:-target/input-source}"
+mkdir -p "$output"
+tool="$output/tool"
+swiftc -O -o "$tool" script/input-source/tool.swift || exit 1
+
+sw_vers
+script/install; echo "install exit $?"
+sleep 2
+"$tool" list ""
+"$tool" select "$bundle.Japanese"; echo "select exit $?"
+sleep 3
+"$tool" current
+pgrep -fl Kasane
+
+step=0
+shot() { step=$((step + 1)); screencapture -x "$output/$(printf %02d "$step")-$1.png"; }
+keys() { osascript - "$1" <<'S'
+on run argv
+  tell application "System Events"
+    repeat with c in characters of (item 1 of argv)
+      keystroke (c as text)
+      delay 0.06
+    end repeat
+  end tell
+end run
+S
+}
+code() { osascript -e "tell application \"System Events\" to key code $1"; sleep 0.3; }
+textedit() { osascript -e 'tell application "System Events" to get value of text area 1 of scroll area 1 of window 1 of process "TextEdit"'; }
+
+: > "$output/document.txt"
+open -a TextEdit "$output/document.txt"
+sleep 5
+osascript -e 'tell application "System Events" to set frontmost of process "TextEdit" to true'
+sleep 1
+"$tool" select "$bundle.Japanese"; sleep 1; "$tool" current
+shot textedit
+keys "kyouhaiitenkidesu"; sleep 4
+echo "1 入力中: $(textedit)"; shot typing
+code 36; echo "1 確定: $(textedit)"; pgrep -fl Kasane
+keys "kawanihashiwokakeru"; sleep 1
+echo "2 入力中: $(textedit)"; shot typing2
+code 49; sleep 1; echo "2 変換: $(textedit)"; "$tool" windows Kasane; shot candidates
+code 125; sleep 1; echo "2 次の候補: $(textedit)"; shot next
+code 36; echo "2 確定: $(textedit)"
+code 102; sleep 1; "$tool" current; keys "abc"; echo "3 英数: $(textedit)"
+code 104; sleep 1; "$tool" current; keys "kana"; sleep 1; echo "3 かな: $(textedit)"; code 36; echo "3 確定: $(textedit)"
+
+cat > "$output/page.html" <<'H'
+<!doctype html><meta charset="utf-8"><title>-</title><textarea id="t" rows="8" cols="60" autofocus></textarea>
+<script>const t=document.getElementById("t");t.focus();t.addEventListener("input",()=>{document.title="["+t.value+"]"});</script>
+H
+for app in "Safari" "Google Chrome"; do
+  open -a "$app" "$output/page.html"; sleep 10
+  osascript -e "tell application \"System Events\" to set frontmost of process \"$app\" to true"; sleep 1
+  "$tool" select "$bundle.Japanese"; sleep 1; "$tool" current
+  title() { osascript -e "tell application \"System Events\" to get name of window 1 of process \"$app\""; }
+  shot "browser"
+  keys "kyouhaiitenkidesu"; sleep 2; echo "$app 入力中: $(title)"; shot "browser-typing"
+  code 49; sleep 1; "$tool" windows Kasane; shot "browser-candidates"
+  code 36; echo "$app 確定: $(title)"
+done
+ls -la "$HOME/Library/Application Support/Kasane"
+cp "$HOME/Library/Logs/DiagnosticReports/"*asane* "$output/" 2>/dev/null
+log show --last 6m --predicate 'process == "kasane"' --style compact 2>/dev/null | tail -60 > "$output/kasane.log"
+rm -f "$tool"
+exit 0

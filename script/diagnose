@@ -30,17 +30,14 @@ open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Sec
 if [[ "$("$tool" shows CoreServicesUIAgent "Open Anyway")" == yes ]]; then
   "$tool" push CoreServicesUIAgent "Open Anyway"; sleep 4; look 4-password
 fi
-ps -axo pid,command | grep -iE "auth|security" | grep -v grep | cut -c1-160
-osascript -e 'tell application "System Events" to get name of every process whose frontmost is true'
-osascript -e 'tell application "System Events" to get {name, role description} of every UI element of every window of (every process whose name contains "auth" or name contains "Security")' 2>&1 | cut -c1-1500
-if [[ "$("$tool" shows CoreServicesUIAgent "Move to Trash")" == no ]]; then
-  "$tool" type "$password"; sleep 1; screencapture -x "$output/4b-typed.png"
-fi
-echo "== 設定画面を LaunchServices から開く"
-open "$helper" & sleep 8; look 6-settings
-pkill -x kasane-settings; sleep 1
-echo "== 設定画面の実行ファイルを直接起動する"
-"$helper/Contents/MacOS/kasane-settings" > "$output/direct.log" 2>&1 & sleep 5; look 7-direct
+"$tool" fill coreautha 0 "$administrator"; "$tool" fill coreautha 1 "$password"; screencapture -x "$output/4b-filled.png"
+"$tool" push coreautha OK; sleep 10; look 5-approved
+echo "== 許可した後の入力"
+: > "$output/approved.txt"; open -a TextEdit "$output/approved.txt" & sleep 6
+"$tool" activate TextEdit; "$tool" choose "Hiragana (Kasane)"; "$tool" current; sleep 3; "$tool" type nihongo; sleep 2
+echo "text=$("$tool" text TextEdit)"; look 6-input
+echo "== 入力メニューから設定画面を開く"
+"$tool" choose "設定…"; sleep 6; look 7-settings
 log show --last 3m --style compact --predicate 'process == "syspolicyd" AND (eventMessage CONTAINS[c] "kasane" OR eventMessage CONTAINS "GK")' > "$output/system.log" 2>&1
 grep -iE "kasane|evaluat|scan" "$output/system.log" | cut -c1-260 | tail -40
 exit 0

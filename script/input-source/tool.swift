@@ -7,12 +7,11 @@
 //   current                         選択中の入力ソースの識別子を表示する
 //   shows <アプリ> <文字列>         要素があれば yes、なければ no を表示する
 //   click <アプリ> <文字列> [番号]  要素をクリックする。番号は 0 から数え、-1 は最後を表す
-//   push <アプリ> <文字列>          スクロールの範囲の外にある要素も含めて、ボタンを押す
 //   activate <アプリ>               アプリを手前に表示する
+//   front                           手前のアプリの名前を表示する
 //   text <アプリ>                   複数行の入力欄の内容を表示する。改行を「⏎」で表す
 //   title <アプリ>                  ウィンドウの題名を表示する
 //   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
-//   fill <アプリ> <番号> <英小文字> 1 行の入力欄の内容を置き換える。番号は 0 から数える
 //   type <英小文字>                 キーを順に押す
 //   key <キーコード>                キーを 1 回押す
 //   dump <アプリ>                   すべての要素を表示する。テストの失敗の調査に使う
@@ -115,18 +114,11 @@ let letters: [CGKeyCode] = [
 /// Fn の修飾が次のキーに残り、「e」が絵文字の画面を開く Fn+E になる。
 let keyboard = CGEventSource(stateID: .privateState)
 
-func press(_ code: CGKeyCode, _ modifiers: CGEventFlags = []) {
+func press(_ code: CGKeyCode) {
     for isDown in [true, false] {
-        let event = CGEvent(keyboardEventSource: keyboard, virtualKey: code, keyDown: isDown)
-        event?.flags.formUnion(modifiers)
-        event?.post(tap: .cghidEventTap)
+        CGEvent(keyboardEventSource: keyboard, virtualKey: code, keyDown: isDown)?
+            .post(tap: .cghidEventTap)
         usleep(keyInterval / 2)
-    }
-}
-
-func type(_ text: String) {
-    for scalar in text.unicodeScalars {
-        press(letters[Int(scalar.value - UnicodeScalar("a").value)])
     }
 }
 
@@ -199,33 +191,10 @@ case "click":
         usleep(interval)
     }
     fail("\(argument(1)) に「\(argument(2))」がない")
-case "push":
-    for _ in 0..<attempts {
-        let button = elements(of: argument(1)).map(\.element)
-            .first { role($0) == kAXButtonRole && labels($0).contains(argument(2)) }
-        if let button {
-            activate(argument(1))
-            // ボタンが画面の下にある場合は、ボタンの真上の位置で、上に動くまでスクロールする。
-            let bottom = NSScreen.main!.frame.height - 150
-            for _ in 0..<200 where frame(button).midY > bottom {
-                CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
-                    mouseCursorPosition: CGPoint(x: frame(button).midX - 100, y: bottom - 150),
-                    mouseButton: .left)?.post(tap: .cghidEventTap)
-                CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -60,
-                    wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
-                usleep(keyInterval)
-            }
-            usleep(interval * 2)
-            let frame = frame(button)
-            print("frame \(frame)")
-            click(CGPoint(x: frame.midX, y: frame.midY))
-            exit(0)
-        }
-        usleep(interval)
-    }
-    fail("\(argument(1)) に「\(argument(2))」のボタンがない")
 case "activate":
     activate(argument(1))
+case "front":
+    print(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")
 case "text":
     let area = elements(of: argument(1)).first { role($0.element) == kAXTextAreaRole }
     let text = area.flatMap { attribute($0.element, kAXValueAttribute) as? String } ?? ""
@@ -240,16 +209,10 @@ case "panels":
             && $0[kCGWindowLayer as String] as? Int ?? 0 > 0
     }
     print(panels.count)
-case "fill":
-    let fields = elements(of: argument(1)).map(\.element).filter { role($0) == kAXTextFieldRole }
-    guard let field = fields.dropFirst(Int(argument(2)) ?? 0).first else {
-        fail("\(argument(1)) に入力欄がない")
-    }
-    click(CGPoint(x: frame(field).midX, y: frame(field).midY))
-    press(CGKeyCode(kVK_ANSI_A), .maskCommand)
-    type(argument(3))
 case "type":
-    type(argument(1))
+    for scalar in argument(1).unicodeScalars {
+        press(letters[Int(scalar.value - UnicodeScalar("a").value)])
+    }
 case "key":
     guard let code = CGKeyCode(argument(1)) else { fail("キーコードではない: \(argument(1))") }
     press(code)

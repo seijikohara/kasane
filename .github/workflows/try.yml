@@ -8,38 +8,15 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [macos-15, macos-26, xcode-27]
-    name: Type in ${{ matrix.image }}
-    runs-on: ${{ matrix.image }}
-    timeout-minutes: 25
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: app
-          path: target/app
-          run-id: "52338404713"
-          github-token: ${{ github.token }}
-      - run: ditto -x -k target/app/Kasane-try-arm64.zip target/app
-      - run: script/test-input-source target/app/Kasane.app target/input-source
-        timeout-minutes: 12
-      - run: script/diagnose target/app/Kasane.app target/diagnose
-        if: always()
-        timeout-minutes: 8
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: diagnose-${{ matrix.image }}
-          path: |
-            target/diagnose
-            target/input-source
-          retention-days: 3
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      archive: Kasane-try-arm64.zip
+      version: 0.0.0-1
+      build-number: "1"
+      label: 試験用
+  input-source:
+    needs: build
+    uses: ./.github/workflows/input-source.yml
+    with:
+      archive: Kasane-try-arm64.zip

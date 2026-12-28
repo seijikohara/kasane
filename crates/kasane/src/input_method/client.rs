@@ -135,7 +135,7 @@ impl Client {
             unsafe {
                 msg_send![
                     client,
-                    firstRectForCharacterRange: NSRange::new(start + offset, 0),
+                    firstRectForCharacterRange: NSRange::new(start.saturating_add(offset), 0),
                     actualRange: &raw mut actual
                 ]
             }

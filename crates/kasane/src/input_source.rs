@@ -2,11 +2,15 @@
 //!
 //! 入力ソースの API は Carbon の Text Input Source Services にある。objc2 に対応する
 //! crate がないため、必要な関数だけを宣言する。
+//!
+//! Carbon の関数は、メインスレッドで呼び出す必要がある。公開する関数は、条件を満たす証拠と
+//! して [`MainThreadMarker`] を受け取る。
 
 use std::{ffi::c_void, path::Path, ptr::NonNull};
 
 use anyhow::{Context as _, Result, ensure};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
+use objc2_foundation::MainThreadMarker;
 
 use crate::bundle;
 
@@ -45,8 +49,8 @@ unsafe extern "C" {
 
 /// パスワードなどの、保護された入力の最中かどうかを返す。
 #[must_use]
-pub fn is_secure_input() -> bool {
-    // SAFETY: 引数のない関数であり、いつでも呼び出せる。
+pub fn is_secure_input(_: MainThreadMarker) -> bool {
+    // SAFETY: 引数のない関数であり、メインスレッドで呼び出す。
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
@@ -63,13 +67,13 @@ enum Scope {
 struct InputSources(CFRetained<CFArray>);
 
 impl InputSources {
-    fn of_bundle(identifier: &str, scope: Scope) -> Option<Self> {
+    fn of_bundle(identifier: &str, scope: Scope, _: MainThreadMarker) -> Option<Self> {
         let identifier = CFString::from_str(identifier);
         // SAFETY: Carbon が定義する定数である。
         let key = unsafe { kTISPropertyBundleID };
         let filter = CFDictionary::from_slices(&[key], &[&*identifier]);
-        // SAFETY: 辞書のキーと値は、API が指定する型である。戻り値の所有権は、呼び出し側
-        // にある。
+        // SAFETY: メインスレッドで呼び出す。辞書のキーと値は、API が指定する型である。
+        // 戻り値の所有権は、呼び出し側にある。
         unsafe {
             let list = TISCreateInputSourceList(
                 Some(filter.as_opaque()),
@@ -92,8 +96,9 @@ impl InputSources {
 ///
 /// macOS は、利用者が追加していない入力モードにも `true` を返す。追加済みかどうかの判定
 /// には、[`is_added`] を使う。
-fn is_marked_as_enabled(source: InputSource) -> bool {
-    // SAFETY: プロパティの値は CFBoolean である。入力ソースは有効である。
+fn is_marked_as_enabled(source: InputSource, _: MainThreadMarker) -> bool {
+    // SAFETY: メインスレッドで呼び出す。プロパティの値は CFBoolean である。入力ソースは有効
+    // である。
     unsafe {
         TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled)
             .is_some_and(|value| value.cast::<CFBoolean>().as_ref().as_bool())
@@ -110,10 +115,12 @@ pub fn is_installed() -> bool {
 
 /// 利用者が、アプリを入力ソースに追加したかどうかを返す。
 #[must_use]
-pub fn is_added() -> bool {
+pub fn is_added(main_thread: MainThreadMarker) -> bool {
     bundle::input_method()
         .bundleIdentifier()
-        .and_then(|identifier| InputSources::of_bundle(&identifier.to_string(), Scope::Enabled))
+        .and_then(|identifier| {
+            InputSources::of_bundle(&identifier.to_string(), Scope::Enabled, main_thread)
+        })
         .is_some_and(|sources| sources.iter().next().is_some())
 }
 
@@ -127,7 +134,7 @@ pub fn is_added() -> bool {
 /// # Errors
 ///
 /// アプリのバンドルの外で動いている場合と、macOS が登録を拒否した場合にエラーを返す。
-pub fn register() -> Result<bool> {
+pub fn register(main_thread: MainThreadMarker) -> Result<bool> {
     let bundle = bundle::input_method();
     let identifier = bundle
         .bundleIdentifier()
@@ -135,16 +142,16 @@ pub fn register() -> Result<bool> {
     let bundle = bundle.bundlePath().to_string();
     let url = CFURL::from_directory_path(&bundle)
         .with_context(|| format!("アプリの場所を読み取れない: {bundle}"))?;
-    // SAFETY: 有効な URL を渡す。
+    // SAFETY: メインスレッドで呼び出し、有効な URL を渡す。
     let status = unsafe { TISRegisterInputSource(&url) };
     ensure!(status == NO_ERROR, "登録に失敗した(エラー {status})");
 
-    let sources = InputSources::of_bundle(&identifier.to_string(), Scope::Installed);
+    let sources = InputSources::of_bundle(&identifier.to_string(), Scope::Installed, main_thread);
     let mut count = 0;
     for source in sources.iter().flat_map(InputSources::iter) {
         count += 1;
-        if !is_marked_as_enabled(source) {
-            // SAFETY: 入力ソースは、一覧が有効な間、有効である。
+        if !is_marked_as_enabled(source, main_thread) {
+            // SAFETY: メインスレッドで呼び出す。入力ソースは、一覧が有効な間、有効である。
             let status = unsafe { TISEnableInputSource(source) };
             ensure!(status == NO_ERROR, "追加に失敗した(エラー {status})");
         }
@@ -153,5 +160,5 @@ pub fn register() -> Result<bool> {
         count > 0,
         "登録した入力ソースが見つからない。ログアウトしてから、もう一度実行する"
     );
-    Ok(is_added())
+    Ok(is_added(main_thread))
 }

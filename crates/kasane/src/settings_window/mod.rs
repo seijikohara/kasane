@@ -19,6 +19,7 @@ use kasane_engine::{
     composition::{Punctuation, Width},
     session::AutoCommit,
 };
+use objc2_foundation::MainThreadMarker;
 
 use self::{
     actions::{CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, WINDOW_CONTEXT},
@@ -119,10 +120,12 @@ impl Section {
 ///
 /// # Errors
 ///
-/// ホームディレクトリが不明な場合にエラーを返す。
+/// ホームディレクトリが不明な場合と、メインスレッドではない場合にエラーを返す。
 pub fn run() -> anyhow::Result<()> {
     let storage =
         Storage::for_user().ok_or_else(|| anyhow::anyhow!("ホームディレクトリが不明である"))?;
+    let main_thread =
+        MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("メインスレッドではない"))?;
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -137,11 +140,11 @@ pub fn run() -> anyhow::Result<()> {
                 }),
                 ..WindowOptions::default()
             };
-            let window = cx.open_window(options, |window, cx| {
+            let window = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
                     let mut this = SettingsWindow::new(storage, Section::default(), window, cx);
                     if input_source::is_installed() {
-                        this.guide_until_added(input_source::is_added, cx);
+                        this.guide_until_added(move || input_source::is_added(main_thread), cx);
                     }
                     this
                 })

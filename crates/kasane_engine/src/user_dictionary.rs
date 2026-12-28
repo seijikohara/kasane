@@ -114,7 +114,7 @@ pub struct UserWord {
 
 /// 登録できない単語の理由。
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
-pub enum InvalidWord {
+pub enum WordError {
     /// 読みがない。
     #[error("読みを入力する必要がある")]
     MissingReading,
@@ -132,17 +132,17 @@ impl UserWord {
     /// # Errors
     ///
     /// 読みまたは表記が空の場合と、制御文字を含む場合にエラーを返す。
-    pub fn new(reading: &str, surface: &str, class: WordClass) -> Result<Self, InvalidWord> {
+    pub fn new(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
         let reading = kana::to_hiragana(reading.trim());
         let surface = surface.trim().to_owned();
         if reading.is_empty() {
-            return Err(InvalidWord::MissingReading);
+            return Err(WordError::MissingReading);
         }
         if surface.is_empty() {
-            return Err(InvalidWord::MissingSurface);
+            return Err(WordError::MissingSurface);
         }
         if reading.chars().chain(surface.chars()).any(char::is_control) {
-            return Err(InvalidWord::ControlCharacter);
+            return Err(WordError::ControlCharacter);
         }
         Ok(Self {
             reading,
@@ -163,16 +163,6 @@ pub struct UserDictionary {
 }
 
 impl UserDictionary {
-    /// 単語の一覧から辞書を作る。読みと表記が同じ単語は、最初の 1 件だけを残す。
-    #[must_use]
-    pub fn new(words: impl IntoIterator<Item = UserWord>) -> Self {
-        let mut dictionary = Self::default();
-        for word in words {
-            dictionary.add(word);
-        }
-        dictionary
-    }
-
     /// 登録した単語を返す。
     #[must_use]
     pub fn words(&self) -> &[UserWord] {
@@ -198,7 +188,7 @@ impl UserDictionary {
     pub fn remove(&mut self, reading: &str, surface: &str) {
         let mut words = std::mem::take(&mut self.words);
         words.retain(|word| word.reading != reading || word.surface != surface);
-        *self = Self::new(words);
+        *self = words.into_iter().collect();
     }
 
     pub(crate) fn max_reading_length(&self) -> usize {
@@ -233,6 +223,24 @@ impl UserDictionary {
     }
 }
 
+impl Extend<UserWord> for UserDictionary {
+    /// 単語を順に追加する。読みと表記が同じ単語は、最初の 1 件だけを残す。
+    fn extend<I: IntoIterator<Item = UserWord>>(&mut self, words: I) {
+        for word in words {
+            self.add(word);
+        }
+    }
+}
+
+impl FromIterator<UserWord> for UserDictionary {
+    /// 単語の一覧から辞書を作る。読みと表記が同じ単語は、最初の 1 件だけを残す。
+    fn from_iter<I: IntoIterator<Item = UserWord>>(words: I) -> Self {
+        let mut dictionary = Self::default();
+        dictionary.extend(words);
+        dictionary
+    }
+}
+
 impl fmt::Display for UserDictionary {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         for word in &self.words {
@@ -254,7 +262,7 @@ impl FromStr for UserDictionary {
 
     /// ファイルの内容を読む。読みまたは表記のない行と、注釈の行を無視する。
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let words = text
+        Ok(text
             .trim_start_matches('\u{FEFF}')
             .lines()
             .filter(|line| !line.starts_with(['#', '!']))
@@ -267,8 +275,8 @@ impl FromStr for UserDictionary {
                 let comment = fields.next().unwrap_or_default().to_owned();
                 let word = UserWord::new(reading, surface, class).ok()?;
                 Some(UserWord { comment, ..word })
-            });
-        Ok(Self::new(words))
+            })
+            .collect())
     }
 }
 
@@ -296,7 +304,7 @@ mod tests {
     #[test]
     fn ignores_a_repeated_word() {
         let word = UserWord::new("かさね", "重", WordClass::Noun).unwrap();
-        let mut dictionary = UserDictionary::new([word.clone()]);
+        let mut dictionary = UserDictionary::from_iter([word.clone()]);
         assert!(!dictionary.add(word));
         dictionary.remove("かさね", "重");
         assert!(dictionary.words().is_empty());
@@ -306,8 +314,8 @@ mod tests {
     #[test]
     fn rejects_incomplete_words() {
         let new = |reading, surface| UserWord::new(reading, surface, WordClass::Noun);
-        assert_eq!(new(" ", "重"), Err(InvalidWord::MissingReading));
-        assert_eq!(new("かさね", ""), Err(InvalidWord::MissingSurface));
-        assert_eq!(new("か\tね", "重"), Err(InvalidWord::ControlCharacter));
+        assert_eq!(new(" ", "重"), Err(WordError::MissingReading));
+        assert_eq!(new("かさね", ""), Err(WordError::MissingSurface));
+        assert_eq!(new("か\tね", "重"), Err(WordError::ControlCharacter));
     }
 }

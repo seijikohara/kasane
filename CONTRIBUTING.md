@@ -103,6 +103,24 @@ nightly とリリースのワークフローは、macOS 15、26、27 で試験�
 | `.github/workflows/nightly.yml` | nightly のビルドを置き換える |
 | `.github/workflows/release.yml` | リリースを公開する |
 
+## コードを書く
+
+Rust のコードは、次の公式の指針に従う。
+
+| 指針 | 確認の方法 |
+| --- | --- |
+| [Rust Style Guide](https://doc.rust-lang.org/style-guide/) | `cargo fmt` |
+| [Clippy](https://doc.rust-lang.org/clippy/) の `all` と `pedantic` | `cargo clippy` |
+| [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) | レビュー |
+
+crate を crates.io に公開しないため、API Guidelines の次の項目には従わない。
+
+- すべての公開の項目に例を付ける(C-EXAMPLE)。例は、crate の文書と、使い方を名前から判断できない関数に付ける。
+- 品詞の番号と依頼の番号に、専用の型を使う(C-NEWTYPE)。
+
+`unsafe` は、macOS の API を呼び出す `crates/kasane` だけで使う。ほかの crate は `#![forbid(unsafe_code)]` を指定する。
+入力メソッドが異常終了すると、入力中の文字列が失われる。キー入力、設定、辞書、学習履歴の内容によらず、panic しないコードを書く。
+
 ## 文章を書く
 
 コメント、文書、コミットメッセージ、プルリクエストは、日本語の常体で書く。

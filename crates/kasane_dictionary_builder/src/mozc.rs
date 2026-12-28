@@ -38,7 +38,7 @@ pub(crate) fn read(source: &Path) -> Result<(DictionaryBuilder, usize)> {
     let list = PosList::parse(&text("dictionary_oss/id.def")?)?;
     let special = list.special()?;
     let mut words = Words::new(DictionaryBuilder::new(list.len()));
-    words.builder.set_special_pos(special);
+    words.builder.set_special_pos(special)?;
 
     add_connections(
         &mut words.builder,
@@ -50,7 +50,7 @@ pub(crate) fn read(source: &Path) -> Result<(DictionaryBuilder, usize)> {
         &list,
         &BoundaryRules::parse(&text("rules/segmenter.def")?, &list)?,
         &PenaltyRules::parse(&text("rules/boundary.def")?)?,
-    );
+    )?;
     for index in 0..DICTIONARY_FILES {
         words.add_dictionary(&text(&format!("dictionary_oss/dictionary{index:02}.txt"))?)?;
     }
@@ -79,7 +79,7 @@ fn add_connections(builder: &mut DictionaryBuilder, text: &str, dimension: usize
             } else {
                 cost
             };
-            builder.set_connection_cost(left_word, right_word, cost);
+            builder.set_connection_cost(left_word, right_word, cost)?;
         }
     }
     ensure!(costs.next().is_none(), "接続コストが多すぎる");
@@ -91,17 +91,18 @@ fn add_pos_rules(
     list: &PosList,
     boundaries: &BoundaryRules,
     penalties: &PenaltyRules,
-) {
+) -> Result<(), BuildError> {
     for (id, name) in list.iter() {
         let (prefix, suffix) = penalties.costs(name);
-        builder.set_penalties(id, prefix, suffix);
+        builder.set_penalties(id, prefix, suffix)?;
         for (right_word, _) in list.iter() {
             // 文頭と文末は、必ず境界になる。
             if id == 0 || right_word == 0 || boundaries.is_boundary(id, right_word) {
-                builder.set_boundary(id, right_word);
+                builder.set_boundary(id, right_word)?;
             }
         }
     }
+    Ok(())
 }
 
 /// 辞書に追加する単語。

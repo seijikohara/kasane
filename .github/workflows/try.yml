@@ -8,15 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    uses: ./.github/workflows/build.yml
-    with:
-      archive: Kasane-try-arm64.zip
-      version: 0.0.0-1
-      build-number: "1"
-      label: 試験用
   test:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +16,9 @@ jobs:
     name: Type in ${{ matrix.image }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +27,8 @@ jobs:
         with:
           name: app
           path: target/app
+          run-id: "52338404713"
+          github-token: ${{ github.token }}
       - run: ditto -x -k target/app/Kasane-try-arm64.zip target/app
       - run: script/test-input-source target/app/Kasane.app target/input-source
         timeout-minutes: 12

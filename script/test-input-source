@@ -74,9 +74,12 @@ expect() {
     return 1
 }
 
+# 外部のプログラムが日本語の入力ソースを選ぶと、macOS は、入力先のアプリの焦点が変わるまで
+# 切り替えない。選んだ後に、別のアプリを経由して入力先に戻る。
 select_kasane() {
-    "$tool" activate "$1"
     "$tool" select "$identifier.Japanese"
+    "$tool" activate Finder
+    "$tool" activate "$1"
     expect "$1 で Kasane を選ぶ" "$identifier.Japanese" "$tool" current
 }
 

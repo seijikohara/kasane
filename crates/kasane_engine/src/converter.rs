@@ -117,7 +117,7 @@ pub struct Suggestion {
 }
 
 /// 変換の条件。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Request<'a> {
     /// ひらがなの読み。
     pub reading: &'a str,
@@ -126,7 +126,7 @@ pub struct Request<'a> {
 }
 
 /// モデルを使う変換の制限。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Effort {
     /// 1 回の変換で、モデルを呼び出す回数の上限。
     pub max_reviews: usize,

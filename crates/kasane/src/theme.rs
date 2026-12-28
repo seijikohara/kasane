@@ -94,7 +94,7 @@ impl Theme {
             accent: color(0x165E83),
             on_accent: color(0xFFFFFF),
             on_accent_muted: color(0xCFE3ED),
-            switch_off: color(0x9FACB6),
+            switch_off: color(0x84929D),
             focus_ring: color(0x2F86B0),
             critical: color(0xB3352C),
         }
@@ -143,6 +143,8 @@ mod tests {
 
     /// WCAG 2 が、小さい文字に求めるコントラスト比。
     const MIN_TEXT_CONTRAST: f32 = 4.5;
+    /// WCAG 2 が、操作する部品に求めるコントラスト比。
+    const MIN_CONTROL_CONTRAST: f32 = 3.;
 
     fn luminance(color: Hsla) -> f32 {
         let Rgba { r, g, b, .. } = color.into();
@@ -176,12 +178,29 @@ mod tests {
                 (theme.on_accent_muted, theme.accent),
                 (theme.critical, theme.surface),
             ] {
-                let contrast = contrast(text, background);
-                assert!(
-                    contrast >= MIN_TEXT_CONTRAST,
-                    "{background} の上の {text}: {contrast}"
-                );
+                assert_contrast(text, background, MIN_TEXT_CONTRAST);
             }
         }
+    }
+
+    #[test]
+    fn controls_are_distinguishable() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for (part, background) in [
+                // スイッチのつまみ。位置が、オンとオフを表す。
+                (theme.on_accent, theme.accent),
+                (theme.on_accent, theme.switch_off),
+                (theme.focus_ring, theme.background),
+                (theme.focus_ring, theme.surface),
+                (theme.focus_ring, theme.sidebar),
+            ] {
+                assert_contrast(part, background, MIN_CONTROL_CONTRAST);
+            }
+        }
+    }
+
+    fn assert_contrast(front: Hsla, background: Hsla, min: f32) {
+        let contrast = contrast(front, background);
+        assert!(contrast >= min, "{background} の上の {front}: {contrast}");
     }
 }

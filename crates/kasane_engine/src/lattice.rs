@@ -656,11 +656,13 @@ mod tests {
         for (reading, id, cost, surface) in words {
             builder.add_word(reading, id, id, cost, surface).unwrap();
         }
-        builder.set_connection_cost(NOUN, NOUN, 800);
-        builder.set_special_pos(SpecialPos {
-            noun: NOUN,
-            ..SpecialPos::default()
-        });
+        builder.set_connection_cost(NOUN, NOUN, 800).unwrap();
+        builder
+            .set_special_pos(SpecialPos {
+                noun: NOUN,
+                ..SpecialPos::default()
+            })
+            .unwrap();
         Dictionary::new(builder.build().unwrap()).unwrap()
     }
 

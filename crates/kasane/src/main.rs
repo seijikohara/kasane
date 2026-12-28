@@ -8,8 +8,9 @@
 
 use std::env;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use kasane::{REGISTER_ARGUMENT, VERSION, input_method, input_source};
+use objc2_foundation::MainThreadMarker;
 
 fn main() -> Result<()> {
     env_logger::init();
@@ -17,7 +18,8 @@ fn main() -> Result<()> {
     match argument.as_deref() {
         None => input_method::run(),
         Some(REGISTER_ARGUMENT) => {
-            if input_source::register()? {
+            let main_thread = MainThreadMarker::new().context("メインスレッドではない")?;
+            if input_source::register(main_thread)? {
                 println!("入力ソースに Kasane を追加した。");
             } else {
                 println!(

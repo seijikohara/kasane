@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Pixels, Render, Role, ScrollHandle,
     SharedString, Size, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point,
-    prelude::*, px, relative, size,
+    prelude::*, px, relative, size, text,
 };
 use kasane_engine::{
     composition::{Punctuation, Width},
@@ -370,12 +370,20 @@ impl SettingsWindow {
             .gap_3()
             .px_4()
             .py_3()
+            .child(div().child(text!("入力ソースに Kasane を追加する")).child(
+                caption(theme).child(text!(
+                    "システム設定が確認を求めた場合は、「許可」を選ぶ。\
+                         求めない場合は、次の手順で追加する。"
+                )),
+            ))
             .child(
-                div()
-                    .child("入力ソースに Kasane を追加する")
-                    .child(caption(theme).child("追加すると、入力メニューで Kasane を選べる。")),
+                div().flex().flex_col().gap_1().children(
+                    INPUT_SOURCE_STEPS
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, step)| text!(id = ("step", index), step)),
+                ),
             )
-            .child(div().flex().flex_col().gap_1().children(INPUT_SOURCE_STEPS))
             .child(
                 div().flex().child(
                     Button::new("keyboard-settings", "キーボードの設定を開く")
@@ -478,9 +486,9 @@ impl SettingsWindow {
                         theme,
                     )),
             )
-            .child(caption(theme).px_4().child(
-                "Kasane は通信の機能を持たない。入力した内容と変換の結果を、外部に送信しない。",
-            ))
+            .child(caption(theme).px_4().child(text!(
+                "Kasane は通信の機能を持たない。入力した内容と変換の結果を、外部に送信しない。"
+            )))
     }
 
     fn text_style(&self, cx: &Context<Self>) -> Div {
@@ -595,9 +603,9 @@ impl SettingsWindow {
             .gap_2()
             .pt_8()
             .child(img(APP_ICON).size(px(112.)))
-            .child(div().text_size(px(20.)).child("Kasane"))
-            .child(caption(theme).child(format!("バージョン {VERSION}")))
-            .children(BUILD.map(|build| caption(theme).child(build)))
+            .child(div().text_size(px(20.)).child(text!("Kasane")))
+            .child(caption(theme).child(text!(format!("バージョン {VERSION}"))))
+            .children(BUILD.map(|build| caption(theme).child(text!(build))))
             .child(
                 div()
                     .flex()
@@ -612,12 +620,9 @@ impl SettingsWindow {
                             .on_click(move |_, _, cx| cx.open_with_system(&file))
                     })),
             )
-            .child(
-                caption(theme)
-                    .pt_4()
-                    .text_center()
-                    .child("Mozc の辞書データと、言語モデル zenz-v3.2-small を使用する。"),
-            )
+            .child(caption(theme).pt_4().text_center().child(text!(
+                "Mozc の辞書データと、言語モデル zenz-v3.2-small を使用する。"
+            )))
     }
 }
 
@@ -662,13 +667,15 @@ impl Render for SettingsWindow {
                             .h(TITLE_BAR_HEIGHT)
                             .px_6()
                             .text_size(px(15.))
-                            .child(self.section.title()),
+                            .child(text!(self.section.title())),
                     )
-                    .children(
-                        self.error.clone().map(|error| {
-                            div().px_6().pb_2().text_color(theme.critical).child(error)
-                        }),
-                    )
+                    .children(self.error.clone().map(|error| {
+                        div()
+                            .px_6()
+                            .pb_2()
+                            .text_color(theme.critical)
+                            .child(text!(error))
+                    }))
                     .child(
                         div()
                             .id("content")

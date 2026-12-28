@@ -1,0 +1,523 @@
+//! 入力中の文字列の編集。
+//!
+//! [`Composition`] は、入力したキーと、対応するかなの両方を保持する。両方を保持する
+//! ため、入力の後からでも英字表記へ変換できる。
+
+use serde::{Deserialize, Serialize};
+
+use crate::romaji;
+
+/// 句点と読点の組み合わせ。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Punctuation {
+    /// 「、」と「。」
+    #[default]
+    ToutenKuten,
+    /// 「，」と「．」
+    CommaPeriod,
+    /// 「，」と「。」
+    CommaKuten,
+    /// 「、」と「．」
+    ToutenPeriod,
+}
+
+impl Punctuation {
+    fn comma(self) -> char {
+        match self {
+            Self::ToutenKuten | Self::ToutenPeriod => '、',
+            Self::CommaPeriod | Self::CommaKuten => '，',
+        }
+    }
+
+    fn period(self) -> char {
+        match self {
+            Self::ToutenKuten | Self::CommaKuten => '。',
+            Self::CommaPeriod | Self::ToutenPeriod => '．',
+        }
+    }
+}
+
+/// 数字または記号の文字幅。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Width {
+    /// 半角
+    #[default]
+    Half,
+    /// 全角
+    Full,
+}
+
+/// 記号と数字の表記。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextStyle {
+    /// 句読点。
+    pub punctuation: Punctuation,
+    /// 数字の幅。
+    pub digits: Width,
+    /// 句読点とかぎ括弧を除く記号の幅。
+    pub symbols: Width,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            punctuation: Punctuation::default(),
+            digits: Width::Half,
+            symbols: Width::Full,
+        }
+    }
+}
+
+impl TextStyle {
+    /// ASCII の記号または数字を、設定に従う表記へ変換する。
+    fn apply(self, character: char) -> char {
+        match character {
+            ',' => self.punctuation.comma(),
+            '.' => self.punctuation.period(),
+            '-' => 'ー',
+            '/' => '・',
+            '[' => '「',
+            ']' => '」',
+            '0'..='9' => match self.digits {
+                Width::Half => character,
+                Width::Full => full_width(character),
+            },
+            '~' if self.symbols == Width::Full => '〜',
+            '"' if self.symbols == Width::Full => '”',
+            '\'' if self.symbols == Width::Full => '’',
+            '\\' | '¥' if self.symbols == Width::Full => '￥',
+            '!'..='~' if self.symbols == Width::Full => full_width(character),
+            _ => character,
+        }
+    }
+}
+
+/// ASCII の図形文字を全角へ変換する。他の文字は変わらない。
+#[must_use]
+pub fn full_width(character: char) -> char {
+    /// 全角形のブロックと ASCII の符号位置の差。
+    const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
+    match character {
+        ' ' => '\u{3000}',
+        '!'..='~' => char::from_u32(u32::from(character) + FULL_WIDTH_OFFSET).unwrap_or(character),
+        _ => character,
+    }
+}
+
+/// 数字の間で区切りとして働く記号かどうかを返す。
+fn is_number_separator(character: char) -> bool {
+    matches!(character, ',' | '.' | '-' | '/' | ':')
+}
+
+/// 表示する 1 文字。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Element {
+    character: char,
+    /// 文字の入力に使った綴り。拗音のように複数の文字が 1 つの綴りに対応する場合は、
+    /// 最初の文字が綴り全体を持つ。
+    spelling: String,
+    /// 直前の文字と同じ綴りから生じた文字かどうか。
+    continues: bool,
+    /// 英字入力の文字かどうか。英字入力の記号と数字は、表記を変えない。
+    is_latin: bool,
+}
+
+/// 1 回の変換の対象になる、入力中の文字列。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Composition {
+    elements: Vec<Element>,
+    /// 挿入位置。`elements` の添字である。
+    cursor: usize,
+    /// 挿入位置にある、かなに変換できていない綴り。
+    pending: String,
+    /// 英字入力が続いているかどうか。
+    is_latin: bool,
+}
+
+impl Composition {
+    /// 空の文字列を作る。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 入力した文字が 1 つもない場合に `true` を返す。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.elements.is_empty() && self.pending.is_empty()
+    }
+
+    /// 挿入位置が末尾にある場合に `true` を返す。
+    #[must_use]
+    pub fn is_cursor_at_end(&self) -> bool {
+        self.cursor == self.elements.len()
+    }
+
+    /// 英字入力が続いている場合に `true` を返す。
+    #[must_use]
+    pub fn is_latin(&self) -> bool {
+        self.is_latin
+    }
+
+    /// 挿入位置に 1 文字を入力する。
+    ///
+    /// 大文字は英字入力を開始する。英字入力は、[`Self::end_latin`] の呼び出しまで続く。
+    pub fn insert(&mut self, character: char) {
+        if character.is_ascii_uppercase() && !self.is_latin {
+            self.resolve_pending();
+            self.is_latin = true;
+        }
+        if self.is_latin {
+            self.insert_elements(&character.to_string(), &character.to_string(), true);
+            return;
+        }
+        let step = romaji::advance(&self.pending, character);
+        self.pending.clear();
+        for converted in step.converted {
+            self.insert_elements(&converted.kana, &converted.spelling, false);
+        }
+        self.pending = step.pending;
+    }
+
+    /// 英字入力を終える。次の小文字は、ローマ字として扱う。
+    pub fn end_latin(&mut self) {
+        self.is_latin = false;
+    }
+
+    /// 挿入位置の直前の 1 文字を削除する。
+    pub fn delete_backward(&mut self) {
+        if self.pending.pop().is_none() && self.cursor > 0 {
+            self.split_group(self.cursor - 1);
+            self.cursor -= 1;
+            self.elements.remove(self.cursor);
+        }
+        self.end_latin_if_empty();
+    }
+
+    /// 挿入位置の直後の 1 文字を削除する。
+    pub fn delete_forward(&mut self) {
+        self.resolve_pending();
+        if self.cursor < self.elements.len() {
+            self.split_group(self.cursor);
+            self.elements.remove(self.cursor);
+        }
+        self.end_latin_if_empty();
+    }
+
+    /// 挿入位置を 1 文字前へ移動する。
+    pub fn move_backward(&mut self) {
+        self.resolve_pending();
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    /// 挿入位置を 1 文字後ろへ移動する。
+    pub fn move_forward(&mut self) {
+        self.resolve_pending();
+        self.cursor = (self.cursor + 1).min(self.elements.len());
+    }
+
+    /// 挿入位置を先頭へ移動する。
+    pub fn move_to_start(&mut self) {
+        self.resolve_pending();
+        self.cursor = 0;
+    }
+
+    /// 挿入位置を末尾へ移動する。
+    pub fn move_to_end(&mut self) {
+        self.resolve_pending();
+        self.cursor = self.elements.len();
+    }
+
+    /// かなに変換できていない綴りを確定する。末尾の `n` は「ん」になる。
+    pub fn resolve_pending(&mut self) {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            return;
+        }
+        let kana = romaji::finish(&pending);
+        if kana == pending {
+            for character in pending.chars() {
+                let text = character.to_string();
+                self.insert_elements(&text, &text, false);
+            }
+        } else {
+            self.insert_elements(&kana, &pending, false);
+        }
+    }
+
+    /// かなに変換できていない綴りを返す。
+    #[must_use]
+    pub fn pending(&self) -> &str {
+        &self.pending
+    }
+
+    /// かなに変換できていない綴りを除く、全体の読みを返す。
+    #[must_use]
+    pub fn reading(&self, style: TextStyle) -> String {
+        self.characters(style).collect()
+    }
+
+    /// 画面に表示する文字列を返す。
+    #[must_use]
+    pub fn text(&self, style: TextStyle) -> String {
+        let mut text: String = self.characters(style).take(self.cursor).collect();
+        text.push_str(&self.pending);
+        text.extend(self.characters(style).skip(self.cursor));
+        text
+    }
+
+    /// 入力したキーの列を返す。
+    #[must_use]
+    pub fn spelling(&self) -> String {
+        format!(
+            "{}{}{}",
+            self.spelling_of(0..self.cursor),
+            self.pending,
+            self.spelling_of(self.cursor..self.elements.len())
+        )
+    }
+
+    /// 読みの `range`(文字数)に対応する、入力したキーの列を返す。
+    #[must_use]
+    pub fn spelling_of(&self, range: std::ops::Range<usize>) -> String {
+        self.elements
+            .get(range)
+            .unwrap_or_default()
+            .iter()
+            .map(|element| element.spelling.as_str())
+            .collect()
+    }
+
+    /// 読みの文字数を返す。かなに変換できていない綴りを含まない。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.elements.len()
+    }
+
+    /// [`Self::text`] の中での挿入位置を、文字数で返す。
+    #[must_use]
+    pub fn cursor(&self) -> usize {
+        self.cursor + self.pending.chars().count()
+    }
+
+    /// 先頭の `count` 文字を取り除く。挿入位置は同じ文字の間に留まる。
+    pub fn remove_front(&mut self, count: usize) {
+        let count = count.min(self.elements.len());
+        if count < self.elements.len() {
+            self.split_group(count);
+        }
+        self.elements.drain(..count);
+        self.cursor = self.cursor.saturating_sub(count);
+        self.end_latin_if_empty();
+    }
+
+    fn end_latin_if_empty(&mut self) {
+        if self.is_empty() {
+            self.is_latin = false;
+        }
+    }
+
+    fn insert_elements(&mut self, text: &str, spelling: &str, is_latin: bool) {
+        if self
+            .elements
+            .get(self.cursor)
+            .is_some_and(|next| next.continues)
+        {
+            self.split_group(self.cursor);
+        }
+        for (index, character) in text.chars().enumerate() {
+            let element = Element {
+                character,
+                spelling: if index == 0 {
+                    spelling.to_owned()
+                } else {
+                    String::new()
+                },
+                continues: index > 0,
+                is_latin,
+            };
+            self.elements.insert(self.cursor, element);
+            self.cursor += 1;
+        }
+    }
+
+    /// `index` の文字と同じ綴りから生じた文字に、それぞれ独立した綴りを与える。
+    fn split_group(&mut self, index: usize) {
+        let start = (0..=index)
+            .rev()
+            .find(|&index| !self.elements[index].continues)
+            .unwrap_or(0);
+        let length = 1 + self.elements[start + 1..]
+            .iter()
+            .take_while(|element| element.continues)
+            .count();
+        if length == 1 {
+            return;
+        }
+        for element in &mut self.elements[start..start + length] {
+            element.spelling = romaji::spell(&element.character.to_string());
+            element.continues = false;
+        }
+    }
+
+    fn characters(&self, style: TextStyle) -> impl Iterator<Item = char> {
+        self.elements
+            .iter()
+            .enumerate()
+            .map(move |(index, element)| {
+                if element.is_latin || self.separates_digits(index) {
+                    element.character
+                } else {
+                    style.apply(element.character)
+                }
+            })
+    }
+
+    /// 小数点や桁区切りのように、数字の間にある記号かどうかを返す。
+    fn separates_digits(&self, index: usize) -> bool {
+        let is_digit = |index: usize| {
+            self.elements
+                .get(index)
+                .is_some_and(|element| element.character.is_ascii_digit())
+        };
+        is_number_separator(self.elements[index].character)
+            && index.checked_sub(1).is_some_and(is_digit)
+            && is_digit(index + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STYLE: TextStyle = TextStyle {
+        punctuation: Punctuation::ToutenKuten,
+        digits: Width::Half,
+        symbols: Width::Full,
+    };
+
+    fn typed(text: &str) -> Composition {
+        let mut composition = Composition::new();
+        for character in text.chars() {
+            composition.insert(character);
+        }
+        composition
+    }
+
+    #[test]
+    fn shows_kana_and_the_pending_spelling() {
+        let composition = typed("kyouh");
+        assert_eq!(composition.text(STYLE), "きょうh");
+        assert_eq!(composition.reading(STYLE), "きょう");
+        assert_eq!(composition.pending(), "h");
+        assert_eq!(composition.spelling(), "kyouh");
+        assert_eq!(composition.cursor(), 4);
+    }
+
+    #[test]
+    fn resolves_a_trailing_n() {
+        let mut composition = typed("hon");
+        composition.resolve_pending();
+        assert_eq!(composition.text(STYLE), "ほん");
+        assert_eq!(composition.spelling(), "hon");
+    }
+
+    #[test]
+    fn deletes_one_displayed_character() {
+        let mut composition = typed("kya");
+        composition.delete_backward();
+        assert_eq!(composition.text(STYLE), "き");
+        assert_eq!(composition.spelling(), "ki");
+        composition.delete_backward();
+        assert!(composition.is_empty());
+        composition.delete_backward();
+        assert!(composition.is_empty());
+    }
+
+    #[test]
+    fn deletes_the_pending_spelling_first() {
+        let mut composition = typed("aky");
+        composition.delete_backward();
+        assert_eq!(composition.text(STYLE), "あk");
+        composition.insert('a');
+        assert_eq!(composition.text(STYLE), "あか");
+    }
+
+    #[test]
+    fn inserts_at_the_cursor() {
+        let mut composition = typed("asa");
+        composition.move_backward();
+        composition.insert('k');
+        assert_eq!(composition.text(STYLE), "あkさ");
+        assert_eq!(composition.cursor(), 2);
+        composition.insert('i');
+        assert_eq!(composition.text(STYLE), "あきさ");
+        assert_eq!(composition.spelling(), "akisa");
+        assert!(!composition.is_cursor_at_end());
+    }
+
+    #[test]
+    fn inserts_inside_a_contracted_syllable() {
+        let mut composition = typed("kya");
+        composition.move_backward();
+        composition.insert('i');
+        assert_eq!(composition.text(STYLE), "きいゃ");
+        assert_eq!(composition.spelling(), "kiilya");
+    }
+
+    #[test]
+    fn deletes_forward() {
+        let mut composition = typed("kyou");
+        composition.move_to_start();
+        composition.delete_forward();
+        assert_eq!(composition.text(STYLE), "ょう");
+        composition.move_to_end();
+        composition.delete_forward();
+        assert_eq!(composition.text(STYLE), "ょう");
+    }
+
+    #[test]
+    fn starts_latin_input_with_a_capital_letter() {
+        let mut composition = typed("Rust,");
+        assert!(composition.is_latin());
+        assert_eq!(composition.text(STYLE), "Rust,");
+        composition.end_latin();
+        for character in "wo".chars() {
+            composition.insert(character);
+        }
+        assert_eq!(composition.text(STYLE), "Rust,を");
+    }
+
+    #[test]
+    fn applies_the_style_of_symbols() {
+        assert_eq!(typed("a,i.").text(STYLE), "あ、い。");
+        assert_eq!(typed("[a]!").text(STYLE), "「あ」！");
+        assert_eq!(typed("ra-menn").text(STYLE), "らーめん");
+        let style = TextStyle {
+            punctuation: Punctuation::CommaPeriod,
+            digits: Width::Full,
+            symbols: Width::Half,
+        };
+        assert_eq!(typed("a,1.!").text(style), "あ，１．!");
+    }
+
+    #[test]
+    fn keeps_separators_between_digits() {
+        assert_eq!(typed("3.").text(STYLE), "3。");
+        assert_eq!(typed("3.14").text(STYLE), "3.14");
+        assert_eq!(typed("1,000").text(STYLE), "1,000");
+        assert_eq!(typed("2026-12-28").text(STYLE), "2026-12-28");
+    }
+
+    #[test]
+    fn removes_a_committed_front_part() {
+        let mut composition = typed("kyouha");
+        composition.remove_front(3);
+        assert_eq!(composition.text(STYLE), "は");
+        assert_eq!(composition.spelling(), "ha");
+        assert_eq!(composition.cursor(), 1);
+    }
+}

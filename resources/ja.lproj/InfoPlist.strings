@@ -1,0 +1,7 @@
+CFBundleName = "Kasane";
+CFBundleDisplayName = "Kasane";
+"io.github.seijikohara.inputmethod.Kasane" = "Kasane";
+"io.github.seijikohara.inputmethod.Kasane.Japanese" = "ひらがな (Kasane)";
+"io.github.seijikohara.inputmethod.Kasane.Roman" = "英数 (Kasane)";
+"com.apple.inputmethod.Japanese" = "ひらがな (Kasane)";
+"com.apple.inputmethod.Roman" = "英数 (Kasane)";

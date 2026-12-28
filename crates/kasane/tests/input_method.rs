@@ -1,0 +1,314 @@
+//! 模擬の入力先からキー入力を送り、表示と確定の内容を確認する。
+//!
+//! InputMethodKit は、コントローラの Objective-C のメソッドを呼び出す。テストも同じ
+//! メソッドを呼び出すため、macOS に入力メソッドを登録しない。実行の前に
+//! `script/fetch-assets` を実行する。
+#![allow(clippy::unwrap_used, reason = "失敗した時にテストを終える")]
+
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
+
+use gpui::AsyncApp;
+use kasane::{
+    host::Resources,
+    input_method,
+    storage::{Document, Storage},
+};
+use objc2::{
+    AllocAnyThread as _, DefinedClass as _, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject},
+};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
+use objc2_foundation::{
+    MainThreadMarker, NSAttributedString, NSDictionary, NSNotFound, NSObject, NSPoint, NSRange,
+    NSRect, NSSize, NSString,
+};
+
+/// 人が続けて入力する間隔。
+const TYPING_INTERVAL: Duration = Duration::from_millis(80);
+/// 言語モデルの遅れた結果と、画面の更新を待つ時間。
+const SETTLE_TIME: Duration = Duration::from_millis(400);
+/// キー入力の応答の上限。60Hz の画面の 3 フレームに相当する。
+const MAX_RESPONSE: Duration = Duration::from_millis(50);
+/// 最初のキー入力の前に、言語モデルの読み込みを待つ時間。
+const WARM_UP_TIME: Duration = Duration::from_secs(3);
+
+const INPUT_MODE_TAG: isize = 0x696D_696D;
+
+#[derive(Default)]
+struct TextField {
+    text: RefCell<String>,
+    marked: RefCell<String>,
+    mode: RefCell<String>,
+}
+
+define_class!(
+    // SAFETY: `NSObject` は、サブクラスに条件を求めない。`Client` は `Drop` を実装しない。
+    #[unsafe(super(NSObject))]
+    #[name = "KasaneTestClient"]
+    #[ivars = TextField]
+    struct Client;
+
+    impl Client {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, text: &NSString, _range: NSRange) {
+            self.ivars().marked.borrow_mut().clear();
+            self.ivars().text.borrow_mut().push_str(&text.to_string());
+        }
+
+        #[unsafe(method(setMarkedText:selectionRange:replacementRange:))]
+        fn set_marked_text(&self, text: &NSAttributedString, _cursor: NSRange, _range: NSRange) {
+            *self.ivars().marked.borrow_mut() = text.string().to_string();
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange::new(self.length(), 0)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            let length = self.ivars().marked.borrow().encode_utf16().count();
+            if length == 0 {
+                NSRange::new(NSNotFound.cast_unsigned(), 0)
+            } else {
+                NSRange::new(self.length(), length)
+            }
+        }
+
+        #[unsafe(method_id(attributedSubstringFromRange:))]
+        fn substring(&self, range: NSRange) -> Retained<NSAttributedString> {
+            let text = NSString::from_str(&self.ivars().text.borrow());
+            NSAttributedString::from_nsstring(&text.substringWithRange(range))
+        }
+
+        #[unsafe(method_id(attributesForCharacterIndex:lineHeightRectangle:))]
+        fn attributes(&self, index: usize, rect: *mut NSRect) -> Retained<NSDictionary> {
+            // SAFETY: 呼び出し側は、有効なポインタを渡す。
+            unsafe {
+                *rect = NSRect::new(
+                    NSPoint::new(200. + 16. * index as f64, 500.),
+                    NSSize::new(1., 20.),
+                );
+            }
+            NSDictionary::new()
+        }
+
+        #[unsafe(method(windowLevel))]
+        fn window_level(&self) -> i32 {
+            0
+        }
+
+        #[unsafe(method(selectInputMode:))]
+        fn select_input_mode(&self, mode: &NSString) {
+            *self.ivars().mode.borrow_mut() = mode.to_string();
+        }
+
+        #[unsafe(method(overrideKeyboardWithKeyboardNamed:))]
+        fn override_keyboard(&self, _name: &NSString) {}
+    }
+);
+
+impl Client {
+    fn new() -> Retained<Self> {
+        let this = Self::alloc().set_ivars(TextField::default());
+        // SAFETY: `NSObject` の指定初期化子である。
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// 確定した文字列の長さ(UTF-16)を返す。
+    fn length(&self) -> usize {
+        self.ivars().text.borrow().encode_utf16().count()
+    }
+}
+
+/// 1 つの入力欄。
+struct Field {
+    controller: Retained<AnyObject>,
+    client: Retained<Client>,
+    cx: AsyncApp,
+    responses: Vec<Duration>,
+}
+
+impl Field {
+    fn new(cx: &AsyncApp) -> Self {
+        let client = Client::new();
+        let class = AnyClass::get(c"KasaneInputController").unwrap();
+        let none: Option<&AnyObject> = None;
+        // SAFETY: `IMKInputController` の指定初期化子であり、引数の型が一致する。
+        let controller: Retained<AnyObject> = unsafe {
+            let controller = msg_send![class, alloc];
+            msg_send![controller, initWithServer: none, delegate: none, client: none]
+        };
+        // SAFETY: `IMKStateSetting` のメソッドである。
+        let () = unsafe { msg_send![&*controller, activateServer: &*client] };
+        Self {
+            controller,
+            client,
+            cx: cx.clone(),
+            responses: Vec::new(),
+        }
+    }
+
+    async fn wait(&self, duration: Duration) {
+        self.cx.background_executor().timer(duration).await;
+    }
+
+    /// キー入力を送り、処理されたかどうかを返す。
+    async fn press(&mut self, code: u16, text: &str, flags: NSEventModifierFlags) -> bool {
+        let text = NSString::from_str(text);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, flags, 0., 0, None, &text, &text, false, code,
+        ).unwrap();
+        let start = Instant::now();
+        // SAFETY: `IMKServerInput` のメソッドであり、引数と戻り値の型が一致する。
+        let is_handled: bool =
+            unsafe { msg_send![&*self.controller, handleEvent: &*event, client: &*self.client] };
+        self.responses.push(start.elapsed());
+        self.wait(TYPING_INTERVAL).await;
+        is_handled
+    }
+
+    async fn type_text(&mut self, text: &str) {
+        for character in text.chars() {
+            let code = if character == ' ' { SPACE } else { 0 };
+            assert!(
+                self.press(code, &character.to_string(), NSEventModifierFlags::empty())
+                    .await
+            );
+        }
+    }
+
+    async fn press_key(&mut self, code: u16) -> bool {
+        self.press(code, "", NSEventModifierFlags::empty()).await
+    }
+
+    fn marked(&self) -> String {
+        self.client.ivars().marked.borrow().clone()
+    }
+
+    fn text(&self) -> String {
+        self.client.ivars().text.borrow().clone()
+    }
+
+    fn commit(&self) {
+        // SAFETY: `IMKServerInput` のメソッドである。
+        let () = unsafe { msg_send![&*self.controller, commitComposition: &*self.client] };
+    }
+}
+
+const SPACE: u16 = 0x31;
+const ENTER: u16 = 0x24;
+const ESCAPE: u16 = 0x35;
+const EISU: u16 = 0x66;
+const KANA: u16 = 0x68;
+
+/// 表示中の候補ウィンドウを返す。
+fn panel() -> Option<Retained<NSWindow>> {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    app.windows().iter().find(|window| window.isVisible())
+}
+
+async fn converts_while_typing(cx: &AsyncApp) -> Vec<Duration> {
+    let mut field = Field::new(cx);
+    field.type_text("kyouhatennkigaii").await;
+    field.wait(SETTLE_TIME).await;
+    assert_eq!(field.marked(), "今日は天気がいい");
+    assert_eq!(field.text(), "");
+
+    field.press_key(ENTER).await;
+    assert_eq!(field.text(), "今日は天気がいい");
+    assert_eq!(field.marked(), "");
+    assert!(!field.press_key(ENTER).await, "入力していない時の改行");
+    field.responses
+}
+
+async fn shows_candidates(cx: &AsyncApp) -> Vec<Duration> {
+    let mut field = Field::new(cx);
+    field.type_text("kisha").await;
+    field.type_text("  ").await;
+    let window = panel().expect("候補ウィンドウがない");
+    let frame = window.frame();
+    assert!(
+        frame.size.width > 100. && frame.size.height > 100.,
+        "{frame:?}"
+    );
+    assert!(
+        frame.origin.y + frame.size.height <= 500.,
+        "行を隠す: {frame:?}"
+    );
+    assert!(!window.isKeyWindow());
+
+    field.press_key(ESCAPE).await;
+    assert!(panel().is_none_or(|panel| panel.frame() != frame));
+    field.commit();
+    assert!(panel().is_none(), "確定した後の候補ウィンドウ");
+    field.responses
+}
+
+async fn switches_modes(cx: &AsyncApp) {
+    let mut field = Field::new(cx);
+    field.type_text("ka").await;
+    assert!(field.press_key(EISU).await);
+    assert!(!field.text().is_empty(), "切り替えの前に確定する");
+    assert_eq!(
+        *field.client.ivars().mode.borrow(),
+        "com.apple.inputmethod.Roman"
+    );
+    let latin = NSEventModifierFlags::empty();
+    assert!(!field.press(0, "a", latin).await);
+
+    assert!(field.press_key(KANA).await);
+    field.type_text("a").await;
+    assert!(!field.marked().is_empty());
+
+    let mode = NSString::from_str("com.apple.inputmethod.Roman");
+    // SAFETY: `IMKStateSetting` のメソッドである。
+    let () = unsafe {
+        msg_send![&*field.controller, setValue: &*mode, forTag: INPUT_MODE_TAG, client: &*field.client]
+    };
+    assert!(field.marked().is_empty());
+    assert!(!field.press(0, "a", latin).await);
+}
+
+fn report(mut responses: Vec<Duration>) {
+    responses.sort_unstable();
+    let at = |percent: usize| responses[(responses.len() - 1) * percent / 100];
+    println!(
+        "キー入力 {} 回の応答: 中央値 {:.1?}、90% {:.1?}、最大 {:.1?}",
+        responses.len(),
+        at(50),
+        at(90),
+        at(100)
+    );
+    assert!(at(90) <= MAX_RESPONSE);
+}
+
+fn main() {
+    env_logger::init();
+    let directory = tempfile::tempdir().unwrap();
+    let storage = Storage::new(directory.path().to_owned());
+    let connect = || Ok(());
+    input_method::serve(&Resources::locate(), storage.clone(), connect, |cx| {
+        cx.spawn(async move |cx| {
+            // 最初の入力で、言語モデルを読み込む。
+            let mut field = Field::new(cx);
+            field.type_text("a").await;
+            field.commit();
+            field.wait(WARM_UP_TIME).await;
+
+            let mut responses = converts_while_typing(cx).await;
+            responses.extend(shows_candidates(cx).await);
+            switches_modes(cx).await;
+            report(responses);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    })
+    .unwrap();
+    // `NSApplication` は、終了の時にプロセスを終える。
+    unreachable!("{:?}", storage.modified(Document::History));
+}

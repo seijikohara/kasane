@@ -1,0 +1,287 @@
+//! 文書で使う画像を作る。
+//!
+//! GPUI のヘッドレスの描画を使うため、画面収録の許可は不要である。変換の結果と候補は、
+//! 実際の変換エンジンの出力である。入力先のアプリの部分は、例として描いている。
+//! 実行の前に `script/fetch-assets` を実行する。
+//!
+//! ```sh
+//! cargo run --release --package kasane --example screenshots -- docs/images
+//! ```
+
+use std::{fs::File, io::BufWriter, path::Path, sync::Arc, thread, time::Duration};
+
+use anyhow::{Context as _, Result};
+use gpui::{
+    AnyWindowHandle, AppContext as _, Context, Entity, HeadlessAppContext, Pixels, Render,
+    SharedString, Size, Window, div, prelude::*, px, relative, size,
+};
+use image::{
+    DynamicImage,
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+};
+use kasane::{
+    assets::Assets,
+    host::{Host, Resources},
+    settings_window::{self, Section, SettingsWindow, WINDOW_SIZE},
+    storage::Storage,
+    theme::{ActiveTheme as _, Theme},
+    ui::candidate_panel::CandidatePanel,
+};
+use kasane_engine::{
+    session::{Key, KeyEvent, Session, View},
+    user_dictionary::{UserDictionary, UserWord, WordClass},
+    worker::ModelBackend,
+};
+
+const EDITOR_SIZE: Size<Pixels> = size(px(760.), px(420.));
+const EDITOR_FONT_SIZE: Pixels = px(20.);
+const EDITOR_LINE_HEIGHT: Pixels = px(34.);
+const EDITOR_PADDING: Pixels = px(48.);
+
+/// 言語モデルの状態を調べる間隔。
+const POLLING_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 入力の例。
+struct Typing {
+    name: &'static str,
+    theme: fn() -> Theme,
+    /// 確定済みの文字列。
+    before: &'static str,
+    /// 入力するローマ字。
+    keys: &'static str,
+    /// ローマ字の後に押すキー。
+    commands: &'static [Key],
+}
+
+const TYPINGS: &[Typing] = &[
+    Typing {
+        name: "live-conversion-light",
+        theme: Theme::light,
+        before: "昨日の打ち合わせでは、",
+        keys: "shinkinounosekkeiwosaikentousurukotoninatta",
+        commands: &[],
+    },
+    Typing {
+        name: "candidates-light",
+        theme: Theme::light,
+        before: "古い橋を",
+        keys: "kakeru",
+        commands: &[Key::Space, Key::Space, Key::Up],
+    },
+    Typing {
+        name: "candidates-dark",
+        theme: Theme::dark,
+        before: "古い橋を",
+        keys: "kakeru",
+        commands: &[Key::Space, Key::Space, Key::Up],
+    },
+];
+
+/// 入力先のアプリの例。
+struct Editor {
+    before: SharedString,
+    view: View,
+    panel: Option<(Entity<CandidatePanel>, Size<Pixels>)>,
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let width = |text: &str| {
+            let style = window.text_style();
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: style.font(),
+                color: style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.to_owned().into(), EDITOR_FONT_SIZE, &[run], None)
+                .width()
+        };
+        let left = EDITOR_PADDING + width(&self.before) - px(13.);
+        div()
+            .relative()
+            .size_full()
+            .bg(theme.surface)
+            .text_color(theme.text)
+            .text_size(EDITOR_FONT_SIZE)
+            .line_height(EDITOR_LINE_HEIGHT)
+            .p(EDITOR_PADDING)
+            .child(
+                div()
+                    .flex()
+                    .child(self.before.clone())
+                    .children(self.view.clauses.iter().map(|clause| {
+                        div()
+                            .mr(px(1.))
+                            .border_color(theme.focus_ring)
+                            .map(|this| {
+                                if clause.is_focused {
+                                    this.border_b_2()
+                                } else {
+                                    this.border_b_1()
+                                }
+                            })
+                            .child(clause.text.clone())
+                    })),
+            )
+            .children(self.panel.clone().map(|(panel, size)| {
+                div()
+                    .absolute()
+                    .top(EDITOR_PADDING + EDITOR_LINE_HEIGHT + px(6.))
+                    .left(left)
+                    .w(size.width)
+                    .h(size.height)
+                    .line_height(relative(1.))
+                    .child(panel)
+            }))
+    }
+}
+
+fn main() -> Result<()> {
+    let directory = std::env::args().nth(1).context("画像の出力先を指定する")?;
+    let directory = Path::new(&directory);
+    let data = tempfile::tempdir()?;
+
+    let host = Host::new(
+        &Resources::locate(),
+        Storage::new(data.path().join("typing")),
+        |_| {},
+    )?;
+    load_model(&host);
+    for typing in TYPINGS {
+        render_typing(typing, &host, directory)
+            .with_context(|| format!("{} を描画できない", typing.name))?;
+    }
+    host.shut_down();
+
+    let storage = Storage::new(data.path().join("settings"));
+    let words = [
+        ("かさね", "襲", WordClass::Noun),
+        ("ぐいぴー", "GPUI", WordClass::ProperNoun),
+        (
+            "おせわ",
+            "お世話になっております。",
+            WordClass::Abbreviation,
+        ),
+    ];
+    let words = words
+        .into_iter()
+        .map(|(reading, surface, class)| UserWord::new(reading, surface, class))
+        .collect::<Result<Vec<_>, _>>()?;
+    storage.save_user_dictionary(&UserDictionary::new(words))?;
+    for (name, section, theme) in [
+        (
+            "settings-light",
+            Section::General,
+            Theme::light as fn() -> Theme,
+        ),
+        ("settings-model-dark", Section::LanguageModel, Theme::dark),
+        ("settings-style-light", Section::TextStyle, Theme::light),
+        ("settings-words-light", Section::Words, Theme::light),
+        ("settings-history-dark", Section::History, Theme::dark),
+        ("settings-about-light", Section::About, Theme::light),
+    ] {
+        render_settings(name, section, theme, &storage, directory)
+            .with_context(|| format!("{name} を描画できない"))?;
+    }
+    Ok(())
+}
+
+/// 画面を使わないアプリを作る。
+fn app(theme: fn() -> Theme) -> HeadlessAppContext {
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
+        gpui_platform::current_headless_renderer()
+    });
+    cx.update(|cx| settings_window::init(theme(), cx));
+    cx
+}
+
+/// 言語モデルの読み込みを待つ。1 文字の読みはモデルに渡さないため、単語を入力する。
+fn load_model(host: &Host) {
+    let (_, mut session) = host.session();
+    type_keys(&mut session, "kyou");
+    while !host.is_model_ready() {
+        thread::sleep(POLLING_INTERVAL);
+    }
+}
+
+fn type_keys(session: &mut Session<ModelBackend>, keys: &str) {
+    for character in keys.chars() {
+        let _ = session.handle(KeyEvent::new(Key::Character(character)));
+    }
+}
+
+fn render_typing(typing: &Typing, host: &Host, directory: &Path) -> Result<()> {
+    let (_, mut session) = host.session();
+    session.set_left_context(typing.before);
+    type_keys(&mut session, typing.keys);
+    for &key in typing.commands {
+        let _ = session.handle(KeyEvent::new(key));
+    }
+    let view = session.view();
+    println!("{}: {}", typing.name, view.text());
+
+    let mut cx = app(typing.theme);
+    let window = cx.open_window(EDITOR_SIZE, |window, cx| {
+        let panel = view.panel.as_ref().map(|content| {
+            let panel = cx.new(|cx| CandidatePanel::new(|_, _| {}, window, cx));
+            let size = panel.update(cx, |panel, cx| panel.show(content, window, cx));
+            (panel, size)
+        });
+        cx.new(|_| Editor {
+            before: typing.before.into(),
+            view,
+            panel,
+        })
+    })?;
+    save(&mut cx, window.into(), typing.theme, typing.name, directory)
+}
+
+fn render_settings(
+    name: &str,
+    section: Section,
+    theme: fn() -> Theme,
+    storage: &Storage,
+    directory: &Path,
+) -> Result<()> {
+    let mut cx = app(theme);
+    let storage = storage.clone();
+    let window = cx.open_window(WINDOW_SIZE, |window, cx| {
+        cx.new(|cx| SettingsWindow::new(storage, section, window, cx))
+    })?;
+    save(&mut cx, window.into(), theme, name, directory)
+}
+
+/// ウィンドウを描画し、画像を書き込む。
+fn save(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    theme: fn() -> Theme,
+    name: &str,
+    directory: &Path,
+) -> Result<()> {
+    cx.run_until_parked();
+    // GPUI は、新しいウィンドウの外観を通知する。通知は配色を置き換える。
+    cx.update(|cx| cx.set_global(theme()));
+    // 最初のフレームで画像を要求し、次のフレームで表示する。
+    for _ in 0..2 {
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))?;
+        cx.run_until_parked();
+    }
+    let path = directory.join(format!("{name}.png"));
+    let image = DynamicImage::from(cx.capture_screenshot(window)?).into_rgb8();
+    let file = BufWriter::new(File::create(&path)?);
+    image.write_with_encoder(PngEncoder::new_with_quality(
+        file,
+        CompressionType::Best,
+        FilterType::Adaptive,
+    ))?;
+    println!("{}", path.display());
+    Ok(())
+}

@@ -1,0 +1,155 @@
+//! かなの文字種の変換。
+
+/// ひらがなとカタカナの符号位置の差。
+const KATAKANA_OFFSET: u32 = 0x60;
+
+/// 濁点と半濁点を分離しない、全角カタカナと半角カタカナの対応。
+const HALF_WIDTH_KATAKANA: &[(char, &str)] = &[
+    ('。', "｡"),
+    ('「', "｢"),
+    ('」', "｣"),
+    ('、', "､"),
+    ('・', "･"),
+    ('ー', "ｰ"),
+    ('ァ', "ｧ"),
+    ('ィ', "ｨ"),
+    ('ゥ', "ｩ"),
+    ('ェ', "ｪ"),
+    ('ォ', "ｫ"),
+    ('ャ', "ｬ"),
+    ('ュ', "ｭ"),
+    ('ョ', "ｮ"),
+    ('ッ', "ｯ"),
+    ('ア', "ｱ"),
+    ('イ', "ｲ"),
+    ('ウ', "ｳ"),
+    ('エ', "ｴ"),
+    ('オ', "ｵ"),
+    ('カ', "ｶ"),
+    ('キ', "ｷ"),
+    ('ク', "ｸ"),
+    ('ケ', "ｹ"),
+    ('コ', "ｺ"),
+    ('サ', "ｻ"),
+    ('シ', "ｼ"),
+    ('ス', "ｽ"),
+    ('セ', "ｾ"),
+    ('ソ', "ｿ"),
+    ('タ', "ﾀ"),
+    ('チ', "ﾁ"),
+    ('ツ', "ﾂ"),
+    ('テ', "ﾃ"),
+    ('ト', "ﾄ"),
+    ('ナ', "ﾅ"),
+    ('ニ', "ﾆ"),
+    ('ヌ', "ﾇ"),
+    ('ネ', "ﾈ"),
+    ('ノ', "ﾉ"),
+    ('ハ', "ﾊ"),
+    ('ヒ', "ﾋ"),
+    ('フ', "ﾌ"),
+    ('ヘ', "ﾍ"),
+    ('ホ', "ﾎ"),
+    ('マ', "ﾏ"),
+    ('ミ', "ﾐ"),
+    ('ム', "ﾑ"),
+    ('メ', "ﾒ"),
+    ('モ', "ﾓ"),
+    ('ヤ', "ﾔ"),
+    ('ユ', "ﾕ"),
+    ('ヨ', "ﾖ"),
+    ('ラ', "ﾗ"),
+    ('リ', "ﾘ"),
+    ('ル', "ﾙ"),
+    ('レ', "ﾚ"),
+    ('ロ', "ﾛ"),
+    ('ワ', "ﾜ"),
+    ('ヲ', "ｦ"),
+    ('ン', "ﾝ"),
+    ('ヴ', "ｳﾞ"),
+    ('ガ', "ｶﾞ"),
+    ('ギ', "ｷﾞ"),
+    ('グ', "ｸﾞ"),
+    ('ゲ', "ｹﾞ"),
+    ('ゴ', "ｺﾞ"),
+    ('ザ', "ｻﾞ"),
+    ('ジ', "ｼﾞ"),
+    ('ズ', "ｽﾞ"),
+    ('ゼ', "ｾﾞ"),
+    ('ゾ', "ｿﾞ"),
+    ('ダ', "ﾀﾞ"),
+    ('ヂ', "ﾁﾞ"),
+    ('ヅ', "ﾂﾞ"),
+    ('デ', "ﾃﾞ"),
+    ('ド', "ﾄﾞ"),
+    ('バ', "ﾊﾞ"),
+    ('ビ', "ﾋﾞ"),
+    ('ブ', "ﾌﾞ"),
+    ('ベ', "ﾍﾞ"),
+    ('ボ', "ﾎﾞ"),
+    ('パ', "ﾊﾟ"),
+    ('ピ', "ﾋﾟ"),
+    ('プ', "ﾌﾟ"),
+    ('ペ', "ﾍﾟ"),
+    ('ポ', "ﾎﾟ"),
+];
+
+/// ひらがなをカタカナへ変換する。他の文字は変わらない。
+///
+/// ```
+/// assert_eq!(kasane_engine::kana::to_katakana("かさね"), "カサネ");
+/// ```
+#[must_use]
+pub fn to_katakana(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            'ぁ'..='ゖ' | 'ゝ' | 'ゞ' => {
+                char::from_u32(u32::from(character) + KATAKANA_OFFSET).unwrap_or(character)
+            }
+            _ => character,
+        })
+        .collect()
+}
+
+/// カタカナをひらがなへ変換する。他の文字は変わらない。
+///
+/// ```
+/// assert_eq!(kasane_engine::kana::to_hiragana("カサネ"), "かさね");
+/// ```
+#[must_use]
+pub fn to_hiragana(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            'ァ'..='ヶ' | 'ヽ' | 'ヾ' => {
+                char::from_u32(u32::from(character) - KATAKANA_OFFSET).unwrap_or(character)
+            }
+            _ => character,
+        })
+        .collect()
+}
+
+/// ひらがなとカタカナを半角カタカナへ変換する。他の文字は変わらない。
+///
+/// ```
+/// assert_eq!(kasane_engine::kana::to_half_width_katakana("がくせい"), "ｶﾞｸｾｲ");
+/// ```
+#[must_use]
+pub fn to_half_width_katakana(text: &str) -> String {
+    let mut converted = String::new();
+    for character in to_katakana(text).chars() {
+        match HALF_WIDTH_KATAKANA
+            .iter()
+            .find(|(full, _)| *full == character)
+        {
+            Some((_, half)) => converted.push_str(half),
+            None => converted.push(character),
+        }
+    }
+    converted
+}
+
+/// ひらがなまたは長音記号かどうかを返す。
+#[must_use]
+pub fn is_hiragana(character: char) -> bool {
+    matches!(character, 'ぁ'..='ゖ' | 'ー')
+}

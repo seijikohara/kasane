@@ -1,0 +1,100 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kasane",
+    "crates/kasane_dictionary_builder",
+    "crates/kasane_engine",
+    "crates/kasane_neural",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+repository = "https://github.com/seijikohara/kasane"
+publish = false
+
+[workspace.dependencies]
+kasane_engine = { path = "crates/kasane_engine" }
+kasane_neural = { path = "crates/kasane_neural" }
+
+# `gpui` と `gpui_platform` は型を共有する。2 つの crate を同時に更新する。
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+
+anyhow = "1"
+async-channel = "2"
+env_logger = "0.11"
+fst = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+jiff = "0.2"
+# モデルのメタデータを上書きして読み込むため、llama.cpp の版を固定する。
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["metal"] }
+log = "0.4"
+memmap2 = "0.9"
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSApplication",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSSavePanel",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "block2",
+    "libc",
+] }
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSBundle",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSRange",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
+objc2-input-method-kit = { version = "0.3", default-features = false, features = [
+    "IMKInputController",
+    "IMKServer",
+    "objc2-app-kit",
+    "std",
+] }
+raw-window-handle = "0.6"
+regex = "1"
+self_cell = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+unicode-segmentation = "1"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# `assert!(list.is_empty())` を、テストで使う。
+assert_is_empty = "allow"
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"

@@ -1,0 +1,73 @@
+//! 設定画面のコマンド、キーの割り当て、メニュー。
+
+use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+
+use crate::ui::text_input;
+
+/// 設定画面のキーの割り当てが有効な範囲。
+pub(super) const WINDOW_CONTEXT: &str = "Settings";
+
+actions!(
+    settings,
+    [
+        /// アプリを終了する。
+        Quit,
+        /// アプリのウィンドウを隠す。
+        Hide,
+        /// 他のアプリのウィンドウを隠す。
+        HideOthers,
+        /// すべてのアプリのウィンドウを表示する。
+        ShowAll,
+        /// ウィンドウを閉じる。
+        CloseWindow,
+        /// ウィンドウを Dock に入れる。
+        Minimize,
+        /// 次の部品を、キーボードの操作の対象にする。
+        FocusNextControl,
+        /// 前の部品を、キーボードの操作の対象にする。
+        FocusPreviousControl,
+    ]
+);
+
+/// コマンド、キーの割り当て、メニューを登録する。
+pub(super) fn init(cx: &mut App) {
+    text_input::init(cx);
+
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+
+    let window = Some(WINDOW_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-w", CloseWindow, window),
+        KeyBinding::new("cmd-m", Minimize, window),
+        KeyBinding::new("tab", FocusNextControl, window),
+        KeyBinding::new("shift-tab", FocusPreviousControl, window),
+    ]);
+    cx.set_menus([
+        Menu::new("Kasane").items([
+            MenuItem::os_submenu("サービス", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Kasane を隠す", Hide),
+            MenuItem::action("ほかを隠す", HideOthers),
+            MenuItem::action("すべてを表示", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("設定画面を終了", Quit),
+        ]),
+        Menu::new("編集").items([
+            MenuItem::os_action("カット", text_input::Cut, OsAction::Cut),
+            MenuItem::os_action("コピー", text_input::Copy, OsAction::Copy),
+            MenuItem::os_action("ペースト", text_input::Paste, OsAction::Paste),
+            MenuItem::os_action("すべてを選択", text_input::SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("ウインドウ").items([
+            MenuItem::action("しまう", Minimize),
+            MenuItem::separator(),
+            MenuItem::action("閉じる", CloseWindow),
+        ]),
+    ]);
+}

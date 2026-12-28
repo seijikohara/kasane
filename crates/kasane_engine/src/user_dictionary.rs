@@ -1,0 +1,315 @@
+//! ユーザーが登録した単語。
+//!
+//! ファイルは、読み、表記、品詞、注釈の順に並ぶタブ区切りの形式である。Google 日本語
+//! 入力と Mozc の書き出しと同じ形式であるため、相互に読み込める。
+
+use std::{collections::HashMap, fmt, str::FromStr};
+
+use thiserror::Error;
+
+use crate::{
+    dictionary::{PosId, SpecialPos},
+    kana,
+    lattice::ExtraWord,
+};
+
+/// 登録した単語のコスト。主辞書の同じ読みの単語より優先する大きさである。
+const WORD_COST: i32 = 1_500;
+/// 短い読みの単語のコスト。文の途中の助詞などに一致するため、優先の度合いを下げる。
+const SHORT_WORD_COST: i32 = 5_000;
+/// 短い読みとして扱う最大の文字数。
+const SHORT_READING_LENGTH: usize = 2;
+
+/// 登録した単語の品詞。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WordClass {
+    /// 固有名詞
+    #[default]
+    ProperNoun,
+    /// 名詞
+    Noun,
+    /// 「する」が続く名詞
+    VerbalNoun,
+    /// 姓
+    FamilyName,
+    /// 名
+    GivenName,
+    /// 地名
+    Place,
+    /// 組織
+    Organization,
+    /// 副詞
+    Adverb,
+    /// 短縮よみ
+    Abbreviation,
+}
+
+impl WordClass {
+    /// 選択できる品詞の一覧。
+    pub const ALL: [Self; 9] = [
+        Self::ProperNoun,
+        Self::Noun,
+        Self::VerbalNoun,
+        Self::FamilyName,
+        Self::GivenName,
+        Self::Place,
+        Self::Organization,
+        Self::Adverb,
+        Self::Abbreviation,
+    ];
+
+    /// ファイルと画面で使う名前を返す。
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ProperNoun => "固有名詞",
+            Self::Noun => "名詞",
+            Self::VerbalNoun => "名詞サ変",
+            Self::FamilyName => "姓",
+            Self::GivenName => "名",
+            Self::Place => "地名",
+            Self::Organization => "組織",
+            Self::Adverb => "副詞",
+            Self::Abbreviation => "短縮よみ",
+        }
+    }
+
+    /// 他の IME の品詞名を、最も近い品詞へ変換する。
+    fn from_label(label: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|class| class.label() == label)
+            .unwrap_or(match label {
+                "人名" => Self::ProperNoun,
+                _ => Self::Noun,
+            })
+    }
+
+    fn pos(self, special: SpecialPos) -> PosId {
+        match self {
+            Self::ProperNoun => special.proper_noun,
+            Self::Noun | Self::Abbreviation => special.noun,
+            Self::VerbalNoun => special.verbal_noun,
+            Self::FamilyName => special.family_name,
+            Self::GivenName => special.given_name,
+            Self::Place => special.place,
+            Self::Organization => special.organization,
+            Self::Adverb => special.adverb,
+        }
+    }
+}
+
+/// ユーザーが登録した単語。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserWord {
+    /// ひらがなの読み。
+    pub reading: String,
+    /// 表記。
+    pub surface: String,
+    /// 品詞。
+    pub class: WordClass,
+    /// 注釈。
+    pub comment: String,
+}
+
+/// 登録できない単語の理由。
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum InvalidWord {
+    /// 読みがない。
+    #[error("読みを入力する必要がある")]
+    MissingReading,
+    /// 表記がない。
+    #[error("表記を入力する必要がある")]
+    MissingSurface,
+    /// タブまたは改行が含まれる。
+    #[error("読みと表記には、タブと改行を使えない")]
+    ControlCharacter,
+}
+
+impl UserWord {
+    /// 単語を作る。カタカナの読みは、ひらがなに変換する。
+    ///
+    /// # Errors
+    ///
+    /// 読みまたは表記が空の場合と、制御文字を含む場合にエラーを返す。
+    pub fn new(reading: &str, surface: &str, class: WordClass) -> Result<Self, InvalidWord> {
+        let reading = kana::to_hiragana(reading.trim());
+        let surface = surface.trim().to_owned();
+        if reading.is_empty() {
+            return Err(InvalidWord::MissingReading);
+        }
+        if surface.is_empty() {
+            return Err(InvalidWord::MissingSurface);
+        }
+        if reading.chars().chain(surface.chars()).any(char::is_control) {
+            return Err(InvalidWord::ControlCharacter);
+        }
+        Ok(Self {
+            reading,
+            surface,
+            class,
+            comment: String::new(),
+        })
+    }
+}
+
+/// ユーザーが登録した単語の一覧。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserDictionary {
+    words: Vec<UserWord>,
+    /// 読みと、`words` の添字の対応。
+    index: HashMap<String, Vec<usize>>,
+    max_reading_length: usize,
+}
+
+impl UserDictionary {
+    /// 単語の一覧から辞書を作る。読みと表記が同じ単語は、最初の 1 件だけを残す。
+    #[must_use]
+    pub fn new(words: impl IntoIterator<Item = UserWord>) -> Self {
+        let mut dictionary = Self::default();
+        for word in words {
+            dictionary.add(word);
+        }
+        dictionary
+    }
+
+    /// 登録した単語を返す。
+    #[must_use]
+    pub fn words(&self) -> &[UserWord] {
+        &self.words
+    }
+
+    /// 単語を追加する。同じ読みと表記の単語がある場合は `false` を返す。
+    pub fn add(&mut self, word: UserWord) -> bool {
+        let indices = self.index.entry(word.reading.clone()).or_default();
+        if indices
+            .iter()
+            .any(|&index| self.words[index].surface == word.surface)
+        {
+            return false;
+        }
+        indices.push(self.words.len());
+        self.max_reading_length = self.max_reading_length.max(word.reading.chars().count());
+        self.words.push(word);
+        true
+    }
+
+    /// `index` 番目の単語を削除する。
+    pub fn remove(&mut self, index: usize) {
+        if index < self.words.len() {
+            let mut words = std::mem::take(&mut self.words);
+            words.remove(index);
+            *self = Self::new(words);
+        }
+    }
+
+    pub(crate) fn max_reading_length(&self) -> usize {
+        self.max_reading_length
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        reading: &str,
+        special: SpecialPos,
+    ) -> impl Iterator<Item = ExtraWord> {
+        let cost = if reading.chars().count() <= SHORT_READING_LENGTH {
+            SHORT_WORD_COST
+        } else {
+            WORD_COST
+        };
+        self.index
+            .get(reading)
+            .into_iter()
+            .flatten()
+            .map(move |&index| {
+                let word = &self.words[index];
+                let id = word.class.pos(special);
+                ExtraWord {
+                    left: id,
+                    right: id,
+                    cost,
+                    surface: word.surface.clone(),
+                    is_preferred: true,
+                }
+            })
+    }
+}
+
+impl fmt::Display for UserDictionary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for word in &self.words {
+            writeln!(
+                formatter,
+                "{}\t{}\t{}\t{}",
+                word.reading,
+                word.surface,
+                word.class.label(),
+                word.comment
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for UserDictionary {
+    type Err = std::convert::Infallible;
+
+    /// ファイルの内容を読む。読みまたは表記のない行と、注釈の行を無視する。
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let words = text
+            .trim_start_matches('\u{FEFF}')
+            .lines()
+            .filter(|line| !line.starts_with(['#', '!']))
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let (reading, surface) = (fields.next()?, fields.next()?);
+                let class = fields
+                    .next()
+                    .map_or_else(WordClass::default, WordClass::from_label);
+                let comment = fields.next().unwrap_or_default().to_owned();
+                let word = UserWord::new(reading, surface, class).ok()?;
+                Some(UserWord { comment, ..word })
+            });
+        Ok(Self::new(words))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_and_writes_the_same_words() {
+        let text = "かさね\tKasane\t固有名詞\tIME\nおせわ\tお世話になっております\t短縮よみ\t\n";
+        let dictionary: UserDictionary = text.parse().unwrap();
+        assert_eq!(dictionary.words().len(), 2);
+        assert_eq!(dictionary.to_string(), text);
+    }
+
+    #[test]
+    fn reads_the_export_of_another_input_method() {
+        let text = "\u{FEFF}# 注釈\nカサネ\t重\t動詞ワ行五段\n読みだけ\n\t表記だけ\n";
+        let dictionary: UserDictionary = text.parse().unwrap();
+        assert_eq!(dictionary.words().len(), 1);
+        assert_eq!(dictionary.words()[0].reading, "かさね");
+        assert_eq!(dictionary.words()[0].class, WordClass::Noun);
+    }
+
+    #[test]
+    fn ignores_a_repeated_word() {
+        let word = UserWord::new("かさね", "重", WordClass::Noun).unwrap();
+        let mut dictionary = UserDictionary::new([word.clone()]);
+        assert!(!dictionary.add(word));
+        dictionary.remove(0);
+        assert!(dictionary.words().is_empty());
+        assert_eq!(dictionary.max_reading_length(), 0);
+    }
+
+    #[test]
+    fn rejects_incomplete_words() {
+        let new = |reading, surface| UserWord::new(reading, surface, WordClass::Noun);
+        assert_eq!(new(" ", "重"), Err(InvalidWord::MissingReading));
+        assert_eq!(new("かさね", ""), Err(InvalidWord::MissingSurface));
+        assert_eq!(new("か\tね", "重"), Err(InvalidWord::ControlCharacter));
+    }
+}

@@ -1,0 +1,1072 @@
+//! キー入力から、画面の表示と確定する文字列を決める状態機械。
+//!
+//! [`Session`] は 1 つの入力欄に対応する。OS の API に依存しないため、すべての操作を
+//! テストで再現できる。
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    composition::{Composition, TextStyle, Width},
+    converter::{Candidate, Conversion, Converter, Request, Segment, Suggestion},
+    kana, rewriter,
+};
+
+/// 1 ページに表示する候補の数。数字キー 1 から 9 で選べる数である。
+pub const PAGE_SIZE: usize = 9;
+/// 表示する予測の数。
+const MAX_SUGGESTIONS: usize = 4;
+/// 予測を始める読みの文字数。
+const MIN_SUGGESTION_LENGTH: usize = 2;
+/// ライブ変換を始める読みの文字数。1 文字の読みは候補が多く、表示が安定しない。
+const MIN_LIVE_CONVERSION_LENGTH: usize = 2;
+/// 1 回の変換で扱う読みの文字数の上限。超えた場合は、先頭の文節を確定する。
+const MAX_READING_LENGTH: usize = 80;
+/// 自動確定で残す文節の数。末尾の文節は、続きの入力で変わりやすい。
+const MIN_REMAINING_SEGMENTS: usize = 2;
+/// 変換の文脈として保持する、確定済みの文字数。
+const MAX_CONTEXT_LENGTH: usize = 40;
+
+/// 先頭の文節を自動で確定するまでの、表記が変わらない回数。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCommit {
+    /// 自動で確定しない。
+    #[default]
+    Off,
+    /// 遅く確定する。
+    Late,
+    /// 早く確定する。
+    Early,
+}
+
+impl AutoCommit {
+    fn threshold(self) -> Option<usize> {
+        match self {
+            Self::Off => None,
+            Self::Late => Some(16),
+            Self::Early => Some(10),
+        }
+    }
+}
+
+/// 入力の設定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 入力の途中で変換結果を表示する。
+    pub live_conversion: bool,
+    /// 先頭の文節の自動確定。
+    pub auto_commit: AutoCommit,
+    /// 入力の途中で続きを予測する。
+    pub suggestions: bool,
+    /// 確定した変換を学習する。
+    pub learning: bool,
+    /// 記号と数字の表記。
+    #[serde(flatten)]
+    pub text_style: TextStyle,
+    /// 入力していない時のスペースの幅。
+    pub space: Width,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            live_conversion: true,
+            auto_commit: AutoCommit::Off,
+            suggestions: true,
+            learning: true,
+            text_style: TextStyle::default(),
+            space: Width::Full,
+        }
+    }
+}
+
+/// キーの種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// 文字を入力するキー。
+    Character(char),
+    /// スペース
+    Space,
+    /// 改行
+    Enter,
+    /// エスケープ
+    Escape,
+    /// 直前の文字の削除
+    Backspace,
+    /// 直後の文字の削除
+    Delete,
+    /// タブ
+    Tab,
+    /// 左矢印
+    Left,
+    /// 右矢印
+    Right,
+    /// 上矢印
+    Up,
+    /// 下矢印
+    Down,
+    /// 先頭への移動
+    Home,
+    /// 末尾への移動
+    End,
+    /// 前のページ
+    PageUp,
+    /// 次のページ
+    PageDown,
+    /// ファンクションキー。値はキーの番号である。
+    Function(u8),
+    /// かなキー
+    Kana,
+}
+
+/// キー入力。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyEvent {
+    /// キー。
+    pub key: Key,
+    /// Shift キーが押されているかどうか。
+    pub shift: bool,
+    /// Control キーが押されているかどうか。
+    pub control: bool,
+    /// Command キーまたは Option キーが押されているかどうか。
+    pub command: bool,
+}
+
+impl KeyEvent {
+    /// 修飾キーのないキー入力を作る。
+    #[must_use]
+    pub fn new(key: Key) -> Self {
+        Self {
+            key,
+            shift: false,
+            control: false,
+            command: false,
+        }
+    }
+
+    /// Shift キーを加える。
+    #[must_use]
+    pub fn with_shift(self) -> Self {
+        Self {
+            shift: true,
+            ..self
+        }
+    }
+
+    /// Control キーを加える。
+    #[must_use]
+    pub fn with_control(self) -> Self {
+        Self {
+            control: true,
+            ..self
+        }
+    }
+}
+
+/// キー入力の結果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub struct Outcome {
+    /// IME がキーを処理したかどうか。`false` の場合は、アプリがキーを処理する。
+    pub is_handled: bool,
+    /// 確定した文字列。
+    pub committed: String,
+}
+
+impl Outcome {
+    fn handled() -> Self {
+        Self {
+            is_handled: true,
+            committed: String::new(),
+        }
+    }
+
+    fn commit(committed: String) -> Self {
+        Self {
+            is_handled: true,
+            committed,
+        }
+    }
+}
+
+/// 未確定の文字列の一部。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clause {
+    /// 表示する文字列。
+    pub text: String,
+    /// 変換の対象として強調するかどうか。
+    pub is_focused: bool,
+}
+
+/// 候補ウィンドウの内容。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Panel {
+    /// 文節の候補。
+    Candidates {
+        /// すべての候補。
+        items: Vec<Candidate>,
+        /// 選択している候補の添字。
+        selected: usize,
+        /// 文節の前にある、未確定の文字数(UTF-16)。
+        offset: usize,
+    },
+    /// 続きの予測。
+    Suggestions {
+        /// 予測。
+        items: Vec<Suggestion>,
+        /// 選択している予測の添字。
+        selected: Option<usize>,
+    },
+}
+
+/// 画面の表示。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    /// 未確定の文字列。
+    pub clauses: Vec<Clause>,
+    /// 未確定の文字列の中での挿入位置(UTF-16)。
+    pub cursor: usize,
+    /// 候補ウィンドウ。
+    pub panel: Option<Panel>,
+}
+
+impl View {
+    /// 未確定の文字列の全体を返す。
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.clauses
+            .iter()
+            .map(|clause| clause.text.as_str())
+            .collect()
+    }
+}
+
+/// 時間のかかる変換の依頼。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    /// 依頼の番号。新しい依頼ほど大きい。
+    pub revision: u64,
+    /// ひらがなの読み。
+    pub reading: String,
+    /// 挿入位置の前にある、確定済みの文字列。
+    pub left_context: String,
+}
+
+/// 変換を待つ理由。待てる時間が異なる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// 入力の途中の表示。
+    LiveConversion,
+    /// ユーザーが変換を指示した。
+    ExplicitConversion,
+}
+
+/// 言語モデルを使う変換の実行。
+pub trait Backend {
+    /// 変換を依頼する。
+    ///
+    /// 短い時間で終わった場合は結果を返す。終わらない場合は `None` を返し、後から
+    /// [`Session::complete`] で結果を渡す。
+    fn convert(&mut self, job: Job, purpose: Purpose) -> Option<Conversion>;
+}
+
+/// 言語モデルを使わないことを表す。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DictionaryOnly;
+
+impl Backend for DictionaryOnly {
+    fn convert(&mut self, _: Job, _: Purpose) -> Option<Conversion> {
+        None
+    }
+}
+
+/// 入力の段階。
+#[derive(Clone, Debug, Default)]
+enum Phase {
+    /// 読みを入力している。
+    #[default]
+    Composing,
+    /// 文節ごとに候補を選んでいる。
+    Converting(Selection),
+}
+
+/// 候補の選択の状態。
+#[derive(Clone, Debug)]
+struct Selection {
+    segments: Vec<Segment>,
+    /// 変換の対象の文節。
+    focus: usize,
+    candidates: Vec<Candidate>,
+    /// `candidates` の中で選択している候補。
+    selected: usize,
+    /// 候補ウィンドウを表示しているかどうか。
+    is_list_open: bool,
+}
+
+/// 入力の途中の変換結果。
+#[derive(Clone, Debug, Default)]
+struct Live {
+    /// `conversion` の元の読み。
+    reading: String,
+    conversion: Conversion,
+    /// 言語モデルが最後に検証した変換結果。
+    reviewed: Conversion,
+    /// ユーザーが変換結果の表示を取り消したかどうか。
+    is_suspended: bool,
+    /// 先頭の文節の表記が、続けて同じだった回数。
+    stable_count: usize,
+}
+
+/// 続きの予測の状態。
+#[derive(Clone, Debug, Default)]
+struct Suggestions {
+    items: Vec<Suggestion>,
+    selected: Option<usize>,
+}
+
+/// 1 つの入力欄の入力の状態。
+#[derive(Debug)]
+pub struct Session<B> {
+    converter: Arc<Converter>,
+    backend: B,
+    settings: Settings,
+    composition: Composition,
+    phase: Phase,
+    live: Live,
+    suggestions: Suggestions,
+    left_context: String,
+    revision: u64,
+}
+
+impl<B: Backend> Session<B> {
+    /// 入力を始める前の状態を作る。
+    #[must_use]
+    pub fn new(converter: Arc<Converter>, backend: B, settings: Settings) -> Self {
+        Self {
+            converter,
+            backend,
+            settings,
+            composition: Composition::new(),
+            phase: Phase::default(),
+            live: Live::default(),
+            suggestions: Suggestions::default(),
+            left_context: String::new(),
+            revision: 0,
+        }
+    }
+
+    /// 設定を変える。入力中の文字列には、次の入力から反映する。
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// 未確定の文字列がない場合に `true` を返す。
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        self.composition.is_empty()
+    }
+
+    /// 挿入位置の前にある文字列を設定する。未確定の文字列がない時に呼び出す。
+    pub fn set_left_context(&mut self, text: &str) {
+        self.left_context.clear();
+        self.extend_left_context(text);
+    }
+
+    fn extend_left_context(&mut self, text: &str) {
+        self.left_context.push_str(text);
+        let excess = self
+            .left_context
+            .chars()
+            .count()
+            .saturating_sub(MAX_CONTEXT_LENGTH);
+        if let Some((start, _)) = self.left_context.char_indices().nth(excess) {
+            self.left_context.drain(..start);
+        }
+    }
+
+    /// キー入力を処理する。
+    pub fn handle(&mut self, event: KeyEvent) -> Outcome {
+        if self.is_idle() {
+            return self.handle_idle(event);
+        }
+        if event.command {
+            // アプリのショートカットを妨げないため、確定してからアプリへ渡す。
+            return Outcome {
+                is_handled: false,
+                committed: self.commit(),
+            };
+        }
+        if matches!(self.phase, Phase::Converting(_)) {
+            self.handle_converting(event)
+        } else {
+            self.handle_composing(event)
+        }
+    }
+
+    fn handle_idle(&mut self, event: KeyEvent) -> Outcome {
+        match event.key {
+            Key::Character(character) if !event.control && !event.command => {
+                self.type_character(character)
+            }
+            Key::Space if !event.control && !event.command => {
+                // Shift キーは、設定と逆の幅を選ぶ。
+                if (self.settings.space == Width::Full) == event.shift {
+                    return Outcome::default();
+                }
+                let space = '\u{3000}'.to_string();
+                self.extend_left_context(&space);
+                Outcome::commit(space)
+            }
+            _ => Outcome::default(),
+        }
+    }
+
+    fn handle_composing(&mut self, event: KeyEvent) -> Outcome {
+        if let Some(form) = Form::from_event(event) {
+            self.convert_to_form(form);
+            return Outcome::handled();
+        }
+        let key = if event.control {
+            match control_key(event.key) {
+                Some(key) => key,
+                None => return Outcome::handled(),
+            }
+        } else {
+            event.key
+        };
+        match key {
+            Key::Character(character) => return self.type_character(character),
+            Key::Space => self.start_conversion(),
+            Key::Down if self.suggestions.items.is_empty() => self.start_conversion(),
+            Key::Enter => return Outcome::commit(self.commit()),
+            Key::Escape => self.cancel_composing(),
+            Key::Backspace => {
+                self.composition.delete_backward();
+                self.update();
+            }
+            Key::Delete => {
+                self.composition.delete_forward();
+                self.update();
+            }
+            Key::Tab => self.move_suggestion(!event.shift),
+            Key::Down => self.move_suggestion(true),
+            Key::Up => self.move_suggestion(false),
+            Key::Left => self.move_cursor(Composition::move_backward),
+            Key::Right => self.move_cursor(Composition::move_forward),
+            Key::Home => self.move_cursor(Composition::move_to_start),
+            Key::End => self.move_cursor(Composition::move_to_end),
+            Key::Kana => {
+                self.composition.end_latin();
+            }
+            Key::PageUp | Key::PageDown | Key::Function(_) => {}
+        }
+        Outcome::handled()
+    }
+
+    fn handle_converting(&mut self, event: KeyEvent) -> Outcome {
+        if let Some(form) = Form::from_event(event) {
+            self.change_segment_form(form);
+            return Outcome::handled();
+        }
+        if event.control && event.key == Key::Delete {
+            self.forget_candidate();
+            return Outcome::handled();
+        }
+        let key = if event.control {
+            match control_key(event.key) {
+                Some(key) => key,
+                None => return Outcome::handled(),
+            }
+        } else {
+            event.key
+        };
+        match key {
+            Key::Space | Key::Tab => self.move_candidate(if event.shift { -1 } else { 1 }),
+            Key::Down => self.move_candidate(1),
+            Key::Up => self.move_candidate(-1),
+            Key::PageDown => self.move_page(true),
+            Key::PageUp => self.move_page(false),
+            Key::Left if event.shift => self.resize_segment(-1),
+            Key::Right if event.shift => self.resize_segment(1),
+            Key::Left => self.move_focus(-1),
+            Key::Right => self.move_focus(1),
+            Key::Home => self.move_focus(isize::MIN),
+            Key::End => self.move_focus(isize::MAX),
+            Key::Enter => return Outcome::commit(self.commit()),
+            Key::Escape | Key::Backspace => self.cancel_conversion(),
+            Key::Character(digit @ '1'..='9') if self.is_list_open() => {
+                return self.choose_by_digit(digit);
+            }
+            Key::Character(character) => {
+                let committed = self.commit();
+                let outcome = self.type_character(character);
+                return Outcome::commit(committed + &outcome.committed);
+            }
+            Key::Delete | Key::Function(_) | Key::Kana => {}
+        }
+        Outcome::handled()
+    }
+
+    fn type_character(&mut self, character: char) -> Outcome {
+        self.composition.insert(character);
+        self.update();
+        Outcome::commit(self.commit_stable_segments())
+    }
+
+    /// 入力を中断する。未確定の文字列を確定し、返す。
+    pub fn commit(&mut self) -> String {
+        if self.is_idle() {
+            return String::new();
+        }
+        let segments = self.displayed_segments();
+        let text: String = segments
+            .iter()
+            .map(|segment| segment.surface.as_str())
+            .collect();
+        if self.settings.learning {
+            self.converter.learn(&segments);
+        }
+        self.reset();
+        self.extend_left_context(&text);
+        text
+    }
+
+    /// 未確定の文字列を破棄する。
+    pub fn reset(&mut self) {
+        self.composition = Composition::new();
+        self.phase = Phase::Composing;
+        self.live = Live::default();
+        self.suggestions = Suggestions::default();
+        // 実行中の変換の結果を、次の入力に使わないようにする。
+        self.revision += 1;
+    }
+
+    /// 確定する文節を返す。画面の表示と一致する。
+    fn displayed_segments(&mut self) -> Vec<Segment> {
+        if let Phase::Converting(selection) = &self.phase {
+            return selection.segments.clone();
+        }
+        if let Some(suggestion) = self.selected_suggestion() {
+            return vec![Segment::chosen(
+                suggestion.reading.clone(),
+                suggestion.surface.clone(),
+            )];
+        }
+        let shows_conversion = self.shows_live_conversion();
+        if !self.composition.pending().is_empty() {
+            self.composition.resolve_pending();
+            if shows_conversion {
+                self.revision += 1;
+                let reading = self.composition.reading(self.settings.text_style);
+                self.live.conversion = self.convert(&reading, Purpose::ExplicitConversion);
+            }
+        }
+        if shows_conversion {
+            self.live.conversion.segments.clone()
+        } else {
+            vec![Segment::unconverted(
+                self.composition.reading(self.settings.text_style),
+            )]
+        }
+    }
+
+    /// 言語モデルを使う変換の結果を反映する。表示が変わった場合は `true` を返す。
+    pub fn complete(&mut self, revision: u64, conversion: Conversion) -> bool {
+        if revision != self.revision || !matches!(self.phase, Phase::Composing) {
+            return false;
+        }
+        let has_changed = self.live.conversion != conversion;
+        self.live.reviewed.clone_from(&conversion);
+        self.live.conversion = conversion;
+        has_changed && self.shows_live_conversion()
+    }
+
+    fn shows_live_conversion(&self) -> bool {
+        self.settings.live_conversion
+            && !self.live.is_suspended
+            && self.composition.is_cursor_at_end()
+            && self.composition.len() >= MIN_LIVE_CONVERSION_LENGTH
+    }
+
+    /// 入力の変更を、変換結果と予測に反映する。
+    fn update(&mut self) {
+        self.phase = Phase::Composing;
+        self.suggestions = Suggestions::default();
+        if self.composition.is_empty() {
+            self.reset();
+            return;
+        }
+        let reading = self.composition.reading(self.settings.text_style);
+        if reading != self.live.reading {
+            self.revision += 1;
+            if self.shows_live_conversion() {
+                self.convert_live(&reading);
+            } else {
+                self.live.conversion = Conversion::default();
+            }
+            self.live.reading.clone_from(&reading);
+        }
+        if self.settings.suggestions
+            && self.composition.is_cursor_at_end()
+            && self.composition.len() >= MIN_SUGGESTION_LENGTH
+        {
+            self.suggestions.items = self.converter.suggest(&reading, MAX_SUGGESTIONS);
+        }
+    }
+
+    fn convert_live(&mut self, reading: &str) {
+        let first = |conversion: &Conversion| {
+            conversion
+                .segments
+                .first()
+                .map(|segment| (segment.reading.clone(), segment.surface.clone()))
+        };
+        let previous = first(&self.live.conversion);
+        self.live.conversion = self.convert(reading, Purpose::LiveConversion);
+        if previous.is_some() && previous == first(&self.live.conversion) {
+            self.live.stable_count += 1;
+        } else {
+            self.live.stable_count = 0;
+        }
+    }
+
+    fn convert(&mut self, reading: &str, purpose: Purpose) -> Conversion {
+        let job = Job {
+            revision: self.revision,
+            reading: reading.to_owned(),
+            left_context: self.left_context.clone(),
+        };
+        if let Some(conversion) = self.backend.convert(job, purpose) {
+            self.live.reviewed.clone_from(&conversion);
+            return conversion;
+        }
+        let request = Request {
+            reading,
+            left_context: &self.left_context,
+        };
+        self.converter
+            .convert_continuing(request, &self.live.reviewed)
+    }
+
+    /// 表記が変わらない先頭の文節を確定する。
+    fn commit_stable_segments(&mut self) -> String {
+        let is_long = self.composition.len() > MAX_READING_LENGTH;
+        let is_stable = self
+            .settings
+            .auto_commit
+            .threshold()
+            .is_some_and(|threshold| self.live.stable_count >= threshold);
+        if !self.shows_live_conversion()
+            || !(is_long || is_stable)
+            || self.live.conversion.segments.len() <= MIN_REMAINING_SEGMENTS
+        {
+            return String::new();
+        }
+        let segment = self.live.conversion.segments.remove(0);
+        if self.live.reviewed.segments.first() == Some(&segment) {
+            self.live.reviewed.segments.remove(0);
+        } else {
+            self.live.reviewed = Conversion::default();
+        }
+        self.live.stable_count = 0;
+        self.composition
+            .remove_front(segment.reading.chars().count());
+        self.live.reading = self.composition.reading(self.settings.text_style);
+        if self.settings.learning {
+            self.converter.learn(std::slice::from_ref(&segment));
+        }
+        self.extend_left_context(&segment.surface);
+        segment.surface
+    }
+
+    fn move_cursor(&mut self, movement: fn(&mut Composition)) {
+        movement(&mut self.composition);
+        // 位置を戻した時に変換結果を表示するため、読みが同じでも変換し直す。
+        self.live.reading.clear();
+        self.update();
+    }
+
+    fn cancel_composing(&mut self) {
+        if self.suggestions.selected.take().is_some() {
+            return;
+        }
+        if self.shows_live_conversion() {
+            self.live.is_suspended = true;
+            self.suggestions = Suggestions::default();
+        } else {
+            self.reset();
+        }
+    }
+
+    fn selected_suggestion(&self) -> Option<&Suggestion> {
+        self.suggestions
+            .selected
+            .and_then(|index| self.suggestions.items.get(index))
+    }
+
+    fn move_suggestion(&mut self, forward: bool) {
+        let count = self.suggestions.items.len();
+        if count == 0 {
+            return;
+        }
+        // 選択のない状態を、最初の予測の前に置く。
+        let position = self.suggestions.selected.map_or(0, |index| index + 1);
+        let next = if forward {
+            position + 1
+        } else {
+            position + count
+        } % (count + 1);
+        self.suggestions.selected = next.checked_sub(1);
+    }
+
+    /// 文節ごとの変換を始める。
+    fn start_conversion(&mut self) {
+        // 候補ウィンドウを開くかどうかを、変換結果が見えていたかどうかで決める。
+        let was_converted = self.shows_live_conversion();
+        self.composition.resolve_pending();
+        self.composition.end_latin();
+        let reading = self.composition.reading(self.settings.text_style);
+        if !was_converted || reading != self.live.reading {
+            self.revision += 1;
+            self.live.conversion = self.convert(&reading, Purpose::ExplicitConversion);
+            self.live.reading = reading;
+        }
+        let segments = self.live.conversion.segments.clone();
+        if segments.is_empty() {
+            return;
+        }
+        self.suggestions = Suggestions::default();
+        self.phase = Phase::Converting(Selection {
+            segments,
+            focus: 0,
+            candidates: Vec::new(),
+            selected: 0,
+            is_list_open: was_converted,
+        });
+        self.load_candidates();
+    }
+
+    /// 変換の対象の文節の候補を求める。
+    fn load_candidates(&mut self) {
+        let Phase::Converting(selection) = &mut self.phase else {
+            return;
+        };
+        let start: usize = selection.segments[..selection.focus]
+            .iter()
+            .map(|segment| segment.reading.chars().count())
+            .sum();
+        let length = selection.segments[selection.focus].reading.chars().count();
+        selection.candidates = self.converter.candidates(
+            &selection.segments,
+            selection.focus,
+            &self.composition.spelling_of(start..start + length),
+            jiff::Zoned::now().datetime(),
+        );
+        selection.selected = 0;
+    }
+
+    fn is_list_open(&self) -> bool {
+        matches!(&self.phase, Phase::Converting(selection) if selection.is_list_open)
+    }
+
+    fn move_candidate(&mut self, distance: isize) {
+        let Phase::Converting(selection) = &mut self.phase else {
+            return;
+        };
+        let count = selection.candidates.len().cast_signed();
+        if count == 0 {
+            return;
+        }
+        selection.is_list_open = true;
+        let next = (selection.selected.cast_signed() + distance).rem_euclid(count);
+        selection.choose(next.unsigned_abs());
+    }
+
+    fn move_page(&mut self, forward: bool) {
+        let Phase::Converting(selection) = &mut self.phase else {
+            return;
+        };
+        if selection.candidates.is_empty() {
+            return;
+        }
+        selection.is_list_open = true;
+        let pages = selection.candidates.len().div_ceil(PAGE_SIZE);
+        let page = selection.selected / PAGE_SIZE;
+        let next = if forward { page + 1 } else { page + pages - 1 } % pages;
+        selection.choose(next * PAGE_SIZE);
+    }
+
+    fn choose_by_digit(&mut self, digit: char) -> Outcome {
+        let Phase::Converting(selection) = &mut self.phase else {
+            return Outcome::handled();
+        };
+        let position = digit.to_digit(10).map_or(0, |digit| digit as usize - 1);
+        let index = selection.selected / PAGE_SIZE * PAGE_SIZE + position;
+        self.choose(index)
+    }
+
+    /// 候補ウィンドウで選んだ候補を反映し、次の文節へ進む。
+    ///
+    /// 最後の文節で選んだ場合は、全体を確定する。
+    pub fn choose(&mut self, index: usize) -> Outcome {
+        let Phase::Converting(selection) = &mut self.phase else {
+            if index < self.suggestions.items.len() {
+                self.suggestions.selected = Some(index);
+                return Outcome::commit(self.commit());
+            }
+            return Outcome::handled();
+        };
+        if index >= selection.candidates.len() {
+            return Outcome::handled();
+        }
+        selection.choose(index);
+        if selection.focus + 1 == selection.segments.len() {
+            return Outcome::commit(self.commit());
+        }
+        self.move_focus(1);
+        Outcome::handled()
+    }
+
+    fn move_focus(&mut self, distance: isize) {
+        let Phase::Converting(selection) = &mut self.phase else {
+            return;
+        };
+        let last = selection.segments.len() - 1;
+        let next = selection.focus.saturating_add_signed(distance).min(last);
+        if next != selection.focus {
+            selection.focus = next;
+            selection.is_list_open = false;
+            self.load_candidates();
+        }
+    }
+
+    fn resize_segment(&mut self, distance: isize) {
+        let Phase::Converting(selection) = &mut self.phase else {
+            return;
+        };
+        let length = selection.segments[selection.focus].reading.chars().count();
+        let resized = self.converter.resize(
+            &selection.segments,
+            selection.focus,
+            length.saturating_add_signed(distance),
+        );
+        if let Some(conversion) = resized {
+            selection.segments = conversion.segments;
+            selection.is_list_open = false;
+            self.load_candidates();
+        }
+    }
+
+    fn forget_candidate(&mut self) {
+        let Phase::Converting(selection) = &self.phase else {
+            return;
+        };
+        let segment = &selection.segments[selection.focus];
+        self.converter.forget(&segment.reading, &segment.surface);
+        self.load_candidates();
+    }
+
+    /// 変換をやめ、読みの入力に戻る。
+    fn cancel_conversion(&mut self) {
+        self.phase = Phase::Composing;
+        self.live.is_suspended = true;
+    }
+
+    /// 入力中の文字列の全体を、1 つの文節として文字種を変える。
+    fn convert_to_form(&mut self, form: Form) {
+        self.composition.resolve_pending();
+        let reading = self.composition.reading(self.settings.text_style);
+        self.suggestions = Suggestions::default();
+        self.phase = Phase::Converting(Selection {
+            segments: vec![Segment::unconverted(reading)],
+            focus: 0,
+            candidates: Vec::new(),
+            selected: 0,
+            is_list_open: false,
+        });
+        self.load_candidates();
+        self.change_segment_form(form);
+    }
+
+    /// 変換の対象の文節の文字種を変える。
+    fn change_segment_form(&mut self, form: Form) {
+        let Phase::Converting(selection) = &mut self.phase else {
+            return;
+        };
+        let start: usize = selection.segments[..selection.focus]
+            .iter()
+            .map(|segment| segment.reading.chars().count())
+            .sum();
+        let segment = &selection.segments[selection.focus];
+        let end = start + segment.reading.chars().count();
+        let spelling = self.composition.spelling_of(start..end);
+        let surface = form.apply(&segment.reading, &spelling, &segment.surface);
+        if let Some(index) = selection
+            .candidates
+            .iter()
+            .position(|candidate| candidate.surface == surface)
+        {
+            selection.choose(index);
+        } else {
+            let reading = segment.reading.clone();
+            selection.segments[selection.focus] = Segment::chosen(reading, surface);
+        }
+        selection.is_list_open = false;
+    }
+
+    /// 現在の画面の表示を返す。
+    #[must_use]
+    pub fn view(&self) -> View {
+        if self.is_idle() {
+            return View::default();
+        }
+        match &self.phase {
+            Phase::Converting(selection) => selection.view(),
+            Phase::Composing => self.composing_view(),
+        }
+    }
+
+    fn composing_view(&self) -> View {
+        let style = self.settings.text_style;
+        let (text, cursor) = if let Some(suggestion) = self.selected_suggestion() {
+            (suggestion.surface.clone(), None)
+        } else if self.shows_live_conversion() {
+            let surface = self.live.conversion.surface();
+            (surface + self.composition.pending(), None)
+        } else {
+            (
+                self.composition.text(style),
+                Some(self.composition.cursor()),
+            )
+        };
+        let cursor = cursor.map_or_else(
+            || utf16_length(&text),
+            |cursor| text.chars().take(cursor).map(char::len_utf16).sum(),
+        );
+        let panel = (!self.suggestions.items.is_empty()).then(|| Panel::Suggestions {
+            items: self.suggestions.items.clone(),
+            selected: self.suggestions.selected,
+        });
+        View {
+            clauses: vec![Clause {
+                text,
+                is_focused: false,
+            }],
+            cursor,
+            panel,
+        }
+    }
+}
+
+impl Selection {
+    fn choose(&mut self, index: usize) {
+        self.selected = index;
+        self.segments[self.focus].select(&self.candidates[index]);
+    }
+
+    fn view(&self) -> View {
+        let clauses: Vec<Clause> = self
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| Clause {
+                text: segment.surface.clone(),
+                is_focused: index == self.focus,
+            })
+            .collect();
+        let offset = clauses[..self.focus]
+            .iter()
+            .map(|clause| utf16_length(&clause.text))
+            .sum();
+        View {
+            cursor: clauses
+                .iter()
+                .map(|clause| utf16_length(&clause.text))
+                .sum(),
+            clauses,
+            panel: self.is_list_open.then(|| Panel::Candidates {
+                items: self.candidates.clone(),
+                selected: self.selected,
+                offset,
+            }),
+        }
+    }
+}
+
+/// 直接指定する文字種。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Hiragana,
+    Katakana,
+    HalfWidthKatakana,
+    FullWidthLatin,
+    HalfWidthLatin,
+}
+
+impl Form {
+    /// ファンクションキーと、macOS 標準の日本語入力の Control キーの組み合わせを読む。
+    fn from_event(event: KeyEvent) -> Option<Self> {
+        match (event.key, event.control) {
+            (Key::Function(6), false) | (Key::Character('j'), true) => Some(Self::Hiragana),
+            (Key::Function(7), false) | (Key::Character('k'), true) => Some(Self::Katakana),
+            (Key::Function(8), false) | (Key::Character(';'), true) => {
+                Some(Self::HalfWidthKatakana)
+            }
+            (Key::Function(9), false) | (Key::Character('l'), true) => Some(Self::FullWidthLatin),
+            (Key::Function(10), false) | (Key::Character('\''), true) => Some(Self::HalfWidthLatin),
+            _ => None,
+        }
+    }
+
+    /// 文字種を変えた表記を返す。英字は、呼び出すたびに大文字と小文字を切り替える。
+    fn apply(self, reading: &str, spelling: &str, current: &str) -> String {
+        let cycle = |note: &str| {
+            let forms: Vec<String> = rewriter::latin(spelling)
+                .into_iter()
+                .filter(|variant| variant.note == note)
+                .map(|variant| variant.surface)
+                .collect();
+            let next = forms
+                .iter()
+                .position(|form| form == current)
+                .map_or(0, |index| (index + 1) % forms.len());
+            forms.into_iter().nth(next).unwrap_or_default()
+        };
+        match self {
+            Self::Hiragana => kana::to_hiragana(reading),
+            Self::Katakana => kana::to_katakana(reading),
+            Self::HalfWidthKatakana => kana::to_half_width_katakana(reading),
+            Self::FullWidthLatin => cycle("全角英数"),
+            Self::HalfWidthLatin => cycle("半角英数"),
+        }
+    }
+}
+
+/// Control キーとの組み合わせに対応するキーを返す。macOS のテキスト編集と同じ割り当て
+/// である。
+fn control_key(key: Key) -> Option<Key> {
+    match key {
+        Key::Character('h') => Some(Key::Backspace),
+        Key::Character('d') => Some(Key::Delete),
+        Key::Character('m') => Some(Key::Enter),
+        Key::Character('g' | '[') => Some(Key::Escape),
+        Key::Character('b') => Some(Key::Left),
+        Key::Character('f') => Some(Key::Right),
+        Key::Character('p') => Some(Key::Up),
+        Key::Character('n') => Some(Key::Down),
+        Key::Character('a') => Some(Key::Home),
+        Key::Character('e') => Some(Key::End),
+        Key::Character('i') => Some(Key::Tab),
+        _ => None,
+    }
+}
+
+fn utf16_length(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+#[cfg(test)]
+mod tests;

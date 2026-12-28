@@ -1,0 +1,53 @@
+[package]
+name = "kasane"
+description = "macOS 用の日本語入力メソッド"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+default-run = "kasane"
+
+[lints]
+workspace = true
+
+[features]
+default = ["runtime-shaders"]
+# アプリの起動時に Metal のシェーダーをコンパイルする。この機能を無効にすると、ビルド時に
+# コンパイルする。ビルド時のコンパイルには Xcode が必要である。
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+env_logger.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+kasane_engine.workspace = true
+kasane_neural.workspace = true
+log.workspace = true
+memmap2.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-core-foundation.workspace = true
+objc2-foundation.workspace = true
+objc2-input-method-kit.workspace = true
+raw-window-handle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+image.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSGraphicsContext"] }
+tempfile.workspace = true
+
+# 画面と GPU を使い、メインスレッドで動く。明示して実行する:
+#   cargo test --release --package kasane --test input_method
+[[test]]
+name = "input_method"
+harness = false
+test = false

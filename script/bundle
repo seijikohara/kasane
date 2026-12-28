@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#
+# target/bundle/Kasane.app を作成する。
+#
+# 先に script/fetch-assets を実行し、辞書と言語モデルを用意する。
+#
+# 環境変数:
+#   KASANE_VERSION     版。例は "2026.12.28-1" である。ハイフンの前を
+#                      CFBundleShortVersionString に設定する。既定値は Cargo.toml の版である。
+#   BUILD_NUMBER       CFBundleVersion の値。既定値は 1 である。
+#   KASANE_BUILD       設定画面の「このアプリについて」に表示する、ビルドの補足。
+#                      既定では表示しない。
+#   CODESIGN_IDENTITY  署名に使う証明書。既定値は "-" であり、アドホック署名を行う。
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+readonly app="target/bundle/Kasane.app"
+readonly contents="$app/Contents"
+readonly resources="$contents/Resources"
+readonly images="target/bundle/images"
+readonly iconset="$images/AppIcon.iconset"
+readonly plist="$contents/Info.plist"
+
+for file in kasane.dict zenz.gguf; do
+    if [[ ! -f "assets/$file" ]]; then
+        echo "error: assets/$file がない。script/fetch-assets を実行する。" >&2
+        exit 1
+    fi
+done
+
+# コンパイラと Info.plist で、対応する最も古い macOS の版を揃える。
+MACOSX_DEPLOYMENT_TARGET="$(plutil -extract LSMinimumSystemVersion raw resources/Info.plist)"
+export MACOSX_DEPLOYMENT_TARGET
+
+cargo build --release --locked --package kasane
+
+rm -rf "$app" "$images"
+mkdir -p "$contents/MacOS" "$resources" "$iconset"
+cp target/release/kasane "$contents/MacOS/kasane"
+
+# render <SVG> <幅> <高さ> <形式> <出力>
+render() {
+    sips --setProperty format "$4" --resampleHeightWidth "$3" "$2" "$1" --out "$5" >/dev/null
+}
+
+for size in 16 32 128 256 512; do
+    render resources/AppIcon.svg "$size" "$size" png "$iconset/icon_${size}x${size}.png"
+    render resources/AppIcon.svg $((size * 2)) $((size * 2)) png \
+        "$iconset/icon_${size}x${size}@2x.png"
+done
+iconutil --convert icns --output "$resources/AppIcon.icns" "$iconset"
+
+# 入力メニューのアイコン。1 つのファイルに、2 つの解像度の画像を入れる。
+for mode in Japanese Roman; do
+    render "resources/$mode.svg" 22 16 tiff "$images/$mode.tiff"
+    render "resources/$mode.svg" 44 32 tiff "$images/$mode@2x.tiff"
+    tiffutil -cathidpicheck "$images/$mode.tiff" "$images/$mode@2x.tiff" \
+        -out "$resources/$mode.tiff" 2>/dev/null
+done
+
+cp -R resources/ja.lproj resources/en.lproj "$resources/"
+cp assets/kasane.dict assets/zenz.gguf "$resources/"
+cp LICENSE "$resources/LICENSE.txt"
+script/third-party-licenses >"$resources/ThirdPartyLicenses.txt"
+
+version="${KASANE_VERSION:-$(cargo metadata --format-version 1 --no-deps --locked |
+    plutil -extract packages.0.version raw -)}"
+cp resources/Info.plist "$plist"
+plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$plist"
+plutil -replace CFBundleVersion -string "${BUILD_NUMBER:-1}" "$plist"
+
+codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
+codesign --verify --strict "$app"
+
+echo "作成: $app"

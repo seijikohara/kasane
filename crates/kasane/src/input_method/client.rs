@@ -1,0 +1,231 @@
+//! 入力先のアプリとの通信。
+//!
+//! 入力先は `IMKTextInput` プロトコルを実装する。アプリごとに実装の範囲が異なるため、
+//! 失敗と例外を、値がないこととして扱う。
+
+use std::panic::AssertUnwindSafe;
+
+use kasane_engine::session::View;
+use objc2::{exception, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::NSScreen;
+use objc2_foundation::{
+    MainThreadMarker, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotFound,
+    NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+};
+use objc2_input_method_kit::IMKInputController;
+
+/// 挿入位置の前から読み取る最大の長さ(UTF-16)。
+const MAX_CONTEXT_LENGTH: usize = 40;
+
+/// 変換した文字列の強調の種類。Carbon の `kTSMHiliteConvertedText` に対応する。
+const CONVERTED_STYLE: isize = 2;
+/// 変換の対象の文節の強調の種類。Carbon の `kTSMHiliteSelectedConvertedText` に対応する。
+const SELECTED_STYLE: isize = 4;
+
+/// 置き換える範囲を指定しないことを表す。
+const ANYWHERE: NSRange = NSRange {
+    location: NSNotFound.cast_unsigned(),
+    length: 0,
+};
+
+/// 入力先のアプリ。
+#[derive(Clone, Debug)]
+pub(super) struct Client(Retained<AnyObject>);
+
+impl Client {
+    pub(super) fn new(object: Retained<AnyObject>) -> Self {
+        Self(object)
+    }
+
+    pub(super) fn object(&self) -> &AnyObject {
+        &self.0
+    }
+
+    /// 入力先が例外を投げた場合は `None` を返す。
+    fn call<R>(&self, name: &str, body: impl FnOnce(&AnyObject) -> R) -> Option<R> {
+        exception::catch(AssertUnwindSafe(|| body(&self.0)))
+            .inspect_err(|error| log::warn!("入力先が {name} で例外を投げた: {error:?}"))
+            .ok()
+    }
+
+    /// 文字列を確定する。未確定の文字列がある場合は、置き換わる。
+    pub(super) fn insert(&self, text: &str) {
+        let text = NSString::from_str(text);
+        self.call("insertText", |client| {
+            // SAFETY: `IMKTextInput` のメソッドと、引数の型が一致する。
+            let () = unsafe { msg_send![client, insertText: &*text, replacementRange: ANYWHERE] };
+        });
+    }
+
+    /// 未確定の文字列を表示する。
+    pub(super) fn mark(&self, view: &View, controller: &IMKInputController) {
+        let text = marked_text(view, controller);
+        let selection = NSRange::new(view.cursor, 0);
+        self.call("setMarkedText", |client| {
+            // SAFETY: `IMKTextInput` のメソッドと、引数の型が一致する。
+            unsafe {
+                let () = msg_send![
+                    client,
+                    setMarkedText: &*text,
+                    selectionRange: selection,
+                    replacementRange: ANYWHERE
+                ];
+            }
+        });
+    }
+
+    /// 挿入位置の前にある文字列を返す。入力先が対応していない場合は `None` を返す。
+    pub(super) fn text_before_cursor(&self) -> Option<String> {
+        // SAFETY: `IMKTextInput` のメソッドと、戻り値の型が一致する。
+        let selection: NSRange = self.call("selectedRange", |client| unsafe {
+            msg_send![client, selectedRange]
+        })?;
+        if selection.location == ANYWHERE.location {
+            return None;
+        }
+        let length = selection.location.min(MAX_CONTEXT_LENGTH);
+        if length == 0 {
+            return Some(String::new());
+        }
+        let range = NSRange::new(selection.location - length, length);
+        // SAFETY: `IMKTextInput` のメソッドと、引数と戻り値の型が一致する。
+        let text: Option<Retained<NSAttributedString>> = self
+            .call("attributedSubstringFromRange", |client| unsafe {
+                msg_send![client, attributedSubstringFromRange: range]
+            })?;
+        Some(text?.string().to_string())
+    }
+
+    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の範囲を画面の座標で返す。
+    pub(super) fn line_rect(&self, offset: usize, main_thread: MainThreadMarker) -> Option<NSRect> {
+        let mut rect = NSRect::ZERO;
+        self.call("attributesForCharacterIndex", |client| {
+            // SAFETY: `IMKTextInput` のメソッドと、引数と戻り値の型が一致する。`rect` は、
+            // 呼び出しの間、有効である。
+            let _: Option<Retained<NSDictionary>> = unsafe {
+                msg_send![
+                    client,
+                    attributesForCharacterIndex: offset,
+                    lineHeightRectangle: &raw mut rect
+                ]
+            };
+        });
+        if is_on_a_screen(rect, main_thread) {
+            return Some(rect);
+        }
+        // `firstRectForCharacterRange:` は、文書の先頭からの位置を受け取る。
+        // SAFETY: `IMKTextInput` のメソッドと、戻り値の型が一致する。
+        let marked: NSRange = self.call("markedRange", |client| unsafe {
+            msg_send![client, markedRange]
+        })?;
+        let start = if marked.location == ANYWHERE.location {
+            0
+        } else {
+            marked.location
+        };
+        let mut actual = NSRange::new(0, 0);
+        let rect: NSRect = self.call("firstRectForCharacterRange", |client| {
+            // SAFETY: `IMKTextInput` のメソッドと、引数と戻り値の型が一致する。`actual` は、
+            // 呼び出しの間、有効である。
+            unsafe {
+                msg_send![
+                    client,
+                    firstRectForCharacterRange: NSRange::new(start + offset, 0),
+                    actualRange: &raw mut actual
+                ]
+            }
+        })?;
+        is_on_a_screen(rect, main_thread).then_some(rect)
+    }
+
+    /// 入力先のウィンドウの重なりの順序を返す。
+    pub(super) fn window_level(&self) -> isize {
+        // SAFETY: `IMKTextInput` のメソッドと、戻り値の型が一致する。
+        let level: Option<i32> = self.call("windowLevel", |client| unsafe {
+            msg_send![client, windowLevel]
+        });
+        level.map_or(0, |level| level as isize)
+    }
+
+    /// 入力モードを切り替える。
+    pub(super) fn select_mode(&self, identifier: &str) {
+        let identifier = NSString::from_str(identifier);
+        self.call("selectInputMode", |client| {
+            // SAFETY: `IMKTextInput` のメソッドと、引数の型が一致する。
+            let () = unsafe { msg_send![client, selectInputMode: &*identifier] };
+        });
+    }
+
+    /// キー配列を英字の配列に固定する。ローマ字の入力に、かな配列などを使わないように
+    /// する。
+    pub(super) fn use_latin_layout(&self) {
+        self.call("overrideKeyboardWithKeyboardNamed", |client| {
+            // SAFETY: `IMKTextInput` のメソッドと、引数の型が一致する。
+            unsafe {
+                let () = msg_send![
+                    client,
+                    overrideKeyboardWithKeyboardNamed: ns_string!("com.apple.keylayout.ABC")
+                ];
+            }
+        });
+    }
+}
+
+/// 高さのない範囲と、画面の外の範囲を除く。対応していないアプリは、原点などを返す。
+fn is_on_a_screen(rect: NSRect, main_thread: MainThreadMarker) -> bool {
+    rect.size.height > 0.
+        && NSScreen::screens(main_thread)
+            .iter()
+            .any(|screen| contains(screen.frame(), rect.origin))
+}
+
+fn contains(area: NSRect, point: NSPoint) -> bool {
+    let NSRect { origin, size } = area;
+    let NSSize { width, height } = size;
+    (origin.x..=origin.x + width).contains(&point.x)
+        && (origin.y..=origin.y + height).contains(&point.y)
+}
+
+/// 文節ごとに下線を付けた文字列を作る。
+fn marked_text(view: &View, controller: &IMKInputController) -> Retained<NSAttributedString> {
+    let text = NSMutableAttributedString::from_nsstring(&NSString::from_str(&view.text()));
+    let mut start = 0;
+    for (index, clause) in view.clauses.iter().enumerate() {
+        let length = clause.text.encode_utf16().count();
+        let range = NSRange::new(start, length);
+        start += length;
+        let style = if clause.is_focused {
+            SELECTED_STYLE
+        } else {
+            CONVERTED_STYLE
+        };
+        // SAFETY: 範囲は文字列の中にある。属性は、macOS が作った辞書か、数値である。
+        unsafe {
+            if let Some(attributes) = controller.markForStyle_atRange(style, range) {
+                let attributes: Retained<NSDictionary<NSString, AnyObject>> =
+                    Retained::cast_unchecked(attributes);
+                text.addAttributes_range(&attributes, range);
+            }
+            // 文節の区切りを、下線の切れ目として表示する。
+            text.addAttribute_value_range(
+                ns_string!("NSMarkedClauseSegment"),
+                &NSNumber::new_usize(index),
+                range,
+            );
+        }
+    }
+    Retained::into_super(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_points_in_an_area() {
+        let area = NSRect::new(NSPoint::new(-100., 50.), NSSize::new(200., 100.));
+        assert!(contains(area, NSPoint::new(0., 100.)));
+        assert!(contains(area, NSPoint::new(-100., 150.)));
+        assert!(!contains(area, NSPoint::new(0., 0.)));
+    }
+}

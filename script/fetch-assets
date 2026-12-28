@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+#
+# 変換に使うデータを取得し、assets/ に置く。
+#
+# 取得するデータは次の 2 つである。
+#   - Mozc の辞書データ。取得した後に、assets/kasane.dict へ変換する。
+#   - 言語モデル zenz-v3.2-small
+#
+# 取得元のリビジョンを固定し、内容を script/assets.sha256 と照合する。取得済みのファイルは
+# 再び取得しない。
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+readonly mozc_revision="83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb"
+readonly mozc_url="https://raw.githubusercontent.com/google/mozc/$mozc_revision"
+readonly zenz_revision="ef3e66e3665fe6a19598e6578e9b88a994b647fd"
+readonly zenz_url="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/$zenz_revision/ggml-model-Q5_K_M.gguf"
+readonly checksums="$PWD/script/assets.sha256"
+
+is_valid() {
+    [[ -f "assets/$2" ]] && echo "$1  assets/$2" | shasum --algorithm 256 --check --status
+}
+
+while read -r checksum file; do
+    if [[ "$checksum" == "#"* ]] || is_valid "$checksum" "$file"; then
+        continue
+    fi
+    case "$file" in
+        zenz.gguf) url="$zenz_url" ;;
+        mozc/*) url="$mozc_url/${file#mozc/}" ;;
+        *)
+            echo "error: 取得元が不明である: $file" >&2
+            exit 1
+            ;;
+    esac
+    echo "取得: $file"
+    mkdir -p "$(dirname "assets/$file")"
+    curl --fail --silent --show-error --location --retry 3 --output "assets/$file.partial" "$url"
+    mv "assets/$file.partial" "assets/$file"
+    if ! is_valid "$checksum" "$file"; then
+        echo "error: チェックサムが一致しない: $file" >&2
+        exit 1
+    fi
+done <"$checksums"
+
+cargo run --release --locked --package kasane_dictionary_builder -- \
+    assets/mozc/src/data assets/kasane.dict

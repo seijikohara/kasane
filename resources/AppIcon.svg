@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 藍の濃淡を重ねた衿(襲の色目「藍の匂い」)と、文字の挿入位置を表す線。
+       衿は右前に合わせる。左前は死者の装いである。 -->
+  <defs>
+    <clipPath id="plate">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#plate)">
+    <rect x="100" y="100" width="824" height="824" fill="#0F3247"/>
+    <!-- 下になる衿 -->
+    <path d="M100 100H924V924H512z" fill="#165E83"/>
+    <path d="M196 100H924V924H608z" fill="#4C94B8"/>
+    <path d="M292 100H924V924H704z" fill="#9CCBE0"/>
+    <path d="M388 100H924V924H800z" fill="#F4F8FA"/>
+    <!-- 上になる衿 -->
+    <path d="M636 100H924V924H224z" fill="#9CCBE0"/>
+    <path d="M732 100H924V924H320z" fill="#4C94B8"/>
+    <path d="M828 100H924V924H416z" fill="#165E83"/>
+    <path d="M924 100V924H512z" fill="#0F3247"/>
+  </g>
+  <rect x="744" y="600" width="44" height="208" rx="22" fill="#F4F8FA"/>
+</svg>

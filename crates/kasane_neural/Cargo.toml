@@ -1,0 +1,22 @@
+[package]
+name = "kasane_neural"
+description = "Kasane のニューラルかな漢字変換"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kasane_engine.workspace = true
+llama-cpp-2.workspace = true
+self_cell.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#
+# target/bundle/Kasane.app を ~/Library/Input Methods に設置し、入力ソースに追加する。
+#
+# 先に script/bundle を実行する。設置済みの Kasane は置き換える。入力メソッドのプロセスが
+# 動いている場合は終了する。macOS は、次のキー入力の時に新しい版を起動する。
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+readonly app="target/bundle/Kasane.app"
+readonly directory="$HOME/Library/Input Methods"
+readonly installed="$directory/Kasane.app"
+
+if [[ ! -d "$app" ]]; then
+    echo "error: $app がない。script/bundle を実行する。" >&2
+    exit 1
+fi
+
+mkdir -p "$directory"
+rm -rf "$installed"
+cp -R "$app" "$installed"
+# 起動していない場合に、pkill は失敗を返す。
+pkill -f "$installed/Contents/MacOS/kasane" || true
+"$installed/Contents/MacOS/kasane" --register

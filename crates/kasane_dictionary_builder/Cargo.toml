@@ -1,0 +1,17 @@
+[package]
+name = "kasane_dictionary_builder"
+description = "Mozc の辞書データから Kasane の変換辞書を作るツール"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+kasane_engine.workspace = true
+regex.workspace = true

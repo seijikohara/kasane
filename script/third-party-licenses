@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""アプリに含まれる、第三者のソフトウェアとデータのライセンスを出力する。
+
+依存する crate、辞書、言語モデルのライセンスは、配布物に表示を含めることを求める。
+"""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT_PACKAGE = "kasane"
+TARGET = "aarch64-apple-darwin"
+LICENSE_FILE_PREFIXES = ("license", "licence", "copying", "notice", "unlicense")
+# crate に含まれないファイルへのパスだけを書いた、短いライセンスファイルを除く。
+SHORTEST_LICENSE = 200
+REPOSITORY = Path(__file__).parent.parent
+MIT_LICENSE = REPOSITORY / "LICENSE"
+MOZC = REPOSITORY / "assets/mozc"
+SEPARATOR = "=" * 80
+
+ZENZ_NOTICE = """\
+かな漢字変換モデル zenz-v3.2-small(GGUF、Q5_K_M)
+作者: Keita Miwa
+ライセンス: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+入手元: https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
+ライセンスの全文: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+このアプリは、zenz-v3.2-small のファイルを変更せずに含む。
+zenz-v3.2-small は、ku-nlp/gpt2-small-japanese-char(CC BY-SA 4.0)を基に作られた。
+基のモデルの入手元: https://huggingface.co/ku-nlp/gpt2-small-japanese-char
+作者は、モデルをいかなる保証もなく提供する。"""
+
+
+def read_metadata() -> dict:
+    command = ["cargo", "metadata", "--format-version", "1", "--locked"]
+    command += ["--filter-platform", TARGET]
+    return json.loads(subprocess.check_output(command))
+
+
+def linked_packages(metadata: dict) -> list[dict]:
+    """アプリにリンクする、第三者の crate を返す。
+
+    ビルドスクリプトとテストはアプリに含まれないため、通常の依存だけをたどる。
+    """
+    packages = {package["id"]: package for package in metadata["packages"]}
+    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+    pending = [id for id, package in packages.items() if package["name"] == ROOT_PACKAGE]
+    visited = set()
+    while pending:
+        id = pending.pop()
+        if id in visited:
+            continue
+        visited.add(id)
+        for dependency in nodes[id]["deps"]:
+            if any(kind["kind"] is None for kind in dependency["dep_kinds"]):
+                pending.append(dependency["pkg"])
+    linked = (packages[id] for id in visited)
+    third_party = (package for package in linked if package["source"] is not None)
+    return sorted(third_party, key=lambda package: (package["name"], package["version"]))
+
+
+def license_texts(package: dict) -> list[str]:
+    directory = Path(package["manifest_path"]).parent
+    files = sorted(
+        path
+        for path in directory.iterdir()
+        if path.is_file() and path.name.lower().startswith(LICENSE_FILE_PREFIXES)
+    )
+    texts = [text for text in map(read, files) if len(text) >= SHORTEST_LICENSE]
+    texts = texts or [mit_license(package)]
+    # crate の中に、llama.cpp のソースコードを含む。
+    if package["name"] == "llama-cpp-sys-2":
+        texts.append(f"llama.cpp\n\n{read(directory / 'llama.cpp/LICENSE')}")
+    return texts
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace").strip()
+
+
+def mit_license(package: dict) -> str:
+    """ライセンスのファイルがない crate について、標準の MIT ライセンスの文を返す。"""
+    if "MIT" not in re.split(r"[^\w.-]+", package["license"] or ""):
+        sys.exit(f"error: {package['name']} にライセンスの文がない")
+    names = [author.split("<")[0].strip() for author in package["authors"]]
+    holders = ", ".join(names) or f"The {package['name']} contributors"
+    lines = read(MIT_LICENSE).splitlines()
+    return "\n".join(
+        f"Copyright (c) {holders}" if line.startswith("Copyright") else line for line in lines
+    )
+
+
+def print_section(title: str, *texts: str) -> None:
+    print(f"\n{SEPARATOR}\n{title}")
+    for text in texts:
+        print(f"\n{text}")
+
+
+def main() -> None:
+    packages = linked_packages(read_metadata())
+    if not packages:
+        sys.exit("error: 第三者の crate が見つからない")
+    print("Kasane は、次の第三者のソフトウェアとデータを含む。")
+    print_section("言語モデル", ZENZ_NOTICE)
+    print_section(
+        "変換辞書",
+        "Mozc(https://github.com/google/mozc)の辞書データを、Kasane の形式に変換して含む。",
+        read(MOZC / "LICENSE"),
+        read(MOZC / "src/data/dictionary_oss/README.txt"),
+    )
+    for package in packages:
+        lines = [f"{package['name']} {package['version']}"]
+        lines.append(f"ライセンス: {package['license'] or '下記の文を参照'}")
+        if package["repository"]:
+            lines.append(f"入手元: {package['repository']}")
+        print_section("\n".join(lines), *license_texts(package))
+
+
+if __name__ == "__main__":
+    main()

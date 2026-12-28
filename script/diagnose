@@ -25,7 +25,7 @@ rm -rf "$installed"; ditto "$app" "$installed"
 xattr -w -r com.apple.quarantine "0181;$(printf '%x' "$(date +%s)");Homebrew Cask;$(uuidgen)" "$installed"
 open "$installed" & sleep 8; look 1-blocked
 "$tool" push CoreServicesUIAgent Done; sleep 1
-open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"; sleep 5; look 2-privacy
+open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 5; look 2-privacy
 "$tool" push "$settings" "Open Anyway"; echo "push exit=$?"; sleep 4; look 3-confirm
 if [[ "$("$tool" shows CoreServicesUIAgent "Open Anyway")" == yes ]]; then
   "$tool" push CoreServicesUIAgent "Open Anyway"; sleep 4; look 4-password

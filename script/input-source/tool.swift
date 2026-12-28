@@ -110,9 +110,14 @@ let letters: [CGKeyCode] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ]
 
+/// 直前に押したキーの修飾を引き継がない、イベントの発生元。システムの状態を使うと、矢印キーの
+/// Fn の修飾が次のキーに残り、「e」が絵文字の画面を開く Fn+E になる。
+let keyboard = CGEventSource(stateID: .privateState)
+
 func press(_ code: CGKeyCode) {
     for isDown in [true, false] {
-        CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)?.post(tap: .cghidEventTap)
+        CGEvent(keyboardEventSource: keyboard, virtualKey: code, keyDown: isDown)?
+            .post(tap: .cghidEventTap)
         usleep(keyInterval / 2)
     }
 }
@@ -191,10 +196,20 @@ case "push":
         let button = elements(of: argument(1)).map(\.element)
             .first { role($0) == kAXButtonRole && labels($0).contains(argument(2)) }
         if let button {
-            let status = AXUIElementPerformAction(button, "AXScrollToVisible" as CFString)
+            activate(argument(1))
+            // ボタンが画面の下にある場合は、ボタンの真上の位置で、上に動くまでスクロールする。
+            let bottom = NSScreen.main!.frame.height - 150
+            for _ in 0..<200 where frame(button).midY > bottom {
+                CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                    mouseCursorPosition: CGPoint(x: frame(button).midX - 100, y: bottom - 150),
+                    mouseButton: .left)?.post(tap: .cghidEventTap)
+                CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -60,
+                    wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+                usleep(keyInterval)
+            }
             usleep(interval * 2)
             let frame = frame(button)
-            print("scroll \(status.rawValue) \(frame)")
+            print("frame \(frame)")
             click(CGPoint(x: frame.midX, y: frame.midY))
             exit(0)
         }

@@ -40,13 +40,16 @@ capture() {
     screencapture -x "$output/$(printf '%02d' "$step")-$1.png"
 }
 
+# 最後まで実行した場合だけ、成功とする。macOS の bash 3.2 は、未定義の変数で停止した時に
+# 終了コード 0 を返す。
+is_complete=false
 on_exit() {
-    local status=$?
-    if ((status != 0)); then
+    if [[ "$is_complete" != true ]]; then
         capture failure
         for name in "$settings" Kasane; do
             "$tool" dump "$name" >"$output/elements-${name// /-}.txt" || true
         done
+        exit 1
     fi
 }
 trap on_exit EXIT
@@ -66,7 +69,7 @@ expect() {
         fi
         sleep 0.5
     done
-    echo "::error::$description: 期待は「$pattern」、実際は「$actual」" >&2
+    echo "::error::$description: 期待は「${pattern}」、実際は「${actual}」" >&2
     return 1
 }
 
@@ -128,9 +131,9 @@ expect "ライブ変換を表示する" "$converted" "$tool" text TextEdit
 capture textedit-live-conversion
 "$tool" key "$return_key"
 "$tool" key "$return_key"
-expect "確定した後の return で改行する" "$converted⏎" "$tool" text TextEdit
+expect "確定した後の return で改行する" "${converted}⏎" "$tool" text TextEdit
 "$tool" type kawanihashiwokakeru
-expect "2 行目を変換する" "$converted⏎*橋*" "$tool" text TextEdit
+expect "2 行目を変換する" "${converted}⏎*橋*" "$tool" text TextEdit
 expect "候補の一覧は表示しない" 0 "$tool" panels Kasane
 "$tool" key "$space_key"
 expect "space で候補の一覧を表示する" 1 "$tool" panels Kasane
@@ -208,4 +211,5 @@ if [[ -n "$reports" ]]; then
     while read -r report; do cp "$report" "$output/"; done <<<"$reports"
     exit 1
 fi
+is_complete=true
 echo "すべて成功した。"

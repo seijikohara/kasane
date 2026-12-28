@@ -51,4 +51,6 @@ jobs:
         with:
           name: input-source-macos-${{ matrix.macos }}
           path: target/input-source
+          # 記録がない場合は、テストを実行していない。
+          if-no-files-found: error
           retention-days: 7

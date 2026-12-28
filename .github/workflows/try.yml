@@ -9,12 +9,21 @@ permissions:
 
 jobs:
   build:
-    uses: ./.github/workflows/build.yml
-    with:
-      archive: Kasane-try-arm64.zip
-      version: 2026.12.28
-      build-number: "0"
-      label: try
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          run-id: "52315114843"
+          github-token: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: Kasane-try-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
   input-source:
     needs: build
     uses: ./.github/workflows/input-source.yml

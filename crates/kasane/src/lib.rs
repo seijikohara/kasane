@@ -4,6 +4,7 @@
 //! 設定画面を表示する。
 
 pub mod assets;
+pub mod bundle;
 pub mod host;
 pub mod input_method;
 pub mod input_source;
@@ -12,10 +13,7 @@ pub mod storage;
 pub mod theme;
 pub mod ui;
 
-/// 設定画面を開くコマンドライン引数。
-pub const SETTINGS_ARGUMENT: &str = "--settings";
-
-/// 入力ソースとして登録するコマンドライン引数。
+/// macOS に入力メソッドを登録するコマンドライン引数。
 pub const REGISTER_ARGUMENT: &str = "--register";
 
 /// アプリの版。`script/bundle` は、配布する版をコンパイラに渡す。

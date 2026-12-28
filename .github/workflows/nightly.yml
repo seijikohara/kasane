@@ -45,6 +45,14 @@ jobs:
       build-number: ${{ github.run_number }}
       label: ${{ needs.version.outputs.label }}
 
+  # 結果を待たずに公開する。macOS の runner の待ち時間が長いためである。
+  input-source:
+    name: Test
+    needs: [version, build]
+    uses: ./.github/workflows/input-source.yml
+    with:
+      archive: ${{ needs.version.outputs.archive }}
+
   publish:
     name: Publish the prerelease
     needs: [version, build]

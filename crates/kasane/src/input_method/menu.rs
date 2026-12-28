@@ -1,17 +1,17 @@
 //! メニューバーの入力メニューに追加する項目。
 
-use std::path::Path;
+use std::{process::Command, thread};
 
+use anyhow::Context as _;
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly as _, runtime::Sel, sel};
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSControlStateValueOff,
-    NSControlStateValueOn, NSMenu, NSMenuItem, NSRunningApplication, NSWorkspace,
-    NSWorkspaceOpenConfiguration,
+    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem, NSRunningApplication,
+    NSWorkspace, NSWorkspaceOpenConfiguration,
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSBundle, NSString, ns_string};
+use objc2_foundation::{MainThreadMarker, NSBundle, NSString, ns_string};
 
-use crate::{SETTINGS_ARGUMENT, storage::Preferences};
+use crate::{bundle, storage::Preferences};
 
 /// メニューを作る。項目の処理は、macOS がコントローラのメソッドとして呼び出す。
 pub(super) fn build(preferences: Preferences, main_thread: MainThreadMarker) -> Retained<NSMenu> {
@@ -52,31 +52,36 @@ fn item(title: &str, action: Sel, main_thread: MainThreadMarker) -> Retained<NSM
     }
 }
 
-/// 設定画面を開く。設定画面は、Dock に表示する別のプロセスで動く。
+/// 設定画面のアプリを開く。すでに開いている場合は、手前に表示する。
 pub(super) fn open_settings() {
-    let bundle = NSBundle::mainBundle();
-    let is_app = Path::new(&bundle.bundlePath().to_string())
-        .extension()
-        .is_some_and(|extension| extension == "app");
-    let (Some(identifier), true) = (bundle.bundleIdentifier(), is_app) else {
+    let Some(app) = bundle::settings() else {
         log::warn!("アプリのバンドルの外で動いているため、設定画面を開けない");
         return;
     };
-    let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
-        .iter()
-        .find(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular);
-    if let Some(running) = running {
-        running.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
-        return;
+    let is_running = app.bundleIdentifier().is_some_and(|identifier| {
+        !NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier).is_empty()
+    });
+    if is_running {
+        NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
+            &app.bundleURL(),
+            &NSWorkspaceOpenConfiguration::configuration(),
+            None,
+        );
+    } else if let Err(error) = launch(&app) {
+        log::error!("設定画面を開けない: {error:#}");
     }
-    let configuration = NSWorkspaceOpenConfiguration::configuration();
-    configuration.setCreatesNewApplicationInstance(true);
-    configuration.setArguments(&NSArray::from_retained_slice(&[NSString::from_str(
-        SETTINGS_ARGUMENT,
-    )]));
-    NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
-        &bundle.bundleURL(),
-        &configuration,
-        None,
-    );
+}
+
+/// アプリの実行ファイルを、子プロセスとして起動する。
+///
+/// `NSWorkspace` で起動すると、macOS は、ダウンロードしたアプリの中のアプリの実行を止め、外側の
+/// アプリとは別に許可を求める。子プロセスとして起動した場合は求めない。
+fn launch(app: &NSBundle) -> anyhow::Result<()> {
+    let executable = app.executablePath().context("実行ファイルがない")?;
+    let mut process = Command::new(executable.to_string()).spawn()?;
+    // 終了した子プロセスの記録は、親プロセスが終了を確かめるまで残る。
+    thread::Builder::new()
+        .name("settings".into())
+        .spawn(move || process.wait())?;
+    Ok(())
 }

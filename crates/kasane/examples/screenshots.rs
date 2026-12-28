@@ -42,6 +42,9 @@ const EDITOR_PADDING: Pixels = px(48.);
 /// 言語モデルの状態を調べる間隔。
 const POLLING_INTERVAL: Duration = Duration::from_millis(50);
 
+/// 入力ソースに追加する手順を表示した、設定画面の画像の名前。
+const INPUT_SOURCE_GUIDE: &str = "settings-input-source-light";
+
 /// 入力の例。
 struct Typing {
     name: &'static str,
@@ -225,6 +228,7 @@ fn main() -> Result<()> {
             Section::General,
             Theme::light as fn() -> Theme,
         ),
+        (INPUT_SOURCE_GUIDE, Section::General, Theme::light),
         ("settings-model-dark", Section::LanguageModel, Theme::dark),
         ("settings-words-light", Section::Words, Theme::light),
         ("settings-history-dark", Section::History, Theme::dark),
@@ -296,7 +300,13 @@ fn render_settings(
     let mut cx = app(theme);
     let storage = storage.clone();
     let window = cx.open_window(WINDOW_SIZE, |window, cx| {
-        cx.new(|cx| SettingsWindow::new(storage, section, window, cx))
+        cx.new(|cx| {
+            let mut settings = SettingsWindow::new(storage, section, window, cx);
+            if name == INPUT_SOURCE_GUIDE {
+                settings.guide_until_added(|| false, cx);
+            }
+            settings
+        })
     })?;
     save(&mut cx, window.into(), theme, name, directory)
 }

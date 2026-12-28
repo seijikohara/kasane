@@ -1,28 +1,31 @@
-//! アプリの起動。
+//! 入力メソッドのアプリの起動。
 //!
 //! | 引数 | 処理 |
 //! | --- | --- |
 //! | なし | 入力メソッドを起動する。macOS は、入力ソースを選んだ時に起動する。 |
-//! | `--settings` | 設定画面を開く。 |
-//! | `--register` | macOS にアプリを登録し、入力ソースとして有効にする。 |
+//! | `--register` | macOS にアプリを登録し、入力ソースへの追加を要求する。 |
 //! | `--version` | 版を表示する。 |
 
 use std::env;
 
 use anyhow::{Result, bail};
-use kasane::{
-    REGISTER_ARGUMENT, SETTINGS_ARGUMENT, VERSION, input_method, input_source, settings_window,
-};
+use kasane::{REGISTER_ARGUMENT, VERSION, input_method, input_source};
 
 fn main() -> Result<()> {
     env_logger::init();
     let argument = env::args().nth(1);
     match argument.as_deref() {
         None => input_method::run(),
-        Some(SETTINGS_ARGUMENT) => settings_window::run(),
         Some(REGISTER_ARGUMENT) => {
-            input_source::register()?;
-            println!("入力ソースに Kasane を追加した。");
+            if input_source::register()? {
+                println!("入力ソースに Kasane を追加した。");
+            } else {
+                println!(
+                    "Kasane を登録した。システム設定が確認を求めた場合は「許可」を選ぶ。\n\
+                     求めない場合は「キーボード」の「入力ソース」の「編集…」で、「日本語」の\
+                     「ひらがな (Kasane)」を追加する。"
+                );
+            }
             Ok(())
         }
         Some("--version") => {

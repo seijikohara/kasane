@@ -1,7 +1,7 @@
-//! 設定画面のプロセス。
+//! 設定画面のアプリ。
 //!
-//! 入力メソッドのプロセスは、Dock とメニューバーに表示されない。設定画面を別のプロセスで
-//! 動かすことで、通常のアプリと同じ操作で切り替えと終了ができる。変更はファイルに保存し、
+//! 入力メソッドのプロセスは、Dock とメニューバーに表示されない。設定画面を別のアプリに
+//! 分けることで、通常のアプリと同じ操作で切り替えと終了ができる。変更はファイルに保存し、
 //! 入力メソッドは次の入力の始めに読み直す。
 
 mod actions;
@@ -19,7 +19,6 @@ use kasane_engine::{
     composition::{Punctuation, Width},
     session::AutoCommit,
 };
-use objc2_foundation::NSBundle;
 
 use self::{
     actions::{CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, WINDOW_CONTEXT},
@@ -29,7 +28,7 @@ use self::{
 use crate::{
     VERSION,
     assets::{APP_ICON, Assets, Icon},
-    input_source,
+    bundle, input_source,
     storage::{Preferences, Storage},
     theme::{self, ActiveTheme as _, Theme},
     ui::components::{
@@ -592,7 +591,7 @@ impl SettingsWindow {
 
     fn about(cx: &Context<Self>) -> Div {
         let theme = cx.theme();
-        let licenses = NSBundle::mainBundle()
+        let licenses = bundle::input_method()
             .resourcePath()
             .map(|directory| std::path::Path::new(&directory.to_string()).join(LICENSES))
             .filter(|file| file.exists());

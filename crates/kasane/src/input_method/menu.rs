@@ -1,17 +1,14 @@
 //! メニューバーの入力メニューに追加する項目。
 
-use std::path::Path;
-
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly as _, runtime::Sel, sel};
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSControlStateValueOff,
-    NSControlStateValueOn, NSMenu, NSMenuItem, NSRunningApplication, NSWorkspace,
+    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem, NSWorkspace,
     NSWorkspaceOpenConfiguration,
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSBundle, NSString, ns_string};
+use objc2_foundation::{MainThreadMarker, NSString, ns_string};
 
-use crate::{SETTINGS_ARGUMENT, storage::Preferences};
+use crate::{bundle, storage::Preferences};
 
 /// メニューを作る。項目の処理は、macOS がコントローラのメソッドとして呼び出す。
 pub(super) fn build(preferences: Preferences, main_thread: MainThreadMarker) -> Retained<NSMenu> {
@@ -52,31 +49,15 @@ fn item(title: &str, action: Sel, main_thread: MainThreadMarker) -> Retained<NSM
     }
 }
 
-/// 設定画面を開く。設定画面は、Dock に表示する別のプロセスで動く。
+/// 設定画面のアプリを開く。すでに開いている場合は、手前に表示する。
 pub(super) fn open_settings() {
-    let bundle = NSBundle::mainBundle();
-    let is_app = Path::new(&bundle.bundlePath().to_string())
-        .extension()
-        .is_some_and(|extension| extension == "app");
-    let (Some(identifier), true) = (bundle.bundleIdentifier(), is_app) else {
+    let Some(app) = bundle::settings_app() else {
         log::warn!("アプリのバンドルの外で動いているため、設定画面を開けない");
         return;
     };
-    let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
-        .iter()
-        .find(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular);
-    if let Some(running) = running {
-        running.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
-        return;
-    }
-    let configuration = NSWorkspaceOpenConfiguration::configuration();
-    configuration.setCreatesNewApplicationInstance(true);
-    configuration.setArguments(&NSArray::from_retained_slice(&[NSString::from_str(
-        SETTINGS_ARGUMENT,
-    )]));
     NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
-        &bundle.bundleURL(),
-        &configuration,
+        &app,
+        &NSWorkspaceOpenConfiguration::configuration(),
         None,
     );
 }

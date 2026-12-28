@@ -1,25 +1,21 @@
-//! アプリの起動。
+//! 入力メソッドのアプリの起動。
 //!
 //! | 引数 | 処理 |
 //! | --- | --- |
 //! | なし | 入力メソッドを起動する。macOS は、入力ソースを選んだ時に起動する。 |
-//! | `--settings` | 設定画面を開く。 |
 //! | `--register` | macOS にアプリを登録し、入力ソースへの追加を要求する。 |
 //! | `--version` | 版を表示する。 |
 
 use std::env;
 
 use anyhow::{Result, bail};
-use kasane::{
-    REGISTER_ARGUMENT, SETTINGS_ARGUMENT, VERSION, input_method, input_source, settings_window,
-};
+use kasane::{REGISTER_ARGUMENT, VERSION, input_method, input_source};
 
 fn main() -> Result<()> {
     env_logger::init();
     let argument = env::args().nth(1);
     match argument.as_deref() {
         None => input_method::run(),
-        Some(SETTINGS_ARGUMENT) => settings_window::run(),
         Some(REGISTER_ARGUMENT) => {
             if input_source::register()? {
                 println!("入力ソースに Kasane を追加した。");

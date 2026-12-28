@@ -7,7 +7,8 @@ use std::{ffi::c_void, path::Path, ptr::NonNull};
 
 use anyhow::{Context as _, Result, ensure};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
-use objc2_foundation::NSBundle;
+
+use crate::bundle;
 
 /// 日本語入力のモードの識別子。
 pub const JAPANESE_MODE: &str = "com.apple.inputmethod.Japanese";
@@ -99,11 +100,10 @@ fn is_marked_as_enabled(source: InputSource) -> bool {
     }
 }
 
-/// macOS が入力メソッドを探すディレクトリに、実行中のアプリがあるかどうかを返す。
+/// macOS が入力メソッドを探すディレクトリに、アプリがあるかどうかを返す。
 #[must_use]
 pub fn is_installed() -> bool {
-    let bundle = NSBundle::mainBundle().bundlePath().to_string();
-    Path::new(&bundle)
+    Path::new(&bundle::input_method().bundlePath().to_string())
         .parent()
         .is_some_and(|directory| directory.ends_with(INSTALLATION_DIRECTORY))
 }
@@ -111,13 +111,13 @@ pub fn is_installed() -> bool {
 /// 利用者が、アプリを入力ソースに追加したかどうかを返す。
 #[must_use]
 pub fn is_added() -> bool {
-    NSBundle::mainBundle()
+    bundle::input_method()
         .bundleIdentifier()
         .and_then(|identifier| InputSources::of_bundle(&identifier.to_string(), Scope::Enabled))
         .is_some_and(|sources| sources.iter().next().is_some())
 }
 
-/// 実行中のアプリを macOS に登録し、入力ソースへの追加を要求する。
+/// アプリを macOS に登録し、入力ソースへの追加を要求する。
 ///
 /// 追加できたかどうかを返す。macOS 15 以降の `TISEnableInputSource` は、成功を返しても
 /// 入力ソースを追加しない。代わりに、システム設定のキーボードの画面を開く。macOS 15 は、
@@ -128,7 +128,7 @@ pub fn is_added() -> bool {
 ///
 /// アプリのバンドルの外で動いている場合と、macOS が登録を拒否した場合にエラーを返す。
 pub fn register() -> Result<bool> {
-    let bundle = NSBundle::mainBundle();
+    let bundle = bundle::input_method();
     let identifier = bundle
         .bundleIdentifier()
         .context("アプリのバンドルから起動していない")?;

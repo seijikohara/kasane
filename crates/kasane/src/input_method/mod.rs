@@ -10,8 +10,6 @@ mod menu;
 mod panel_window;
 mod server;
 
-use std::path::Path;
-
 use anyhow::{Context as _, Result};
 use async_channel::Receiver;
 use gpui::{App, AsyncApp, WindowingRequest};
@@ -28,9 +26,6 @@ use crate::{
     theme::Theme,
 };
 
-/// macOS が入力メソッドを探すディレクトリ。ホームディレクトリの下と、ルートの下にある。
-const INSTALLATION_DIRECTORY: &str = "Library/Input Methods";
-
 /// 入力メソッドを起動する。アプリが終了するまで戻らない。
 ///
 /// # Errors
@@ -41,16 +36,12 @@ pub fn run() -> Result<()> {
     serve(&Resources::locate(), storage, connect, |_| set_up())
 }
 
-/// 設置した後の最初の起動で、入力ソースに登録し、設定画面を開く。
+/// 入力ソースに追加する前の起動で、macOS に登録し、設定画面を開く。
 ///
-/// macOS は、登録済みの入力メソッドだけを起動する。未登録での起動は、ユーザーがアプリを
-/// 開いたことを意味する。
+/// macOS は、入力ソースに追加した入力メソッドだけを起動する。追加の前の起動は、利用者が
+/// アプリを開いたことを意味する。設定画面は、追加の手順を表示する。
 fn set_up() {
-    let bundle = NSBundle::mainBundle().bundlePath().to_string();
-    let is_installed = Path::new(&bundle)
-        .parent()
-        .is_some_and(|directory| directory.ends_with(INSTALLATION_DIRECTORY));
-    if !is_installed || input_source::is_registered() {
+    if !input_source::is_installed() || input_source::is_added() {
         return;
     }
     if let Err(error) = input_source::register() {

@@ -1,43 +1,52 @@
 // 入力ソースの確認と、アプリの画面の操作。script/test-input-source が使う。
 //
-// 使い方:
-//   tool select <入力ソースの識別子>             入力ソースを選ぶ
-//   tool current                                 選択中の入力ソースの識別子を表示する
-//   tool list <識別子の先頭>                     有効な入力ソースの識別子を表示する
-//   tool state <識別子の先頭>                    設置済みの入力ソースの状態を表示する
-//   tool windows <アプリの名前>                  アプリのウィンドウの位置と大きさを表示する
-//   tool ui <アプリの名前>                       アプリの画面の要素を表示する
-//   tool click <アプリの名前> <文字列> [番号]    文字列を持つ要素をクリックする
+// アプリは、画面に表示する名前で指定する。要素は、名前、説明、値のどれかで指定する。
+//
+//   added <識別子の先頭>            追加済みの入力ソースの識別子を表示する
+//   select <識別子>                 入力ソースを選ぶ
+//   current                         選択中の入力ソースの識別子を表示する
+//   shows <アプリ> <文字列>         要素があれば yes、なければ no を表示する
+//   click <アプリ> <文字列> [番号]  要素をクリックする。番号は 0 から数え、-1 は最後を表す
+//   activate <アプリ>               アプリを手前に表示する
+//   text <アプリ>                   複数行の入力欄の内容を表示する。改行を「⏎」で表す
+//   title <アプリ>                  ウィンドウの題名を表示する
+//   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
+//   type <英小文字>                 キーを順に押す
+//   key <キーコード>                キーを 1 回押す
+//   dump <アプリ>                   すべての要素を表示する。テストの失敗の調査に使う
 
 import AppKit
 import ApplicationServices
 import Carbon
+
+/// 要素が現れるまで待つ回数と間隔。
+let attempts = 20
+let interval: useconds_t = 500_000
+/// キーを押す間隔。速い入力に近い値とする。
+let keyInterval: useconds_t = 60_000
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("error: \(message)\n".utf8))
     exit(1)
 }
 
-func text(_ source: TISInputSource, _ key: CFString) -> String {
-    guard let value = TISGetInputSourceProperty(source, key) else { return "" }
+// MARK: - 入力ソース
+
+func identifier(_ source: TISInputSource) -> String {
+    guard let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
     return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String
 }
 
-func flag(_ source: TISInputSource, _ key: CFString) -> Bool {
-    guard let value = TISGetInputSourceProperty(source, key) else { return false }
-    return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(value).takeUnretainedValue())
+func addedSources() -> [TISInputSource] {
+    TISCreateInputSourceList(nil, false).takeRetainedValue() as! [TISInputSource]
 }
 
-func sources(includingDisabled: Bool) -> [TISInputSource] {
-    TISCreateInputSourceList(nil, includingDisabled).takeRetainedValue() as! [TISInputSource]
-}
+// MARK: - 画面の要素
 
-func application(_ name: String) -> AXUIElement {
-    let applications = NSWorkspace.shared.runningApplications
-    guard let found = applications.first(where: { $0.localizedName == name }) else {
-        fail("\(name) が動いていない")
-    }
-    return AXUIElementCreateApplication(found.processIdentifier)
+func application(_ name: String) -> NSRunningApplication? {
+    // 入力メソッドと設定画面は、同じ名前の別のプロセスである。設定画面だけが Dock に現れる。
+    NSWorkspace.shared.runningApplications
+        .first { $0.localizedName == name && $0.activationPolicy == .regular }
 }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -46,28 +55,64 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     return value
 }
 
+func role(_ element: AXUIElement) -> String {
+    attribute(element, kAXRoleAttribute) as? String ?? ""
+}
+
 func labels(_ element: AXUIElement) -> [String] {
-    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXIdentifierAttribute, kAXHelpAttribute]
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
         .compactMap { attribute(element, $0) as? String }
         .filter { !$0.isEmpty }
 }
 
 func frame(_ element: AXUIElement) -> CGRect {
-    var origin = CGPoint.zero
-    var size = CGSize.zero
-    if let value = attribute(element, kAXPositionAttribute) { AXValueGetValue(value as! AXValue, .cgPoint, &origin) }
-    if let value = attribute(element, kAXSizeAttribute) { AXValueGetValue(value as! AXValue, .cgSize, &size) }
-    return CGRect(origin: origin, size: size)
+    var frame = CGRect.zero
+    if let value = attribute(element, kAXPositionAttribute) {
+        AXValueGetValue(value as! AXValue, .cgPoint, &frame.origin)
+    }
+    if let value = attribute(element, kAXSizeAttribute) {
+        AXValueGetValue(value as! AXValue, .cgSize, &frame.size)
+    }
+    return frame
 }
 
-/// メニューバーを除く要素を、親から子の順に渡す。
-func walk(_ element: AXUIElement, depth: Int = 0, _ visit: (AXUIElement, Int) -> Void) {
-    guard depth < 40 else { return }
-    let role = attribute(element, kAXRoleAttribute) as? String ?? ""
-    if role == kAXMenuBarRole { return }
-    visit(element, depth)
-    for child in attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-        walk(child, depth: depth + 1, visit)
+/// メニューバーを除くすべての要素を、親から子の順に返す。
+func elements(of name: String) -> [(element: AXUIElement, depth: Int)] {
+    guard let application = application(name) else { return [] }
+    var found: [(AXUIElement, Int)] = []
+    func visit(_ element: AXUIElement, _ depth: Int) {
+        if role(element) == kAXMenuBarRole { return }
+        found.append((element, depth))
+        for child in attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            visit(child, depth + 1)
+        }
+    }
+    visit(AXUIElementCreateApplication(application.processIdentifier), 0)
+    return found
+}
+
+func matches(_ name: String, _ text: String) -> [AXUIElement] {
+    elements(of: name).map(\.element).filter { labels($0).contains(text) && frame($0).width > 0 }
+}
+
+func activate(_ name: String) {
+    guard let application = application(name) else { fail("\(name) が動いていない") }
+    let element = AXUIElementCreateApplication(application.processIdentifier)
+    AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    usleep(interval)
+}
+
+// MARK: - キーとマウス
+
+/// US 配列の、a から z のキーコード。
+let letters: [CGKeyCode] = [
+    0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+]
+
+func press(_ code: CGKeyCode) {
+    for isDown in [true, false] {
+        CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)?.post(tap: .cghidEventTap)
+        usleep(keyInterval / 2)
     }
 }
 
@@ -75,66 +120,68 @@ func click(_ point: CGPoint) {
     for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
             .post(tap: .cghidEventTap)
-        usleep(80_000)
+        usleep(keyInterval)
     }
 }
+
+// MARK: - 操作
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 func argument(_ index: Int) -> String { arguments.count > index ? arguments[index] : "" }
 
 switch argument(0) {
+case "added":
+    addedSources().map(identifier).filter { $0.hasPrefix(argument(1)) }.forEach { print($0) }
 case "select":
-    let found = sources(includingDisabled: false).first { text($0, kTISPropertyInputSourceID) == argument(1) }
-    guard let source = found else { fail("有効な入力ソースに \(argument(1)) がない") }
+    guard let source = addedSources().first(where: { identifier($0) == argument(1) }) else {
+        fail("\(argument(1)) を追加していない")
+    }
     let status = TISSelectInputSource(source)
     if status != noErr { fail("入力ソースを選べない(エラー \(status))") }
 case "current":
-    print(text(TISCopyCurrentKeyboardInputSource().takeRetainedValue(), kTISPropertyInputSourceID))
-case "list":
-    sources(includingDisabled: false).map { text($0, kTISPropertyInputSourceID) }
-        .filter { $0.hasPrefix(argument(1)) }.forEach { print($0) }
-case "state":
-    for source in sources(includingDisabled: true) {
-        let identifier = text(source, kTISPropertyInputSourceID)
-        guard identifier.hasPrefix(argument(1)) else { continue }
-        print(
-            identifier, text(source, kTISPropertyInputSourceType),
-            "enabled=\(flag(source, kTISPropertyInputSourceIsEnabled))",
-            "enableCapable=\(flag(source, kTISPropertyInputSourceIsEnableCapable))",
-            "selectCapable=\(flag(source, kTISPropertyInputSourceIsSelectCapable))")
-    }
-case "windows":
-    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
-    for window in windows {
-        let owner = window[kCGWindowOwnerName as String] as? String ?? ""
-        guard argument(1).isEmpty || owner == argument(1) else { continue }
-        let bounds = CGRect(dictionaryRepresentation: window[kCGWindowBounds as String] as! CFDictionary)!
-        print(owner, Int(bounds.minX), Int(bounds.minY), Int(bounds.width), Int(bounds.height))
-    }
-case "ui":
-    walk(application(argument(1))) { element, depth in
-        let role = attribute(element, kAXRoleAttribute) as? String ?? ""
-        let bounds = frame(element)
-        print(
-            String(repeating: " ", count: depth) + role, labels(element),
-            "\(Int(bounds.minX)),\(Int(bounds.minY)) \(Int(bounds.width))x\(Int(bounds.height))")
-    }
+    print(identifier(TISCopyCurrentKeyboardInputSource().takeRetainedValue()))
+case "shows":
+    print(matches(argument(1), argument(2)).isEmpty ? "no" : "yes")
 case "click":
     let number = Int(argument(3)) ?? 0
-    for _ in 0..<10 {
-        var found: [CGRect] = []
-        walk(application(argument(1))) { element, _ in
-            if labels(element).contains(argument(2)), frame(element).width > 0 { found.append(frame(element)) }
-        }
-        if found.count > number {
-            let bounds = found[number]
-            print("click", argument(2), bounds)
-            click(CGPoint(x: bounds.midX, y: bounds.midY))
+    for _ in 0..<attempts {
+        let found = matches(argument(1), argument(2))
+        if let element = number < 0 ? found.last : found.dropFirst(number).first {
+            activate(argument(1))
+            let frame = frame(element)
+            click(CGPoint(x: frame.midX, y: frame.midY))
             exit(0)
         }
-        sleep(1)
+        usleep(interval)
     }
-    fail("\(argument(1)) に \(argument(2)) がない")
+    fail("\(argument(1)) に「\(argument(2))」がない")
+case "activate":
+    activate(argument(1))
+case "text":
+    let area = elements(of: argument(1)).first { role($0.element) == kAXTextAreaRole }
+    let text = area.flatMap { attribute($0.element, kAXValueAttribute) as? String } ?? ""
+    print(text.replacingOccurrences(of: "\n", with: "⏎"))
+case "title":
+    let window = elements(of: argument(1)).first { role($0.element) == kAXWindowRole }
+    print(window.flatMap { attribute($0.element, kAXTitleAttribute) as? String } ?? "")
+case "panels":
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+    let panels = windows.filter {
+        $0[kCGWindowOwnerName as String] as? String == argument(1)
+            && $0[kCGWindowLayer as String] as? Int ?? 0 > 0
+    }
+    print(panels.count)
+case "type":
+    for scalar in argument(1).unicodeScalars {
+        press(letters[Int(scalar.value - UnicodeScalar("a").value)])
+    }
+case "key":
+    guard let code = CGKeyCode(argument(1)) else { fail("キーコードではない: \(argument(1))") }
+    press(code)
+case "dump":
+    for (element, depth) in elements(of: argument(1)) {
+        print(String(repeating: "  ", count: depth) + role(element), labels(element), frame(element))
+    }
 default:
-    fail("不明な操作である")
+    fail("不明な操作である: \(argument(0))")
 }

@@ -15,7 +15,7 @@ pub mod ui;
 /// 設定画面を開くコマンドライン引数。
 pub const SETTINGS_ARGUMENT: &str = "--settings";
 
-/// 入力ソースとして登録するコマンドライン引数。
+/// macOS に入力メソッドを登録するコマンドライン引数。
 pub const REGISTER_ARGUMENT: &str = "--register";
 
 /// アプリの版。`script/bundle` は、配布する版をコンパイラに渡す。

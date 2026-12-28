@@ -4,7 +4,7 @@
 //! | --- | --- |
 //! | なし | 入力メソッドを起動する。macOS は、入力ソースを選んだ時に起動する。 |
 //! | `--settings` | 設定画面を開く。 |
-//! | `--register` | macOS にアプリを登録し、入力ソースとして有効にする。 |
+//! | `--register` | macOS にアプリを登録し、入力ソースへの追加を要求する。 |
 //! | `--version` | 版を表示する。 |
 
 use std::env;
@@ -21,8 +21,15 @@ fn main() -> Result<()> {
         None => input_method::run(),
         Some(SETTINGS_ARGUMENT) => settings_window::run(),
         Some(REGISTER_ARGUMENT) => {
-            input_source::register()?;
-            println!("入力ソースに Kasane を追加した。");
+            if input_source::register()? {
+                println!("入力ソースに Kasane を追加した。");
+            } else {
+                println!(
+                    "Kasane を登録した。システム設定が確認を求めた場合は「許可」を選ぶ。\n\
+                     求めない場合は「キーボード」の「入力ソース」の「編集…」で、「日本語」の\
+                     「ひらがな (Kasane)」を追加する。"
+                );
+            }
             Ok(())
         }
         Some("--version") => {

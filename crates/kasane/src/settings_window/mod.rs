@@ -8,6 +8,8 @@ mod actions;
 mod history_list;
 mod word_list;
 
+use std::time::Duration;
+
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Pixels, Render, Role, ScrollHandle,
     SharedString, Size, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point,
@@ -27,6 +29,7 @@ use self::{
 use crate::{
     VERSION,
     assets::{APP_ICON, Assets, Icon},
+    input_source,
     storage::{Preferences, Storage},
     theme::{self, ActiveTheme as _, Theme},
     ui::components::{
@@ -50,6 +53,16 @@ const MIN_WINDOW_SIZE: Size<Pixels> = size(px(680.), px(440.));
 const SIDEBAR_WIDTH: Pixels = px(184.);
 /// ウィンドウのボタンがある領域の高さ。
 const TITLE_BAR_HEIGHT: Pixels = px(52.);
+
+/// 入力ソースに追加されたかどうかを確かめる間隔。
+const INPUT_SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 入力ソースに追加する手順。
+const INPUT_SOURCE_STEPS: [&str; 3] = [
+    "1. 「キーボードの設定を開く」を押し、「入力ソース」の「編集…」を押す。",
+    "2. 左下の「+」を押し、「日本語」の「ひらがな (Kasane)」を追加する。",
+    "3. 一覧に Kasane がない場合は、ログアウトしてからログインし、手順 1 に戻る。",
+];
 
 /// 設定の分類。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,7 +139,13 @@ pub fn run() -> anyhow::Result<()> {
                 ..WindowOptions::default()
             };
             let window = cx.open_window(options, |window, cx| {
-                cx.new(|cx| SettingsWindow::new(storage, Section::default(), window, cx))
+                cx.new(|cx| {
+                    let mut this = SettingsWindow::new(storage, Section::default(), window, cx);
+                    if input_source::is_installed() {
+                        this.guide_until_added(input_source::is_added, cx);
+                    }
+                    this
+                })
             });
             cx.spawn(async move |cx| match window.await {
                 Ok(_) => cx.update(|cx| cx.activate(true)),
@@ -159,6 +178,8 @@ pub struct SettingsWindow {
     section: Section,
     words: Entity<WordList>,
     history: Entity<HistoryList>,
+    /// 入力ソースに追加する手順を表示するかどうか。
+    shows_input_source_guide: bool,
     /// 保存の失敗の説明。
     error: Option<SharedString>,
     focus_handle: FocusHandle,
@@ -199,12 +220,45 @@ impl SettingsWindow {
             history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
             storage,
             section,
+            shows_input_source_guide: false,
             error: None,
             focus_handle,
             scroll: ScrollHandle::new(),
         };
         this.reload(cx);
         this
+    }
+
+    /// 入力ソースに追加されるまで、追加の手順を表示する。
+    pub fn guide_until_added(
+        &mut self,
+        is_added: impl Fn() -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.shows_input_source_guide = !is_added();
+        cx.notify();
+        if !self.shows_input_source_guide {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(INPUT_SOURCE_CHECK_INTERVAL)
+                    .await;
+                let is_added = is_added();
+                let update = this.update(cx, |this, cx| {
+                    if is_added {
+                        this.shows_input_source_guide = false;
+                        cx.notify();
+                    }
+                });
+                // ウィンドウを閉じると、更新が失敗する。
+                if is_added || update.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -300,6 +354,38 @@ impl SettingsWindow {
     }
 
     fn general(&self, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .when(self.shows_input_source_guide, |this| {
+                this.child(Self::input_source_guide(cx.theme()))
+            })
+            .child(self.input(cx))
+    }
+
+    fn input_source_guide(theme: &Theme) -> Div {
+        card(theme)
+            .border_color(theme.accent)
+            .gap_3()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .child("入力ソースに Kasane を追加する")
+                    .child(caption(theme).child("追加すると、入力メニューで Kasane を選べる。")),
+            )
+            .child(div().flex().flex_col().gap_1().children(INPUT_SOURCE_STEPS))
+            .child(
+                div().flex().child(
+                    Button::new("keyboard-settings", "キーボードの設定を開く")
+                        .primary()
+                        .on_click(|_, _, cx| cx.open_url(input_source::KEYBOARD_SETTINGS)),
+                ),
+            )
+    }
+
+    fn input(&self, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let input = self.preferences.input;
         card(theme)
@@ -603,6 +689,8 @@ impl Render for SettingsWindow {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
     use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -659,6 +747,24 @@ mod tests {
         };
         window.read_with(cx, |window, _| assert_eq!(window.preferences, expected));
         assert_eq!(storage.preferences().unwrap(), expected);
+    }
+
+    #[gpui::test]
+    fn guides_until_the_input_source_is_added(cx: &mut TestAppContext) {
+        let (_directory, _storage, window, cx) = open(Section::General, cx);
+        let is_added = Rc::new(Cell::new(false));
+        window.update(cx, |window, cx| {
+            let is_added = is_added.clone();
+            window.guide_until_added(move || is_added.get(), cx);
+        });
+        for expected in [true, false] {
+            is_added.set(!expected);
+            cx.executor().advance_clock(INPUT_SOURCE_CHECK_INTERVAL);
+            cx.run_until_parked();
+            window.read_with(cx, |window, _| {
+                assert_eq!(window.shows_input_source_guide, expected);
+            });
+        }
     }
 
     #[gpui::test]

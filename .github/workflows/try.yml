@@ -1,0 +1,22 @@
+name: Try
+
+on:
+  push:
+    branches: [test/input-source]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      archive: Kasane-try-arm64.zip
+      version: 2026.12.28
+      build-number: "0"
+      label: try
+  input-source:
+    needs: build
+    uses: ./.github/workflows/input-source.yml
+    with:
+      archive: Kasane-try-arm64.zip

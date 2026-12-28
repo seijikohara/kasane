@@ -78,10 +78,11 @@ impl History {
     #[must_use]
     pub fn from_json_lines(text: &str) -> Self {
         let mut history = Self::default();
-        for line in text.lines() {
+        for (index, line) in text.lines().enumerate() {
             match serde_json::from_str::<HistoryEntry>(line) {
                 Ok(entry) => history.insert(entry),
-                Err(error) => log::warn!("学習履歴の行を読み取れない: {error}"),
+                // エラーの説明は、入力した文字列を含むことがある。
+                Err(_) => log::warn!("学習履歴の {} 行目を読み取れない", index + 1),
             }
         }
         history

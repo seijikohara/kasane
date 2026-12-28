@@ -3,10 +3,11 @@
 //! 入力ソースの API は Carbon の Text Input Source Services にある。objc2 に対応する
 //! crate がないため、必要な関数だけを宣言する。
 
-use std::{ffi::c_void, path::Path, ptr::NonNull};
+use std::{ffi::c_void, ptr::NonNull};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
+use objc2_foundation::NSBundle;
 
 /// 日本語入力のモードの識別子。
 pub const JAPANESE_MODE: &str = "com.apple.inputmethod.Japanese";
@@ -75,21 +76,33 @@ fn is_enabled(source: InputSource) -> bool {
     }
 }
 
-/// アプリを登録し、入力ソースとして有効にする。
+/// 入力ソースとして有効かどうかを返す。
+#[must_use]
+pub fn is_registered() -> bool {
+    NSBundle::mainBundle()
+        .bundleIdentifier()
+        .and_then(|identifier| InputSources::of_bundle(&identifier.to_string()))
+        .is_some_and(|sources| sources.iter().any(is_enabled))
+}
+
+/// 実行中のアプリを登録し、入力ソースとして有効にする。
 ///
 /// # Errors
 ///
-/// macOS が登録を拒否した場合にエラーを返す。
-pub fn register(bundle: &Path, bundle_identifier: &str) -> Result<()> {
-    let url = CFURL::from_directory_path(bundle);
-    let Some(url) = url else {
-        anyhow::bail!("アプリの場所を読み取れない: {}", bundle.display());
-    };
+/// アプリのバンドルの外で動いている場合と、macOS が登録を拒否した場合にエラーを返す。
+pub fn register() -> Result<()> {
+    let bundle = NSBundle::mainBundle();
+    let identifier = bundle
+        .bundleIdentifier()
+        .context("アプリのバンドルから起動していない")?;
+    let bundle = bundle.bundlePath().to_string();
+    let url = CFURL::from_directory_path(&bundle)
+        .with_context(|| format!("アプリの場所を読み取れない: {bundle}"))?;
     // SAFETY: 有効な URL を渡す。
     let status = unsafe { TISRegisterInputSource(&url) };
     ensure!(status == NO_ERROR, "登録に失敗した(エラー {status})");
 
-    let sources = InputSources::of_bundle(bundle_identifier);
+    let sources = InputSources::of_bundle(&identifier.to_string());
     let mut count = 0;
     for source in sources.iter().flat_map(InputSources::iter) {
         count += 1;

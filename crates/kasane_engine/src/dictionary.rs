@@ -326,9 +326,11 @@ impl Dictionary {
     }
 
     /// `prefix` で始まり、`prefix` より長い読みを持つ単語のうち、コストの小さい順に
-    /// 最大 `limit` 件を返す。
+    /// 最大 `limit` 件を返す。最も小さいコストとの差が大きい単語を除く。
     #[must_use]
     pub fn predict(&self, prefix: &str, limit: usize) -> Vec<Prediction> {
+        /// 最も小さいコストとの差の上限。頻度の高い続きがある時に、まれな固有名詞を除く。
+        const MAX_COST_GAP: i32 = 4_000;
         /// 短い接頭辞で候補が膨大になる場合に、調べる読みの数を抑える上限。
         const MAX_READINGS: usize = 4_096;
 
@@ -366,6 +368,10 @@ impl Dictionary {
             }
         }
         predictions.sort_by_key(|prediction| prediction.word.cost);
+        if let Some(best) = predictions.first().map(|prediction| prediction.word.cost) {
+            let limit = i32::from(best) + MAX_COST_GAP;
+            predictions.retain(|prediction| i32::from(prediction.word.cost) <= limit);
+        }
         predictions.truncate(limit);
         predictions
     }
@@ -565,6 +571,21 @@ mod tests {
         let predictions = dictionary().predict("きょう", 5);
         assert_eq!(predictions.len(), 1);
         assert_eq!(predictions[0].reading, "きょうと");
+    }
+
+    #[test]
+    fn omits_rare_predictions() {
+        let mut builder = DictionaryBuilder::new(1);
+        builder.add_word("かさねる", 0, 0, 1_000, "重ねる").unwrap();
+        builder.add_word("かさねて", 0, 0, 4_000, "重ねて").unwrap();
+        builder.add_word("かさねぎ", 0, 0, 6_000, "重ね着").unwrap();
+        let dictionary = Dictionary::new(builder.build().unwrap()).unwrap();
+        let readings: Vec<String> = dictionary
+            .predict("かさね", 5)
+            .into_iter()
+            .map(|prediction| prediction.reading)
+            .collect();
+        assert_eq!(readings, ["かさねる", "かさねて"]);
     }
 
     #[test]

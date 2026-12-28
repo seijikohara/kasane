@@ -75,8 +75,8 @@ impl HistoryList {
     fn remove_all(window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            "すべての学習履歴を削除しますか？",
-            Some("削除した履歴は、元に戻せません。"),
+            "すべての学習履歴を削除する",
+            Some("削除した履歴は、元に戻せない。"),
             &[PromptButton::ok("削除"), PromptButton::cancel("キャンセル")],
             cx,
         );

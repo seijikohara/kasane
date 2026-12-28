@@ -81,18 +81,19 @@ pub(crate) struct Observation<'a> {
 }
 
 impl History {
-    /// 保存した内容を読む。各行は 1 件の JSON である。読み取れない行を無視する。
+    /// 保存した内容を読む。各行は 1 件の JSON である。読み取れない行と、変換に使えない記録を
+    /// 無視する。
     #[must_use]
     pub fn from_json_lines(text: &str) -> Self {
         let mut history = Self::default();
         for (index, line) in text.lines().enumerate() {
             match serde_json::from_str::<HistoryEntry>(line) {
-                Ok(entry) => history.insert(HistoryEntry {
+                Ok(entry) if entry.is_usable() => history.insert(HistoryEntry {
                     is_saved: true,
                     ..entry
                 }),
                 // エラーの説明は、入力した文字列を含むことがある。
-                Err(_) => log::warn!("学習履歴の {} 行目を読み取れない", index + 1),
+                _ => log::warn!("学習履歴の {} 行目を読み取れない", index + 1),
             }
         }
         history
@@ -308,6 +309,13 @@ impl History {
 }
 
 impl HistoryEntry {
+    /// 変換に使えるかどうかを返す。空の表記を使うと、入力した文字列が消える。
+    fn is_usable(&self) -> bool {
+        [&self.reading, &self.surface]
+            .into_iter()
+            .all(|text| !text.is_empty() && !text.chars().any(char::is_control))
+    }
+
     /// 優先する度合いを返す。最後の確定から時間が経つと小さくなる。
     fn bonus(&self, now: u64) -> i32 {
         let repetitions = i32::try_from(self.count.min(MAX_REPETITIONS)).unwrap_or(0);
@@ -387,6 +395,31 @@ mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(cost(&restored, "こうえん", "講演", NOW), 1_850);
         assert_eq!(restored.selection("こうえん").unwrap().surface, "講演");
+    }
+
+    #[test]
+    fn ignores_saved_entries_that_would_erase_the_input() {
+        let line = |reading: &str, surface: &str| {
+            let entry = serde_json::json!({
+                "reading": reading,
+                "surface": surface,
+                "count": 1,
+                "last_used": NOW,
+                "is_selected": true,
+                "is_phrase": false,
+            });
+            format!("{entry}\n")
+        };
+        assert_eq!(History::from_json_lines(&line("きょう", "今日")).len(), 1);
+        for (reading, surface) in [
+            ("きょう", ""),
+            ("", "今日"),
+            ("きょう", "\n"),
+            ("きょう", "\0"),
+        ] {
+            let history = History::from_json_lines(&line(reading, surface));
+            assert!(history.is_empty(), "{reading:?} {surface:?}");
+        }
     }
 
     #[test]

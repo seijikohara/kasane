@@ -15,7 +15,7 @@ use async_channel::Receiver;
 use gpui::{App, AsyncApp, WindowingRequest};
 use kasane_engine::worker::Completion;
 use objc2::{AllocAnyThread as _, ClassType as _, rc::Retained};
-use objc2_foundation::{NSBundle, NSString, ns_string};
+use objc2_foundation::{MainThreadMarker, NSBundle, NSString, ns_string};
 use objc2_input_method_kit::IMKServer;
 
 use self::{controller::Controller, panel_window::PanelWindow, server::Server};
@@ -33,18 +33,21 @@ use crate::{
 /// 辞書を開けない場合と、macOS に接続できない場合にエラーを返す。
 pub fn run() -> Result<()> {
     let storage = Storage::for_user().context("ホームディレクトリが不明である")?;
-    serve(&Resources::locate(), storage, connect, |_| set_up())
+    let main_thread = MainThreadMarker::new().context("メインスレッドではない")?;
+    serve(&Resources::locate(), storage, connect, move |_| {
+        set_up(main_thread);
+    })
 }
 
 /// 入力ソースに追加する前の起動で、macOS に登録し、設定画面を開く。
 ///
 /// macOS は、入力ソースに追加した入力メソッドだけを起動する。追加の前の起動は、利用者が
 /// アプリを開いたことを意味する。設定画面は、追加の手順を表示する。
-fn set_up() {
-    if !input_source::is_installed() || input_source::is_added() {
+fn set_up(main_thread: MainThreadMarker) {
+    if !input_source::is_installed() || input_source::is_added(main_thread) {
         return;
     }
-    if let Err(error) = input_source::register() {
+    if let Err(error) = input_source::register(main_thread) {
         log::error!("入力ソースに登録できない: {error:#}");
     }
     menu::open_settings();

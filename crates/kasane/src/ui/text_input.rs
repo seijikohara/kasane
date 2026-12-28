@@ -271,12 +271,14 @@ impl TextInput {
         cx.notify();
     }
 
+    /// ポインタに最も近い文字の位置を返す。内容を変えた後、次に描画するまでは、画面の文字と
+    /// 内容が一致しない。描画するまでの間は、現在の挿入位置を返す。
     fn offset_at(&self, position: Point<Pixels>) -> usize {
         match (&self.last_bounds, &self.last_layout) {
-            (Some(bounds), Some(line)) if !self.content.is_empty() => {
+            (Some(bounds), Some(line)) if line.text == self.content => {
                 line.closest_index_for_x(position.x - bounds.left())
             }
-            _ => 0,
+            _ => self.cursor_offset(),
         }
     }
 
@@ -689,7 +691,7 @@ impl Element for TextLine {
 mod tests {
     use super::*;
     use crate::theme::Theme;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     fn open(cx: &mut TestAppContext) -> (Entity<TextInput>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -728,6 +730,25 @@ mod tests {
         cx.simulate_input("rustc");
         cx.simulate_keystrokes("cmd-a cmd-x cmd-v cmd-v");
         input.read_with(cx, |input, _| assert_eq!(input.text(), "rustcrustc"));
+    }
+
+    #[gpui::test]
+    fn dragging_before_the_next_frame_selects_only_the_current_text(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx);
+        cx.simulate_input("あいう");
+        input.update_in(cx, |input, window, cx| {
+            input.is_selecting = true;
+            input.backspace(&Backspace, window, cx);
+            let bounds = input.last_bounds.unwrap();
+            let drag = MouseMoveEvent {
+                position: bounds.top_right() + point(px(1_000.), px(0.)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            };
+            input.on_mouse_move(&drag, window, cx);
+            assert_eq!(input.text(), "あい");
+            assert!(input.selected_range.end <= input.text().len());
+        });
     }
 
     #[gpui::test]

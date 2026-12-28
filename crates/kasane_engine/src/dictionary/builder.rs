@@ -96,11 +96,7 @@ impl DictionaryBuilder {
             .collect::<Option<Vec<u8>>>()
             .filter(|bytes| !bytes.is_empty())
             .ok_or_else(|| BuildError::UnsupportedReading(reading.to_owned()))?;
-        for id in [left, right] {
-            if usize::from(id) >= self.dimension {
-                return Err(BuildError::UnknownPos(id));
-            }
-        }
+        self.check([left, right])?;
         let surface = self.surface_offset(reading, surface)?;
         self.entries.push(Entry {
             reading: encoded,
@@ -113,27 +109,62 @@ impl DictionaryBuilder {
     }
 
     /// 2 つの単語の接続コストを設定する。
-    pub fn set_connection_cost(&mut self, left_word: PosId, right_word: PosId, cost: i16) {
+    ///
+    /// # Errors
+    ///
+    /// 品詞の番号が範囲の外にある場合にエラーを返す。
+    pub fn set_connection_cost(
+        &mut self,
+        left_word: PosId,
+        right_word: PosId,
+        cost: i16,
+    ) -> Result<(), BuildError> {
+        self.check([left_word, right_word])?;
         self.connections[usize::from(right_word) * self.dimension + usize::from(left_word)] = cost;
+        Ok(())
     }
 
     /// 2 つの単語の間を文節の境界にする。
-    pub fn set_boundary(&mut self, left_word: PosId, right_word: PosId) {
+    ///
+    /// # Errors
+    ///
+    /// 品詞の番号が範囲の外にある場合にエラーを返す。
+    pub fn set_boundary(&mut self, left_word: PosId, right_word: PosId) -> Result<(), BuildError> {
+        self.check([left_word, right_word])?;
         let row = self.dimension.div_ceil(8);
         let column = usize::from(left_word);
         self.boundaries[usize::from(right_word) * row + column / 8] |= 1 << (column % 8);
+        Ok(())
     }
 
     /// 単語を文節の先頭と末尾に置く時のコストを設定する。
-    pub fn set_penalties(&mut self, id: PosId, prefix: i16, suffix: i16) {
+    ///
+    /// # Errors
+    ///
+    /// 品詞の番号が範囲の外にある場合にエラーを返す。
+    pub fn set_penalties(&mut self, id: PosId, prefix: i16, suffix: i16) -> Result<(), BuildError> {
+        self.check([id])?;
         let index = usize::from(id) * 2;
         self.penalties[index] = prefix;
         self.penalties[index + 1] = suffix;
+        Ok(())
     }
 
     /// 辞書にない単語へ割り当てる品詞を設定する。
-    pub fn set_special_pos(&mut self, special: SpecialPos) {
+    ///
+    /// # Errors
+    ///
+    /// 品詞の番号が範囲の外にある場合にエラーを返す。
+    pub fn set_special_pos(&mut self, special: SpecialPos) -> Result<(), BuildError> {
+        self.check(special.to_array())?;
         self.special = special;
+        Ok(())
+    }
+
+    fn check(&self, ids: impl IntoIterator<Item = PosId>) -> Result<(), BuildError> {
+        ids.into_iter()
+            .find(|&id| usize::from(id) >= self.dimension)
+            .map_or(Ok(()), |id| Err(BuildError::UnknownPos(id)))
     }
 
     /// 辞書のバイト列を返す。
@@ -251,5 +282,23 @@ mod tests {
             builder.add_word("あ", 0, 0, 0, &"亜".repeat(86)),
             Err(BuildError::LongSurface(_))
         ));
+    }
+
+    #[test]
+    fn rejects_unknown_parts_of_speech() {
+        let mut builder = DictionaryBuilder::new(2);
+        let special = SpecialPos {
+            noun: 2,
+            ..SpecialPos::default()
+        };
+        for result in [
+            builder.set_connection_cost(2, 0, 1),
+            builder.set_connection_cost(0, 2, 1),
+            builder.set_boundary(2, 0),
+            builder.set_penalties(2, 1, 1),
+            builder.set_special_pos(special),
+        ] {
+            assert!(matches!(result, Err(BuildError::UnknownPos(2))));
+        }
     }
 }

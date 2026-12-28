@@ -21,19 +21,21 @@ fn converter() -> Arc<Converter> {
     for (reading, id, cost, surface) in words {
         builder.add_word(reading, id, id, cost, surface).unwrap();
     }
-    builder.set_connection_cost(NOUN, NOUN, 800);
+    builder.set_connection_cost(NOUN, NOUN, 800).unwrap();
     for left in 0..3 {
         for right in [0, NOUN] {
-            builder.set_boundary(left, right);
+            builder.set_boundary(left, right).unwrap();
         }
     }
-    builder.set_special_pos(SpecialPos {
-        noun: NOUN,
-        proper_noun: NOUN,
-        symbol: NOUN,
-        number: NOUN,
-        ..SpecialPos::default()
-    });
+    builder
+        .set_special_pos(SpecialPos {
+            noun: NOUN,
+            proper_noun: NOUN,
+            symbol: NOUN,
+            number: NOUN,
+            ..SpecialPos::default()
+        })
+        .unwrap();
     Arc::new(Converter::new(
         Dictionary::new(builder.build().unwrap()).unwrap(),
     ))
@@ -415,7 +417,7 @@ fn keeps_segments_of_a_learned_sentence() {
     let word = UserWord::new("かさね", "Kasane", WordClass::Noun).unwrap();
     session
         .converter
-        .set_user_dictionary(UserDictionary::new([word]));
+        .set_user_dictionary(UserDictionary::from_iter([word]));
     let text = "kasanehakanjiharekanjiharekanjiharekanjihare";
     type_text(&mut session, text);
     press(&mut session, Key::Space);

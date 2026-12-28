@@ -95,7 +95,7 @@ fn reviews_a_candidate() {
 fn keeps_a_word_of_the_user() {
     let (converter, mut model) = (converter(), zenz());
     let word = UserWord::new("こはら", "小原", WordClass::FamilyName).unwrap();
-    converter.set_user_dictionary(UserDictionary::new([word]));
+    converter.set_user_dictionary(UserDictionary::from_iter([word]));
     let surface = convert(&converter, &mut model, "こはらさんにれんらくする", "");
     assert_eq!(surface, "小原さんに連絡する");
 }

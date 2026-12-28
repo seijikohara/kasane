@@ -25,7 +25,12 @@ fn main() -> Result<()> {
     if let Some(directory) = output.parent() {
         fs::create_dir_all(directory)?;
     }
-    fs::write(output, bytes).with_context(|| format!("{} に書き込めない", output.display()))?;
+    // 動作中の Kasane は、辞書をメモリマップで参照する。内容を書き換えずに、新しいファイルに
+    // 置き換える。
+    let temporary = output.with_added_extension("tmp");
+    fs::write(&temporary, bytes)
+        .and_then(|()| fs::rename(&temporary, output))
+        .with_context(|| format!("{} に書き込めない", output.display()))?;
     println!(
         "{}: 単語 {} 件、{size} バイト(除外した単語 {skipped} 件)",
         output.display(),

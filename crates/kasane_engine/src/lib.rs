@@ -1,4 +1,32 @@
 //! Kasane のかな漢字変換エンジン。
+//!
+//! macOS の API に依存しない。入力メソッドは、[`session::Session`] にキー入力を渡し、表示する
+//! 内容を受け取る。[`converter::Converter`] は、辞書、ユーザー辞書、学習履歴を使い、読みを
+//! 変換する。
+//!
+//! 辞書を作り、読みを変換する例を示す。
+//!
+//! ```
+//! use kasane_engine::{
+//!     converter::{Converter, Request},
+//!     dictionary::{Dictionary, builder::DictionaryBuilder},
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! // 品詞が 1 種類だけの辞書を作る。
+//! let mut builder = DictionaryBuilder::new(1);
+//! builder.add_word("きょう", 0, 0, 100, "今日")?;
+//! builder.add_word("は", 0, 0, 10, "は")?;
+//!
+//! let converter = Converter::new(Dictionary::new(builder.build()?)?);
+//! let conversion = converter.convert(Request {
+//!     reading: "きょうは",
+//!     ..Request::default()
+//! });
+//! assert_eq!(conversion.surface(), "今日は");
+//! # Ok(())
+//! # }
+//! ```
 #![forbid(unsafe_code)]
 
 pub mod composition;

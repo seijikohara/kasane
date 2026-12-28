@@ -539,9 +539,9 @@ mod tests {
         builder.add_word("きょうと", 1, 2, 300, "京都").unwrap();
         builder.add_word("は", 2, 2, 10, "は").unwrap();
         builder.add_word("ぱん", 1, 1, 50, "パン").unwrap();
-        builder.set_connection_cost(1, 2, -30);
-        builder.set_boundary(2, 1);
-        builder.set_penalties(2, 7, 9);
+        builder.set_connection_cost(1, 2, -30).unwrap();
+        builder.set_boundary(2, 1).unwrap();
+        builder.set_penalties(2, 7, 9).unwrap();
         Dictionary::new(builder.build().unwrap()).unwrap()
     }
 

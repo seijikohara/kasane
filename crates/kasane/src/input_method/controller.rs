@@ -290,7 +290,7 @@ impl Controller {
             // 入力先を呼び出している間は、変換の状態を借用しない。入力先が
             // `commitComposition:` を呼び出すことがあるためである。
             server.host.refresh();
-            let is_secure = input_source::is_secure_input();
+            let is_secure = input_source::is_secure_input(self.mtm());
             let context = (server.host.preferences().surrounding_text && !is_secure)
                 .then(|| client.text_before_cursor())
                 .flatten()

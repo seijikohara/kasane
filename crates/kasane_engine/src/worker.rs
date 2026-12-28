@@ -36,7 +36,7 @@ pub struct Completion {
 }
 
 /// 変換を待つ時間と、モデルの使い方。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// 入力の途中の変換を待つ時間。
     pub live_wait: Duration,

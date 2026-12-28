@@ -2,7 +2,7 @@
 #
 # target/bundle/Kasane.app を ~/Library/Input Methods に設置し、macOS に登録する。
 #
-# 先に script/bundle を実行する。設置済みの Kasane は置き換える。入力メソッドのプロセスが
+# 先に script/bundle を実行する。設置済みの Kasane は置き換える。入力メソッドと設定画面が
 # 動いている場合は終了する。macOS は、次のキー入力の時に新しい版を起動する。
 set -euo pipefail
 
@@ -21,5 +21,5 @@ mkdir -p "$directory"
 rm -rf "$installed"
 cp -R "$app" "$installed"
 # 起動していない場合に、pkill は失敗を返す。
-pkill -f "$installed/Contents/MacOS/kasane" || true
+pkill -f "$installed/Contents/" || true
 "$installed/Contents/MacOS/kasane" --register

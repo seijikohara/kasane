@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use objc2::rc::Retained;
-use objc2_foundation::{NSBundle, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSString};
 
 /// 設定画面のアプリの場所。入力メソッドのアプリからの相対パスである。`script/bundle` が作る。
 const SETTINGS_APP: &str = "Contents/Helpers/KasaneSettings.app";
@@ -21,17 +21,18 @@ pub fn input_method() -> Retained<NSBundle> {
     let main = NSBundle::mainBundle();
     let path = main.bundlePath().to_string();
     enclosing_app(Path::new(&path))
-        .and_then(Path::to_str)
-        .and_then(|path| NSBundle::bundleWithPath(&NSString::from_str(path)))
+        .and_then(open)
         .unwrap_or(main)
 }
 
-/// 設定画面のアプリの場所を返す。バンドルの外で動いている場合は `None` を返す。
+/// 設定画面のバンドルを返す。バンドルの外で動いている場合は `None` を返す。
 #[must_use]
-pub fn settings_app() -> Option<Retained<NSURL>> {
-    let path = Path::new(&input_method().bundlePath().to_string()).join(SETTINGS_APP);
-    path.exists()
-        .then(|| NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy())))
+pub fn settings() -> Option<Retained<NSBundle>> {
+    open(&Path::new(&input_method().bundlePath().to_string()).join(SETTINGS_APP))
+}
+
+fn open(app: &Path) -> Option<Retained<NSBundle>> {
+    NSBundle::bundleWithPath(&NSString::from_str(app.to_str()?))
 }
 
 /// 設定画面のアプリのパスから、入力メソッドのアプリのパスを求める。

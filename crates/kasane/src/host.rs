@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     fs::File,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -151,14 +152,20 @@ impl Host {
         }
     }
 
-    /// 設定を変えて保存する。
-    pub fn change_preferences(&self, change: impl FnOnce(&mut Preferences)) {
-        let mut preferences = self.preferences();
-        change(&mut preferences);
-        if let Err(error) = self.storage.save_preferences(&preferences) {
-            log::error!("設定を保存できない: {error}");
-        }
-        self.synced.borrow_mut().preferences = self.storage.modified(Document::Preferences);
+    /// 設定を変えて保存する。保存できない場合も、アプリが終了するまで変更を使う。
+    pub fn change_preferences(&self, change: impl Fn(&mut Preferences)) {
+        let preferences = match self.storage.change_preferences(&change) {
+            Ok(changed) => {
+                self.synced.borrow_mut().preferences = changed.modified;
+                changed.value
+            }
+            Err(error) => {
+                log::error!("設定を保存できない: {error}");
+                let mut preferences = self.preferences();
+                change(&mut preferences);
+                preferences
+            }
+        };
         self.apply(preferences);
     }
 
@@ -167,7 +174,7 @@ impl Host {
         *self.preferences.borrow_mut() = preferences;
     }
 
-    /// 設定画面が変更したファイルを読み直す。
+    /// 設定画面が変更したファイルを読み直す。読み取れない場合は、現在の内容を使い続ける。
     pub fn refresh(&self) {
         let mut synced = self.synced.borrow_mut();
         let is_changed = |document, known: &mut Option<SystemTime>| {
@@ -175,15 +182,22 @@ impl Host {
             std::mem::replace(known, modified) != modified
         };
         if is_changed(Document::Preferences, &mut synced.preferences) {
-            self.apply(self.storage.preferences());
+            match self.storage.preferences() {
+                Ok(preferences) => self.apply(preferences),
+                Err(error) => log::error!("設定を読み取れない: {error}"),
+            }
         }
         if is_changed(Document::UserDictionary, &mut synced.user_dictionary) {
-            self.converter
-                .set_user_dictionary(self.storage.user_dictionary());
+            match self.storage.user_dictionary() {
+                Ok(dictionary) => self.converter.set_user_dictionary(dictionary),
+                Err(error) => log::error!("ユーザー辞書を読み取れない: {error}"),
+            }
         }
         if is_changed(Document::History, &mut synced.history) {
-            self.converter.set_history(self.storage.history());
-            synced.history_changes = self.converter.history_changes();
+            match self.storage.history() {
+                Ok(history) => self.converter.merge_history(history),
+                Err(error) => log::error!("学習履歴を読み取れない: {error}"),
+            }
         }
     }
 
@@ -193,11 +207,9 @@ impl Host {
         self.synced.borrow().history_changes != self.converter.history_changes()
     }
 
-    /// 学習履歴の保存を準備する。保存する変更がない場合は `None` を返す。設定画面が履歴を
-    /// 変更した場合は、設定画面の変更を優先して読み直す。
+    /// 学習履歴の保存を準備する。保存する変更がない場合は `None` を返す。
     #[must_use]
     pub fn prepare_history_save(&self) -> Option<HistorySave> {
-        self.refresh();
         self.has_unsaved_history().then(|| HistorySave {
             converter: self.converter.clone(),
             storage: self.storage.clone(),
@@ -227,17 +239,62 @@ pub struct SavedHistory {
 }
 
 impl HistorySave {
-    /// 学習履歴をファイルに書き込む。
-    #[must_use]
-    pub fn write(self) -> SavedHistory {
-        // 履歴より先に回数を読む。間に加わった学習は、次の保存の対象になる。
-        let changes = self.converter.history_changes();
-        if let Err(error) = self.storage.save_history(&self.converter.history()) {
-            log::error!("学習履歴を保存できない: {error}");
-        }
-        SavedHistory {
-            modified: self.storage.modified(Document::History),
+    /// 設定画面による削除を反映し、学習履歴をファイルに書き込む。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み書きできない場合にエラーを返す。学習は、保存していない変更として残る。
+    pub fn write(self) -> io::Result<SavedHistory> {
+        let mut changes = 0;
+        let saved = self.storage.change_history(|history| {
+            // 履歴より先に回数を読む。間に加わった学習は、次の保存の対象になる。
+            changes = self.converter.history_changes();
+            self.converter.merge_history(std::mem::take(history));
+            *history = self.converter.history();
+        })?;
+        self.converter.mark_history_saved(&saved.value);
+        Ok(SavedHistory {
+            modified: saved.modified,
             changes,
-        }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kasane_engine::{converter::Segment, dictionary::builder::DictionaryBuilder};
+
+    use super::*;
+
+    #[test]
+    fn keeps_changes_of_both_processes() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Storage::new(directory.path().to_owned());
+        let dictionary = DictionaryBuilder::new(1).build().unwrap();
+        let converter = Arc::new(Converter::new(Dictionary::new(dictionary).unwrap()));
+        let learn = |reading: &str, surface: &str| {
+            converter.learn(&[Segment::chosen(reading.to_owned(), surface.to_owned())]);
+        };
+        let save = || {
+            let save = HistorySave {
+                converter: converter.clone(),
+                storage: storage.clone(),
+            };
+            save.write().unwrap()
+        };
+        learn("あい", "藍");
+        learn("かさね", "襲");
+        save();
+
+        // 入力メソッドの学習を保存する前に、設定画面が別の記録を削除する。
+        learn("せっけい", "設計");
+        storage
+            .change_history(|history| history.remove("あい", "藍"))
+            .unwrap();
+        save();
+        let history = storage.history().unwrap();
+        let mut surfaces: Vec<&str> = history.iter().map(|entry| entry.surface.as_str()).collect();
+        surfaces.sort_unstable();
+        assert_eq!(surfaces, ["襲", "設計"]);
     }
 }

@@ -93,7 +93,12 @@ impl Client {
             .call("attributedSubstringFromRange", |client| unsafe {
                 msg_send![client, attributedSubstringFromRange: range]
             })?;
-        Some(text?.string().to_string())
+        // 範囲の先頭は、2 つの単位で表す文字の途中を指すことがある。
+        let text = to_text(&text?.string());
+        Some(
+            text.trim_start_matches(char::REPLACEMENT_CHARACTER)
+                .to_owned(),
+        )
     }
 
     /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の範囲を画面の座標で返す。
@@ -169,6 +174,16 @@ impl Client {
             }
         });
     }
+}
+
+/// 文字列を変換する。UTF-16 として不正な部分を、置換文字に変える。
+///
+/// `NSString` の `to_string` は、不正な文字列を扱えない。
+pub(super) fn to_text(string: &NSString) -> String {
+    let units: Vec<u16> = (0..string.length())
+        .map(|index| string.characterAtIndex(index))
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// 高さのない範囲と、画面の外の範囲を除く。対応していないアプリは、原点などを返す。

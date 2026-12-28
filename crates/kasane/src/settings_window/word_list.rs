@@ -51,7 +51,7 @@ impl WordList {
         cx.subscribe(&search, |this, _, _: &TextChanged, cx| this.filter(cx))
             .detach();
         let mut this = Self {
-            dictionary: storage.user_dictionary(),
+            dictionary: UserDictionary::default(),
             storage,
             visible: Vec::new(),
             reading: cx.new(|cx| TextInput::new("読み", "読み", cx)),
@@ -61,6 +61,12 @@ impl WordList {
             message: None,
             scroll: UniformListScrollHandle::new(),
         };
+        match this.storage.user_dictionary() {
+            Ok(dictionary) => this.dictionary = dictionary,
+            Err(error) => {
+                this.show_error(format!("ユーザー辞書を読み取れない: {error}"), cx);
+            }
+        }
         this.filter(cx);
         this
     }
@@ -80,38 +86,52 @@ impl WordList {
         cx.notify();
     }
 
-    /// 辞書を保存し、成功した場合に `text` を表示する。
-    fn save(&mut self, text: Option<String>, cx: &mut Context<Self>) {
-        self.message = match self.storage.save_user_dictionary(&self.dictionary) {
-            Ok(()) => text.map(|text| Message {
-                text: text.into(),
-                is_error: false,
-            }),
-            Err(error) => Some(Message {
-                text: format!("ユーザー辞書を保存できない: {error}").into(),
-                is_error: true,
-            }),
-        };
-        self.filter(cx);
+    /// 辞書を変更する。保存できない場合は、エラーを表示して `false` を返す。
+    fn change(&mut self, change: impl FnOnce(&mut UserDictionary), cx: &mut Context<Self>) -> bool {
+        let result = self.storage.change_user_dictionary(change);
+        let is_saved = result.is_ok();
+        match result {
+            Ok(changed) => {
+                self.dictionary = changed.value;
+                self.message = None;
+                self.filter(cx);
+            }
+            Err(error) => self.show_error(format!("ユーザー辞書を保存できない: {error}"), cx),
+        }
+        is_saved
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (reading, surface) = (self.reading.read(cx).text(), self.surface.read(cx).text());
-        match UserWord::new(reading, surface, self.class) {
-            Ok(word) => {
-                let text = format!("「{}」を登録した。", word.surface);
-                if self.dictionary.add(word) {
-                    self.save(Some(text), cx);
-                    for input in [&self.reading, &self.surface] {
-                        input.update(cx, |input, cx| input.clear(window, cx));
-                    }
-                    self.reading.focus_handle(cx).focus(window, cx);
-                } else {
-                    self.show_error("同じ読みと単語を登録済みである。", cx);
-                }
+        let word = match UserWord::new(reading, surface, self.class) {
+            Ok(word) => word,
+            Err(error) => {
+                self.show_error(format!("{error}。"), cx);
+                return;
             }
-            Err(error) => self.show_error(format!("{error}。"), cx),
+        };
+        let text = format!("「{}」を登録した。", word.surface);
+        let mut is_new = false;
+        if !self.change(|dictionary| is_new = dictionary.add(word), cx) {
+            return;
         }
+        if !is_new {
+            self.show_error("同じ読みと単語を登録済みである。", cx);
+            return;
+        }
+        self.show(text, cx);
+        for input in [&self.reading, &self.surface] {
+            input.update(cx, |input, cx| input.clear(window, cx));
+        }
+        self.reading.focus_handle(cx).focus(window, cx);
+    }
+
+    fn show(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.message = Some(Message {
+            text: text.into(),
+            is_error: false,
+        });
+        cx.notify();
     }
 
     fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -123,8 +143,12 @@ impl WordList {
     }
 
     fn remove(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.dictionary.remove(index);
-        self.save(None, cx);
+        if let Some(word) = self.dictionary.words().get(index).cloned() {
+            self.change(
+                |dictionary| dictionary.remove(&word.reading, &word.surface),
+                cx,
+            );
+        }
     }
 
     fn import(cx: &mut Context<Self>) {
@@ -154,12 +178,17 @@ impl WordList {
                 return;
             }
         };
-        let count = words
-            .words()
-            .iter()
-            .filter(|word| self.dictionary.add((*word).clone()))
-            .count();
-        self.save(Some(format!("{count} 件の単語を登録した。")), cx);
+        let mut count = 0;
+        let add = |dictionary: &mut UserDictionary| {
+            count = words
+                .words()
+                .iter()
+                .filter(|word| dictionary.add((*word).clone()))
+                .count();
+        };
+        if self.change(add, cx) {
+            self.show(format!("{count} 件の単語を登録した。"), cx);
+        }
     }
 
     fn export(&self, cx: &mut Context<Self>) {
@@ -396,7 +425,7 @@ mod tests {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "かさね", "襲", cx);
         add(&list, "かさね", "襲", cx);
-        let words = |storage: &Storage| storage.user_dictionary().words().len();
+        let words = |storage: &Storage| storage.user_dictionary().unwrap().words().len();
         assert_eq!(words(&storage), 1);
         list.read_with(cx, |list, _| {
             assert!(

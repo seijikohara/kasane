@@ -42,7 +42,7 @@ pub struct Segment {
     /// 最後の単語の右文脈 ID。
     right: PosId,
     /// ユーザーが候補から選んだかどうか。
-    is_selected: bool,
+    pub(crate) is_selected: bool,
 }
 
 impl Segment {
@@ -160,7 +160,9 @@ impl ExtraWords for PersonalWords<'_> {
     fn lookup(&self, reading: &str) -> Vec<ExtraWord> {
         self.user_dictionary
             .lookup(reading, self.dictionary.special_pos())
-            .chain(self.history.lookup(reading, self.now))
+            .chain(self.history.lookup(reading, self.now, |entry| {
+                analyze(self.dictionary, &entry.reading, &entry.surface)
+            }))
             .collect()
     }
 }
@@ -182,12 +184,14 @@ impl Converter {
         *write(&self.user_dictionary) = user_dictionary;
     }
 
-    /// 学習履歴を置き換える。
-    pub fn set_history(&self, mut history: History) {
-        for entry in history.iter_mut() {
-            entry.analysis = Some(self.analyze(&entry.reading, &entry.surface));
-        }
-        *write(&self.history) = history;
+    /// ファイルから読んだ学習履歴を統合する。保存していない追加と削除は、変更せずに残す。
+    pub fn merge_history(&self, saved: History) {
+        write(&self.history).merge(saved);
+    }
+
+    /// `saved` の内容をファイルに保存したことを記録する。
+    pub fn mark_history_saved(&self, saved: &History) {
+        write(&self.history).mark_saved(saved);
     }
 
     /// 学習または削除で、学習履歴を変更した回数を返す。保存の要否を調べるために使う。
@@ -278,6 +282,8 @@ impl Converter {
             }
         }
         let lattice = Lattice::new(&self.dictionary, &words, request.reading);
+        // モデルの実行中に、確定した変換を学習できるようにする。
+        drop(words);
         let surroundings = sentence(request.left_context);
         let Some(mut path) = lattice.best_path(surroundings, Constraint::default()) else {
             return Conversion::default();
@@ -439,20 +445,15 @@ impl Converter {
     /// 確定した変換を学習する。
     pub fn learn(&self, segments: &[Segment]) {
         let now = unix_time();
-        let analyses: Vec<Analysis> = segments
-            .iter()
-            .map(|segment| self.analyze(&segment.reading, &segment.surface))
-            .collect();
         self.history_changes.fetch_add(1, Ordering::Relaxed);
         let mut history = write(&self.history);
-        for (segment, analysis) in segments.iter().zip(analyses) {
+        for segment in segments {
             history.observe(
                 &Observation {
                     reading: &segment.reading,
                     surface: &segment.surface,
                     is_selected: segment.is_selected,
                     is_phrase: false,
-                    analysis: Some(analysis),
                 },
                 now,
             );
@@ -461,14 +462,12 @@ impl Converter {
             let join = |field: fn(&Segment) -> &str| segments.iter().map(field).collect::<String>();
             let reading = join(|segment| &segment.reading);
             let surface = join(|segment| &segment.surface);
-            let whole = self.analyze(&reading, &surface);
             history.observe(
                 &Observation {
                     reading: &reading,
                     surface: &surface,
                     is_selected: segments.iter().any(|segment| segment.is_selected),
                     is_phrase: true,
-                    analysis: Some(whole),
                 },
                 now,
             );
@@ -479,31 +478,6 @@ impl Converter {
     pub fn forget(&self, reading: &str, surface: &str) {
         self.history_changes.fetch_add(1, Ordering::Relaxed);
         write(&self.history).remove(reading, surface);
-    }
-
-    /// 表記を辞書の単語に分け、接続の情報を求める。
-    fn analyze(&self, reading: &str, surface: &str) -> Analysis {
-        let constraint = Constraint {
-            prefix: surface,
-            is_complete: true,
-        };
-        let path = Lattice::new(&self.dictionary, &NoExtraWords, reading)
-            .best_path(Surroundings::SENTENCE, constraint);
-        let noun = self.dictionary.special_pos().proper_noun;
-        path.as_ref()
-            .and_then(|path| {
-                let (first, last) = (path.words.first()?, path.words.last()?);
-                Some(Analysis {
-                    left: first.left,
-                    right: last.right,
-                    cost: path.cost,
-                })
-            })
-            .unwrap_or(Analysis {
-                left: noun,
-                right: noun,
-                cost: UNKNOWN_SURFACE_COST,
-            })
     }
 
     /// 文節の先頭になる単語の添字を返す。最初の単語を除く。
@@ -533,6 +507,30 @@ impl Converter {
         }
         Conversion { segments }
     }
+}
+
+/// 表記を辞書の単語に分け、接続の情報を求める。
+fn analyze(dictionary: &Dictionary, reading: &str, surface: &str) -> Analysis {
+    let constraint = Constraint {
+        prefix: surface,
+        is_complete: true,
+    };
+    let noun = dictionary.special_pos().proper_noun;
+    Lattice::new(dictionary, &NoExtraWords, reading)
+        .best_path(Surroundings::SENTENCE, constraint)
+        .and_then(|path| {
+            let (first, last) = (path.words.first()?, path.words.last()?);
+            Some(Analysis {
+                left: first.left,
+                right: last.right,
+                cost: path.cost,
+            })
+        })
+        .unwrap_or(Analysis {
+            left: noun,
+            right: noun,
+            cost: UNKNOWN_SURFACE_COST,
+        })
 }
 
 /// 重複のない候補の一覧。
@@ -633,4 +631,37 @@ fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 
 fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::dictionary::builder::DictionaryBuilder;
+
+    /// 実行中に変換を学習するモデル。
+    struct Learns<'a>(&'a Converter);
+
+    impl LanguageModel for Learns<'_> {
+        fn review(&mut self, _: ReviewRequest<'_>) -> Result<Review, Box<dyn Error + Send + Sync>> {
+            // `learn` は書き込みのロックを待つため、先にロックの状態を確かめる。
+            assert!(self.0.history.try_write().is_ok());
+            self.0.learn(&[Segment::chosen("あい", "藍")]);
+            Ok(Review::Accepted)
+        }
+    }
+
+    #[test]
+    fn learns_while_the_model_is_running() {
+        let dictionary = DictionaryBuilder::new(1).build().unwrap();
+        let converter = Converter::new(Dictionary::new(dictionary).unwrap());
+        let request = Request {
+            reading: "かさね",
+            left_context: "",
+        };
+        let effort = Effort { max_reviews: 1 };
+        converter.convert_with_model(request, &mut Learns(&converter), effort, &|| false);
+        assert_eq!(converter.history().len(), 1);
+    }
 }

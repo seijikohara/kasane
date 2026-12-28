@@ -1,11 +1,16 @@
 //! ユーザーのデータの保存。
 //!
 //! 入力メソッドと設定画面は、別のプロセスで動く。2 つのプロセスは、同じファイルを
-//! 読み書きする。書き込みの途中のファイルを読まないように、一時ファイルに書いてから
-//! 名前を変える。
+//! 読み書きする。次の 2 つの規則で、互いの変更を失わないようにする。
+//!
+//! - 変更は、ファイルを読み直してから行う。読み直しから書き込みまでを、ロックで排他する。
+//! - 書き込みは、一時ファイルに書いてから名前を変える。読み取りの側は、書き込みの途中の
+//!   内容を読まない。
 
 use std::{
-    env, fs,
+    borrow::Cow,
+    env,
+    fs::{self, File},
     io::{self, Write as _},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
@@ -14,12 +19,17 @@ use std::{
 
 use kasane_engine::{history::History, session::Settings, user_dictionary::UserDictionary};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// データを置くディレクトリの名前。
 const DIRECTORY_NAME: &str = "Kasane";
 /// 入力した内容を含むため、ディレクトリとファイルを本人だけが読める権限で作る。
 const DIRECTORY_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
+/// 変更を排他するためのファイルの名前。
+const LOCK_FILE: &str = ".lock";
+/// 壊れたファイルの内容を残すファイルの拡張子。
+const BACKUP_EXTENSION: &str = "bak";
 
 /// 保存するデータの種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +75,35 @@ impl Default for Preferences {
     }
 }
 
+/// 設定を読む。項目ごとに解釈し、解釈できない項目には既定値を使う。
+///
+/// 全体が JSON のオブジェクトではない場合は `None` を返す。
+fn parse_preferences(text: &str) -> Option<Preferences> {
+    let mut preferences = Preferences::default();
+    if text.is_empty() {
+        return Some(preferences);
+    }
+    let saved: Map<String, Value> = serde_json::from_str(text).ok()?;
+    for (key, value) in saved {
+        let mut fields = serde_json::to_value(preferences).ok()?;
+        fields[&key] = value;
+        match serde_json::from_value(fields) {
+            Ok(changed) => preferences = changed,
+            Err(error) => log::warn!("設定「{key}」を解釈できない: {error}"),
+        }
+    }
+    Some(preferences)
+}
+
+/// 変更した内容。
+#[derive(Clone, Debug)]
+pub struct Changed<T> {
+    /// 変更の後の内容。
+    pub value: T,
+    /// ファイルを書き込んだ時刻。
+    pub modified: Option<SystemTime>,
+}
+
 /// データの保存場所。
 #[derive(Clone, Debug)]
 pub struct Storage {
@@ -95,84 +134,149 @@ impl Storage {
         fs::metadata(self.file(document)).ok()?.modified().ok()
     }
 
-    /// 設定を読む。読み取れない場合は、既定の設定を返す。
-    #[must_use]
-    pub fn preferences(&self) -> Preferences {
-        let text = self.read(Document::Preferences);
-        if text.is_empty() {
-            return Preferences::default();
+    /// 設定を読む。ファイルがない場合は、既定の設定を返す。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み取れない場合にエラーを返す。
+    pub fn preferences(&self) -> io::Result<Preferences> {
+        parse_preferences(&self.read(Document::Preferences)?)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    /// 設定を変更する。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み書きできない場合にエラーを返す。変更は保存されない。
+    pub fn change_preferences(
+        &self,
+        change: impl FnOnce(&mut Preferences),
+    ) -> io::Result<Changed<Preferences>> {
+        self.change(
+            Document::Preferences,
+            parse_preferences,
+            |preferences| Ok(serde_json::to_string_pretty(preferences)?),
+            change,
+        )
+    }
+
+    /// ユーザー辞書を読む。ファイルがない場合は、空の辞書を返す。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み取れない場合にエラーを返す。
+    pub fn user_dictionary(&self) -> io::Result<UserDictionary> {
+        let Ok(dictionary) = self.read(Document::UserDictionary)?.parse();
+        Ok(dictionary)
+    }
+
+    /// ユーザー辞書を変更する。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み書きできない場合にエラーを返す。変更は保存されない。
+    pub fn change_user_dictionary(
+        &self,
+        change: impl FnOnce(&mut UserDictionary),
+    ) -> io::Result<Changed<UserDictionary>> {
+        self.change(
+            Document::UserDictionary,
+            |text| text.parse().ok(),
+            |dictionary| Ok(dictionary.to_string()),
+            change,
+        )
+    }
+
+    /// 学習履歴を読む。ファイルがない場合は、空の履歴を返す。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み取れない場合にエラーを返す。
+    pub fn history(&self) -> io::Result<History> {
+        Ok(History::from_json_lines(&self.read(Document::History)?))
+    }
+
+    /// 学習履歴を変更する。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み書きできない場合にエラーを返す。変更は保存されない。
+    pub fn change_history(
+        &self,
+        change: impl FnOnce(&mut History),
+    ) -> io::Result<Changed<History>> {
+        self.change(
+            Document::History,
+            |text| Some(History::from_json_lines(text)),
+            |history| Ok(history.to_json_lines()),
+            change,
+        )
+    }
+
+    /// ファイルを読み直して変更し、書き込む。別のプロセスの変更を待つ。
+    ///
+    /// 壊れたファイルは、読み取れた部分だけを引き継ぎ、元の内容を別のファイルに残す。
+    fn change<T: Default>(
+        &self,
+        document: Document,
+        parse: impl FnOnce(&str) -> Option<T>,
+        format: impl FnOnce(&T) -> io::Result<String>,
+        change: impl FnOnce(&mut T),
+    ) -> io::Result<Changed<T>> {
+        let _lock = self.lock()?;
+        let bytes = self.read_bytes(document)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let parsed = parse(&text);
+        if parsed.is_none() || matches!(text, Cow::Owned(_)) {
+            let file = self.file(document);
+            let backup = self
+                .directory
+                .join(format!("{}.{BACKUP_EXTENSION}", document.file_name()));
+            fs::copy(&file, &backup)?;
+            log::warn!("壊れたファイルを {} に残した", backup.display());
         }
-        serde_json::from_str(&text).unwrap_or_else(|error| {
-            log::error!("設定を読み取れない: {error}");
-            Preferences::default()
+        let mut value = parsed.unwrap_or_default();
+        change(&mut value);
+        self.write(document, &format(&value)?)?;
+        Ok(Changed {
+            value,
+            modified: self.modified(document),
         })
     }
 
-    /// 設定を書き込む。
-    ///
-    /// # Errors
-    ///
-    /// ファイルに書き込めない場合にエラーを返す。
-    pub fn save_preferences(&self, preferences: &Preferences) -> io::Result<()> {
-        let text = serde_json::to_string_pretty(preferences)?;
-        self.write(Document::Preferences, &text)
-    }
-
-    /// ユーザー辞書を読む。
-    #[must_use]
-    pub fn user_dictionary(&self) -> UserDictionary {
-        let Ok(dictionary) = self.read(Document::UserDictionary).parse();
-        dictionary
-    }
-
-    /// ユーザー辞書を書き込む。
-    ///
-    /// # Errors
-    ///
-    /// ファイルに書き込めない場合にエラーを返す。
-    pub fn save_user_dictionary(&self, dictionary: &UserDictionary) -> io::Result<()> {
-        self.write(Document::UserDictionary, &dictionary.to_string())
-    }
-
-    /// 学習履歴を読む。
-    #[must_use]
-    pub fn history(&self) -> History {
-        History::from_json_lines(&self.read(Document::History))
-    }
-
-    /// 学習履歴を書き込む。
-    ///
-    /// # Errors
-    ///
-    /// ファイルに書き込めない場合にエラーを返す。
-    pub fn save_history(&self, history: &History) -> io::Result<()> {
-        self.write(Document::History, &history.to_json_lines())
-    }
-
-    fn read(&self, document: Document) -> String {
-        let file = self.file(document);
-        match fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                log::error!("{} を読み取れない: {error}", file.display());
-                String::new()
-            }
-        }
-    }
-
-    fn write(&self, document: Document, text: &str) -> io::Result<()> {
+    /// 別のプロセスの変更を排他する。戻り値を破棄すると、排他を解く。
+    fn lock(&self) -> io::Result<File> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(DIRECTORY_MODE)
             .create(&self.directory)?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(FILE_MODE)
+            .open(self.directory.join(LOCK_FILE))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn read_bytes(&self, document: Document) -> io::Result<Vec<u8>> {
+        match fs::read(self.file(document)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            result => result,
+        }
+    }
+
+    /// ファイルを読む。UTF-8 として不正な部分を、置換文字に変える。
+    fn read(&self, document: Document) -> io::Result<String> {
+        self.read_bytes(document)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn write(&self, document: Document, text: &str) -> io::Result<()> {
         let file = self.file(document);
-        // 2 つのプロセスが同時に書き込んでも、互いの一時ファイルを壊さない名前にする。
-        let temporary = self.directory.join(format!(
-            "{}.{}.tmp",
-            document.file_name(),
-            std::process::id()
-        ));
+        let temporary = self.directory.join(format!("{}.tmp", document.file_name()));
         let result =
             write_synchronized(&temporary, text).and_then(|()| fs::rename(&temporary, &file));
         if result.is_err() {
@@ -198,7 +302,10 @@ fn write_synchronized(file: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use kasane_engine::user_dictionary::{UserWord, WordClass};
+    use kasane_engine::{
+        session::AutoCommit,
+        user_dictionary::{UserWord, WordClass},
+    };
 
     use super::*;
 
@@ -211,48 +318,100 @@ mod tests {
     #[test]
     fn starts_with_empty_documents() {
         let (_directory, storage) = storage();
-        assert_eq!(storage.preferences(), Preferences::default());
-        assert!(storage.user_dictionary().words().is_empty());
-        assert!(storage.history().is_empty());
+        assert_eq!(storage.preferences().unwrap(), Preferences::default());
+        assert!(storage.user_dictionary().unwrap().words().is_empty());
+        assert!(storage.history().unwrap().is_empty());
         assert_eq!(storage.modified(Document::History), None);
     }
 
     #[test]
     fn restores_saved_documents() {
         let (_directory, storage) = storage();
-        let mut preferences = Preferences {
-            language_model: false,
-            ..Preferences::default()
-        };
-        preferences.input.live_conversion = false;
-        storage.save_preferences(&preferences).unwrap();
-        assert_eq!(storage.preferences(), preferences);
+        let changed = storage
+            .change_preferences(|preferences| {
+                preferences.language_model = false;
+                preferences.input.live_conversion = false;
+            })
+            .unwrap();
+        assert!(!changed.value.language_model);
+        assert_eq!(storage.preferences().unwrap(), changed.value);
 
         let word = UserWord::new("かさね", "重", WordClass::Noun).unwrap();
-        let dictionary = UserDictionary::new([word]);
-        storage.save_user_dictionary(&dictionary).unwrap();
-        assert_eq!(storage.user_dictionary(), dictionary);
-        assert!(storage.modified(Document::UserDictionary).is_some());
+        let changed = storage
+            .change_user_dictionary(|dictionary| assert!(dictionary.add(word)))
+            .unwrap();
+        assert_eq!(storage.user_dictionary().unwrap(), changed.value);
+        assert_eq!(storage.modified(Document::UserDictionary), changed.modified);
+    }
+
+    #[test]
+    fn keeps_settings_changed_by_another_process() {
+        let (_directory, storage) = storage();
+        let other = storage.clone();
+        storage
+            .change_preferences(|preferences| preferences.input.learning = false)
+            .unwrap();
+        other
+            .change_preferences(|preferences| preferences.language_model = false)
+            .unwrap();
+        let preferences = storage.preferences().unwrap();
+        assert!(!preferences.input.learning);
+        assert!(!preferences.language_model);
+    }
+
+    fn write(storage: &Storage, document: Document, content: &[u8]) {
+        fs::create_dir_all(&storage.directory).unwrap();
+        fs::write(storage.file(document), content).unwrap();
     }
 
     #[test]
     fn keeps_known_settings_of_another_version() {
         let (_directory, storage) = storage();
-        storage
-            .write(
-                Document::Preferences,
-                r#"{ "learning": false, "unknown": 1 }"#,
-            )
-            .unwrap();
-        let preferences = storage.preferences();
+        write(
+            &storage,
+            Document::Preferences,
+            br#"{ "learning": false, "auto_commit": "unknown", "unknown": 1 }"#,
+        );
+        let preferences = storage.preferences().unwrap();
         assert!(!preferences.input.learning);
+        assert_eq!(preferences.input.auto_commit, AutoCommit::Off);
         assert!(preferences.input.live_conversion);
+    }
+
+    #[test]
+    fn keeps_a_copy_of_a_damaged_file() {
+        let (_directory, storage) = storage();
+        let content = "かさね\t重\t名詞\t\n".as_bytes();
+        let damaged = [content, b"\xFF\t\xFF\n"].concat();
+        write(&storage, Document::UserDictionary, &damaged);
+        let word = UserWord::new("あい", "藍", WordClass::Noun).unwrap();
+        let changed = storage
+            .change_user_dictionary(|dictionary| assert!(dictionary.add(word)))
+            .unwrap();
+        let readings = changed.value.words().iter().map(|word| &word.reading);
+        assert!(readings.clone().any(|reading| reading == "かさね"));
+        assert!(readings.clone().any(|reading| reading == "あい"));
+        let backup = storage.directory.join("user_dictionary.tsv.bak");
+        assert_eq!(fs::read(backup).unwrap(), damaged);
+
+        write(&storage, Document::Preferences, b"{");
+        assert!(storage.preferences().is_err());
+        storage.change_preferences(|_| {}).unwrap();
+        assert_eq!(storage.preferences().unwrap(), Preferences::default());
+    }
+
+    #[test]
+    fn does_not_replace_an_unreadable_file() {
+        let (_directory, storage) = storage();
+        fs::create_dir_all(storage.file(Document::History)).unwrap();
+        assert!(storage.history().is_err());
+        assert!(storage.change_history(|_| {}).is_err());
     }
 
     #[test]
     fn hides_the_documents_from_other_users() {
         let (_directory, storage) = storage();
-        storage.save_history(&History::default()).unwrap();
+        storage.change_history(|_| {}).unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&storage.directory), DIRECTORY_MODE);
         assert_eq!(mode(&storage.file(Document::History)), FILE_MODE);
@@ -261,7 +420,12 @@ mod tests {
     #[test]
     fn leaves_no_temporary_files() {
         let (_directory, storage) = storage();
-        storage.save_history(&History::default()).unwrap();
-        assert_eq!(fs::read_dir(&storage.directory).unwrap().count(), 1);
+        storage.change_history(|_| {}).unwrap();
+        let mut names: Vec<_> = fs::read_dir(&storage.directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, [LOCK_FILE, "history.jsonl"]);
     }
 }

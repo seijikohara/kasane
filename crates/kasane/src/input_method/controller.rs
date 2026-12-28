@@ -136,6 +136,7 @@ define_class!(
         fn menu(&self) -> Option<Retained<NSMenu>> {
             self.guard("menu", || {
                 let server = Server::get()?;
+                server.host.refresh();
                 Some(menu::build(server.host.preferences(), self.mtm()))
             })
         }
@@ -165,7 +166,7 @@ define_class!(
     }
 );
 
-fn change_preferences(change: impl FnOnce(&mut Preferences)) {
+fn change_preferences(change: impl Fn(&mut Preferences)) {
     if let Some(server) = Server::get() {
         server.host.change_preferences(change);
     }
@@ -210,17 +211,15 @@ impl Controller {
         }
     }
 
+    fn is_active(&self) -> bool {
+        active().is_some_and(|active| std::ptr::eq(&raw const *active, self))
+    }
+
     /// 候補ウィンドウを閉じる。次の入力欄の `activateServer:` が先に呼び出された場合は、
     /// 何もしない。
     fn resign_active(&self) {
         self.ivars().client.take();
-        let is_active = ACTIVE.with_borrow(|active| {
-            active
-                .as_ref()
-                .and_then(Weak::load)
-                .is_some_and(|active| std::ptr::eq(&raw const *active, self))
-        });
-        if is_active {
+        if self.is_active() {
             ACTIVE.set(None);
             if let Some(server) = Server::get() {
                 server.hide_panel();
@@ -283,7 +282,7 @@ impl Controller {
 
     fn handle_key(&self, server: &Rc<Server>, event: KeyEvent, client: &Client) -> bool {
         // macOS は、`activateServer:` を呼び出さずにキー入力を渡すことがある。
-        if active().is_none() {
+        if !self.is_active() {
             self.become_active(Some(client.object()));
         }
         let session = self.session(server);
@@ -317,10 +316,35 @@ impl Controller {
         if !committed.is_empty() {
             ivars.is_marked.set(false);
             client.insert(committed);
-            server.save_history_later();
         }
+        // 確定のほかに、候補の一覧からの削除も履歴を変える。
+        server.save_history_later();
         let view = self.session(server).borrow().view();
         self.display(server, client, &view);
+    }
+
+    fn complete(&self, server: &Server, completion: Completion) {
+        let Some((id, session)) = self.ivars().session.get() else {
+            return;
+        };
+        let is_changed = *id == completion.backend
+            && session
+                .borrow_mut()
+                .complete(completion.revision, completion.conversion);
+        let client = self.ivars().client.borrow().clone();
+        if is_changed && let Some(client) = client {
+            let view = session.borrow().view();
+            self.display(server, &client, &view);
+        }
+    }
+
+    fn choose(&self, server: &Rc<Server>, index: usize) {
+        let client = self.ivars().client.borrow().clone();
+        let (Some((_, session)), Some(client)) = (self.ivars().session.get(), client) else {
+            return;
+        };
+        let outcome = session.borrow_mut().choose(index);
+        self.apply(server, &client, &outcome.committed);
     }
 
     fn display(&self, server: &Server, client: &Client, view: &View) {
@@ -343,33 +367,14 @@ fn active() -> Option<Retained<Controller>> {
 
 /// 言語モデルの遅れた結果を、入力中の入力欄に反映する。
 pub(super) fn complete(completion: Completion) {
-    let (Some(server), Some(controller)) = (Server::get(), active()) else {
-        return;
-    };
-    let Some((id, session)) = controller.ivars().session.get() else {
-        return;
-    };
-    let is_changed = *id == completion.backend
-        && session
-            .borrow_mut()
-            .complete(completion.revision, completion.conversion);
-    let client = controller.ivars().client.borrow().clone();
-    if is_changed && let Some(client) = client {
-        let view = session.borrow().view();
-        controller.display(&server, &client, &view);
+    if let (Some(server), Some(controller)) = (Server::get(), active()) {
+        controller.guard("complete", || controller.complete(&server, completion));
     }
 }
 
 /// 候補ウィンドウでクリックした候補を選ぶ。
 pub(super) fn choose(index: usize) {
-    let (Some(server), Some(controller)) = (Server::get(), active()) else {
-        return;
-    };
-    let ivars = controller.ivars();
-    let (Some((_, session)), Some(client)) = (ivars.session.get(), ivars.client.borrow().clone())
-    else {
-        return;
-    };
-    let outcome = session.borrow_mut().choose(index);
-    controller.apply(&server, &client, &outcome.committed);
+    if let (Some(server), Some(controller)) = (Server::get(), active()) {
+        controller.guard("choose", || controller.choose(&server, index));
+    }
 }

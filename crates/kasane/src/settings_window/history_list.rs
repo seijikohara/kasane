@@ -44,7 +44,19 @@ impl HistoryList {
 
     /// 履歴を読み直す。入力メソッドが、画面を開いている間も履歴を変更するためである。
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
-        let history = self.storage.history();
+        match self.storage.history() {
+            Ok(history) => {
+                self.error = None;
+                self.show(&history, cx);
+            }
+            Err(error) => {
+                self.error = Some(format!("学習履歴を読み取れない: {error}").into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn show(&mut self, history: &History, cx: &mut Context<Self>) {
         self.is_history_empty = history.is_empty();
         let query = self.search.read(cx).text();
         self.visible = history
@@ -57,19 +69,17 @@ impl HistoryList {
         cx.notify();
     }
 
-    fn save(&mut self, history: &History, cx: &mut Context<Self>) {
-        self.error = self
-            .storage
-            .save_history(history)
-            .err()
-            .map(|error| format!("学習履歴を保存できない: {error}").into());
-        self.reload(cx);
-    }
-
-    fn remove(&mut self, reading: &str, surface: &str, cx: &mut Context<Self>) {
-        let mut history = self.storage.history();
-        history.remove(reading, surface);
-        self.save(&history, cx);
+    fn change(&mut self, change: impl FnOnce(&mut History), cx: &mut Context<Self>) {
+        match self.storage.change_history(change) {
+            Ok(changed) => {
+                self.error = None;
+                self.show(&changed.value, cx);
+            }
+            Err(error) => {
+                self.error = Some(format!("学習履歴を保存できない: {error}").into());
+                cx.notify();
+            }
+        }
     }
 
     fn remove_all(window: &mut Window, cx: &mut Context<Self>) {
@@ -83,7 +93,9 @@ impl HistoryList {
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
                 // ウィンドウを閉じた後の操作は、結果を使わない。
-                drop(this.update(cx, |this, cx| this.save(&History::default(), cx)));
+                drop(this.update(cx, |this, cx| {
+                    this.change(|history| *history = History::default(), cx);
+                }));
             }
         })
         .detach();
@@ -129,7 +141,7 @@ impl HistoryList {
                             Icon::Trash,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove(&reading, &surface, cx);
+                            this.change(|history| history.remove(&reading, &surface), cx);
                         })),
                     ),
             )
@@ -230,7 +242,7 @@ mod tests {
             .to_string()
         });
         storage
-            .save_history(&History::from_json_lines(&lines.join("\n")))
+            .change_history(|history| *history = History::from_json_lines(&lines.join("\n")))
             .unwrap();
 
         cx.update(|cx| super::super::init(Theme::dark(), cx));
@@ -243,8 +255,10 @@ mod tests {
         };
         list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["藍", "愛"]));
 
-        list.update(cx, |list, cx| list.remove("あい", "藍", cx));
+        list.update(cx, |list, cx| {
+            list.change(|history| history.remove("あい", "藍"), cx);
+        });
         list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["愛"]));
-        assert_eq!(storage.history().len(), 1);
+        assert_eq!(storage.history().unwrap().len(), 1);
     }
 }

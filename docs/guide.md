@@ -29,8 +29,8 @@
 
 ## 変換を直す
 
-<kbd>space</kbd> を押すと、文節ごとの変換に切り替わる。
-もう一度 <kbd>space</kbd> を押すと、候補の一覧を表示する。
+<kbd>space</kbd> を押すと、文節ごとの変換に切り替わり、候補の一覧を表示する。
+ライブ変換がオフの場合は、1 回目の <kbd>space</kbd> で変換し、2 回目の <kbd>space</kbd> で一覧を表示する。
 
 ![候補の一覧](images/candidates-light.png)
 

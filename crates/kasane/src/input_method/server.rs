@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, OnceCell},
+    io,
     rc::Rc,
     time::Duration,
 };
@@ -12,7 +13,7 @@ use objc2_app_kit::NSEvent;
 use objc2_foundation::{MainThreadMarker, NSRect, NSSize};
 
 use super::{client::Client, panel_window::PanelWindow};
-use crate::host::Host;
+use crate::host::{Host, SavedHistory};
 
 /// 確定してから学習履歴を保存するまでの時間。続けて確定した内容を、まとめて保存する。
 const SAVE_DELAY: Duration = Duration::from_secs(10);
@@ -93,8 +94,8 @@ impl Server {
                 executor.timer(SAVE_DELAY).await;
                 server.is_save_scheduled.set(false);
                 if let Some(save) = server.host.prepare_history_save() {
-                    let saved = executor.spawn(async move { save.write() }).await;
-                    server.host.finish_history_save(&saved);
+                    let result = executor.spawn(async move { save.write() }).await;
+                    server.finish_history_save(result);
                 }
             })
             .detach();
@@ -103,7 +104,15 @@ impl Server {
     /// 学習履歴を、すぐに保存する。
     pub(super) fn save_history(&self) {
         if let Some(save) = self.host.prepare_history_save() {
-            self.host.finish_history_save(&save.write());
+            self.finish_history_save(save.write());
+        }
+    }
+
+    /// 保存の結果を記録する。失敗した場合は、次に確定した時に再び保存する。
+    fn finish_history_save(&self, result: io::Result<SavedHistory>) {
+        match result {
+            Ok(saved) => self.host.finish_history_save(&saved),
+            Err(error) => log::error!("学習履歴を保存できない: {error}"),
         }
     }
 }

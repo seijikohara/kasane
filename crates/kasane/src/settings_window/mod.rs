@@ -193,8 +193,8 @@ impl SettingsWindow {
         .detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        Self {
-            preferences: storage.preferences(),
+        let mut this = Self {
+            preferences: Preferences::default(),
             words: cx.new(|cx| WordList::new(storage.clone(), cx)),
             history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
             storage,
@@ -202,22 +202,31 @@ impl SettingsWindow {
             error: None,
             focus_handle,
             scroll: ScrollHandle::new(),
-        }
+        };
+        this.reload(cx);
+        this
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.preferences = self.storage.preferences();
+        match self.storage.preferences() {
+            Ok(preferences) => {
+                self.preferences = preferences;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(format!("設定を読み取れない: {error}").into()),
+        }
         self.history.update(cx, HistoryList::reload);
         cx.notify();
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
-        change(&mut self.preferences);
-        self.error = self
-            .storage
-            .save_preferences(&self.preferences)
-            .err()
-            .map(|error| format!("設定を保存できない: {error}").into());
+        match self.storage.change_preferences(change) {
+            Ok(changed) => {
+                self.preferences = changed.value;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(format!("設定を保存できない: {error}").into()),
+        }
         cx.notify();
     }
 
@@ -620,7 +629,7 @@ mod tests {
     #[gpui::test]
     fn saves_a_changed_setting(cx: &mut TestAppContext) {
         let (_directory, storage, _window, cx) = open(Section::General, cx);
-        assert!(storage.preferences().input.live_conversion);
+        assert!(storage.preferences().unwrap().input.live_conversion);
         // 6 つの分類の次に、最初のスイッチがある。
         for _ in 0..=Section::ALL.len() {
             cx.simulate_keystrokes("tab");
@@ -630,19 +639,26 @@ mod tests {
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("space").unwrap(),
         });
-        assert!(!storage.preferences().input.live_conversion);
+        assert!(!storage.preferences().unwrap().input.live_conversion);
     }
 
     #[gpui::test]
     fn reads_settings_changed_by_the_input_menu(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::LanguageModel, cx);
-        let changed = Preferences {
+        storage
+            .change_preferences(|preferences| preferences.language_model = false)
+            .unwrap();
+        // 画面を読み直す前に変更しても、他の変更を上書きしない。
+        window.update(cx, |window, cx| {
+            window.change(|preferences| preferences.surrounding_text = false, cx);
+        });
+        let expected = Preferences {
             language_model: false,
+            surrounding_text: false,
             ..Preferences::default()
         };
-        storage.save_preferences(&changed).unwrap();
-        window.update(cx, SettingsWindow::reload);
-        window.read_with(cx, |window, _| assert_eq!(window.preferences, changed));
+        window.read_with(cx, |window, _| assert_eq!(window.preferences, expected));
+        assert_eq!(storage.preferences().unwrap(), expected);
     }
 
     #[gpui::test]

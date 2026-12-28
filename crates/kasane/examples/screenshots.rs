@@ -203,7 +203,7 @@ fn main() -> Result<()> {
         .into_iter()
         .map(|(reading, surface, class)| UserWord::new(reading, surface, class))
         .collect::<Result<Vec<_>, _>>()?;
-    storage.save_user_dictionary(&UserDictionary::new(words))?;
+    storage.change_user_dictionary(|dictionary| *dictionary = UserDictionary::new(words))?;
     let lines: Vec<String> = (0_u64..)
         .zip(HISTORY)
         .map(|(last_used, (reading, surface, count))| {
@@ -218,7 +218,7 @@ fn main() -> Result<()> {
             .to_string()
         })
         .collect();
-    storage.save_history(&History::from_json_lines(&lines.join("\n")))?;
+    storage.change_history(|history| *history = History::from_json_lines(&lines.join("\n")))?;
     for (name, section, theme) in [
         (
             "settings-light",

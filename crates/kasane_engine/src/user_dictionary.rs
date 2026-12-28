@@ -194,13 +194,11 @@ impl UserDictionary {
         true
     }
 
-    /// `index` 番目の単語を削除する。
-    pub fn remove(&mut self, index: usize) {
-        if index < self.words.len() {
-            let mut words = std::mem::take(&mut self.words);
-            words.remove(index);
-            *self = Self::new(words);
-        }
+    /// 読みと表記が一致する単語を削除する。
+    pub fn remove(&mut self, reading: &str, surface: &str) {
+        let mut words = std::mem::take(&mut self.words);
+        words.retain(|word| word.reading != reading || word.surface != surface);
+        *self = Self::new(words);
     }
 
     pub(crate) fn max_reading_length(&self) -> usize {
@@ -300,7 +298,7 @@ mod tests {
         let word = UserWord::new("かさね", "重", WordClass::Noun).unwrap();
         let mut dictionary = UserDictionary::new([word.clone()]);
         assert!(!dictionary.add(word));
-        dictionary.remove(0);
+        dictionary.remove("かさね", "重");
         assert!(dictionary.words().is_empty());
         assert_eq!(dictionary.max_reading_length(), 0);
     }

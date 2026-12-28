@@ -3,6 +3,8 @@
 //! [`Composition`] は、入力したキーと、対応するかなの両方を保持する。両方を保持する
 //! ため、入力の後からでも英字表記へ変換できる。
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use crate::romaji;
@@ -95,13 +97,14 @@ impl TextStyle {
     }
 }
 
-/// ASCII の図形文字を全角へ変換する。他の文字は変わらない。
+/// ASCII の図形文字と円記号を全角へ変換する。他の文字は変わらない。
 #[must_use]
 pub fn full_width(character: char) -> char {
     /// 全角形のブロックと ASCII の符号位置の差。
     const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
     match character {
         ' ' => '\u{3000}',
+        '¥' => '￥',
         '!'..='~' => char::from_u32(u32::from(character) + FULL_WIDTH_OFFSET).unwrap_or(character),
         _ => character,
     }
@@ -121,7 +124,8 @@ struct Element {
     spelling: String,
     /// 直前の文字と同じ綴りから生じた文字かどうか。
     continues: bool,
-    /// 英字入力の文字かどうか。英字入力の記号と数字は、表記を変えない。
+    /// 英字入力の文字かどうか。英字入力の記号と数字は、表記を変えない。表記を固定する記号も
+    /// 英字入力として扱う。
     is_latin: bool,
 }
 
@@ -194,7 +198,8 @@ impl Composition {
             self.cursor -= 1;
             self.elements.remove(self.cursor);
         }
-        self.end_latin_if_empty();
+        // 英字をすべて削除した場合は、かなの入力に戻る。
+        self.is_latin &= self.cursor > 0 && self.elements[self.cursor - 1].is_latin;
     }
 
     /// 挿入位置の直後の 1 文字を削除する。
@@ -281,13 +286,34 @@ impl Composition {
     }
 
     /// 読みの `range`(文字数)に対応する、入力したキーの列を返す。
+    ///
+    /// 1 つの綴りから生じた文字の一部だけを含む場合は、その文字を個別に入力する時の綴りを
+    /// 使う。
     #[must_use]
-    pub fn spelling_of(&self, range: std::ops::Range<usize>) -> String {
-        self.elements
-            .get(range)
-            .unwrap_or_default()
+    pub fn spelling_of(&self, range: Range<usize>) -> String {
+        let is_cut = self
+            .elements
+            .get(range.end)
+            .is_some_and(|next| next.continues);
+        let elements = self.elements.get(range).unwrap_or_default();
+        let is_start = |element: &Element| !element.continues;
+        // `start..end` の文字は、綴りの全体が範囲に含まれる。
+        let start = elements.iter().position(is_start).unwrap_or(elements.len());
+        let end = if is_cut {
+            elements.iter().rposition(is_start).unwrap_or(0)
+        } else {
+            elements.len()
+        };
+        elements
             .iter()
-            .map(|element| element.spelling.as_str())
+            .enumerate()
+            .map(|(index, element)| {
+                if (start..end).contains(&index) {
+                    element.spelling.clone()
+                } else {
+                    romaji::spell(&element.character.to_string())
+                }
+            })
             .collect()
     }
 
@@ -308,6 +334,8 @@ impl Composition {
         let count = count.min(self.elements.len());
         if count < self.elements.len() {
             self.split_group(count);
+            // 前の数字を取り除いた後も、区切りの記号の表記を変えない。
+            self.elements[count].is_latin |= self.separates_digits(count);
         }
         self.elements.drain(..count);
         self.cursor = self.cursor.saturating_sub(count);
@@ -519,5 +547,21 @@ mod tests {
         assert_eq!(composition.text(STYLE), "は");
         assert_eq!(composition.spelling(), "ha");
         assert_eq!(composition.cursor(), 1);
+    }
+
+    #[test]
+    fn spells_a_part_of_a_syllable() {
+        let composition = typed("kyoka");
+        assert_eq!(composition.spelling_of(0..3), "kyoka");
+        assert_eq!(composition.spelling_of(0..1), "ki");
+        assert_eq!(composition.spelling_of(1..3), romaji::spell("ょ") + "ka");
+        assert_eq!(composition.spelling_of(1..2), romaji::spell("ょ"));
+    }
+
+    #[test]
+    fn keeps_a_number_separator_after_removing_the_digits() {
+        let mut composition = typed("2026/12/28");
+        composition.remove_front(4);
+        assert_eq!(composition.reading(STYLE), "/12/28");
     }
 }

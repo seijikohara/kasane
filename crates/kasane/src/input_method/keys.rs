@@ -3,6 +3,8 @@
 use kasane_engine::session::{Key, KeyEvent};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 
+use super::client::to_text;
+
 /// 英数キー。
 const EISU: u16 = 0x66;
 /// かなキー。
@@ -35,7 +37,7 @@ struct RawKey<'a> {
 /// キー入力の意味を調べる。
 pub(super) fn interpret(event: &NSEvent) -> Input {
     let text = |text: Option<objc2::rc::Retained<objc2_foundation::NSString>>| {
-        text.map_or_else(String::new, |text| text.to_string())
+        text.map_or_else(String::new, |text| to_text(&text))
     };
     translate(RawKey {
         code: event.keyCode(),

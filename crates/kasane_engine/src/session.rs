@@ -304,6 +304,8 @@ struct Selection {
     selected: usize,
     /// 候補ウィンドウを表示しているかどうか。
     is_list_open: bool,
+    /// ユーザーが学習を削除した、読みと表記。
+    forgotten: Vec<(String, String)>,
 }
 
 /// 入力の途中の変換結果。
@@ -316,6 +318,8 @@ struct Live {
     reviewed: Conversion,
     /// ユーザーが変換結果の表示を取り消したかどうか。
     is_suspended: bool,
+    /// 言語モデルを使う変換の結果を待っているかどうか。
+    is_waiting: bool,
     /// 先頭の文節の表記が、続けて同じだった回数。
     stable_count: usize,
 }
@@ -438,6 +442,9 @@ impl<B: Backend> Session<B> {
             event.key
         };
         match key {
+            Key::Character(character) if self.suggestions.selected.is_some() => {
+                return self.commit_and_type(character);
+            }
             Key::Character(character) => return self.type_character(character),
             Key::Space => self.start_conversion(),
             Key::Down if self.suggestions.items.is_empty() => self.start_conversion(),
@@ -500,11 +507,7 @@ impl<B: Backend> Session<B> {
             Key::Character(digit @ '1'..='9') if self.is_list_open() => {
                 return self.choose_by_digit(digit);
             }
-            Key::Character(character) => {
-                let committed = self.commit();
-                let outcome = self.type_character(character);
-                return Outcome::commit(committed + &outcome.committed);
-            }
+            Key::Character(character) => return self.commit_and_type(character),
             Key::Delete | Key::Function(_) | Key::Kana => {}
         }
         Outcome::handled()
@@ -514,6 +517,13 @@ impl<B: Backend> Session<B> {
         self.composition.insert(character);
         self.update();
         Outcome::commit(self.commit_stable_segments())
+    }
+
+    /// 選んだ候補を確定し、新しい入力を始める。
+    fn commit_and_type(&mut self, character: char) -> Outcome {
+        let committed = self.commit();
+        let outcome = self.type_character(character);
+        Outcome::commit(committed + &outcome.committed)
     }
 
     /// 入力を中断する。未確定の文字列を確定し、返す。
@@ -527,11 +537,23 @@ impl<B: Backend> Session<B> {
             .map(|segment| segment.surface.as_str())
             .collect();
         if self.settings.learning {
-            self.converter.learn(&segments);
+            self.learn(&segments);
         }
         self.reset();
         self.extend_left_context(&text);
         text
+    }
+
+    /// 確定した文節を学習する。ユーザーが学習を削除した表記は、選び直した場合だけ学習する。
+    fn learn(&self, segments: &[Segment]) {
+        let is_forgotten = |segment: &Segment| matches!(&self.phase, Phase::Converting(selection) if selection.is_forgotten(segment));
+        if !segments.iter().any(is_forgotten) {
+            self.converter.learn(segments);
+            return;
+        }
+        for segment in segments.iter().filter(|segment| !is_forgotten(segment)) {
+            self.converter.learn(std::slice::from_ref(segment));
+        }
     }
 
     /// 未確定の文字列を破棄する。
@@ -579,6 +601,7 @@ impl<B: Backend> Session<B> {
             return false;
         }
         let has_changed = self.live.conversion != conversion;
+        self.live.is_waiting = false;
         self.live.reviewed.clone_from(&conversion);
         self.live.conversion = conversion;
         has_changed && self.shows_live_conversion()
@@ -600,7 +623,10 @@ impl<B: Backend> Session<B> {
             return;
         }
         let reading = self.composition.reading(self.settings.text_style);
-        if reading != self.live.reading {
+        // 挿入位置が末尾に移ると、読みが同じでも変換結果を表示し始めることがある。
+        let lacks_conversion =
+            self.shows_live_conversion() && self.live.conversion.segments.is_empty();
+        if reading != self.live.reading || lacks_conversion {
             self.revision += 1;
             if self.shows_live_conversion() {
                 self.convert_live(&reading);
@@ -639,7 +665,9 @@ impl<B: Backend> Session<B> {
             reading: reading.to_owned(),
             left_context: self.left_context.clone(),
         };
-        if let Some(conversion) = self.backend.convert(job, purpose) {
+        let conversion = self.backend.convert(job, purpose);
+        self.live.is_waiting = conversion.is_none();
+        if let Some(conversion) = conversion {
             self.live.reviewed.clone_from(&conversion);
             return conversion;
         }
@@ -679,6 +707,12 @@ impl<B: Backend> Session<B> {
             self.converter.learn(std::slice::from_ref(&segment));
         }
         self.extend_left_context(&segment.surface);
+        // 実行中の変換の結果は、確定した文節を含む。反映すると、同じ文節を 2 回入力する。
+        self.revision += 1;
+        if self.live.is_waiting {
+            let reading = self.live.reading.clone();
+            self.live.conversion = self.convert(&reading, Purpose::LiveConversion);
+        }
         segment.surface
     }
 
@@ -745,6 +779,7 @@ impl<B: Backend> Session<B> {
             candidates: Vec::new(),
             selected: 0,
             is_list_open: was_converted,
+            forgotten: Vec::new(),
         });
         self.load_candidates();
     }
@@ -861,11 +896,14 @@ impl<B: Backend> Session<B> {
     }
 
     fn forget_candidate(&mut self) {
-        let Phase::Converting(selection) = &self.phase else {
+        let Phase::Converting(selection) = &mut self.phase else {
             return;
         };
-        let segment = &selection.segments[selection.focus];
+        let segment = &mut selection.segments[selection.focus];
         self.converter.forget(&segment.reading, &segment.surface);
+        segment.is_selected = false;
+        let forgotten = (segment.reading.clone(), segment.surface.clone());
+        selection.forgotten.push(forgotten);
         self.load_candidates();
     }
 
@@ -886,6 +924,7 @@ impl<B: Backend> Session<B> {
             candidates: Vec::new(),
             selected: 0,
             is_list_open: false,
+            forgotten: Vec::new(),
         });
         self.load_candidates();
         self.change_segment_form(form);
@@ -962,6 +1001,14 @@ impl<B: Backend> Session<B> {
 }
 
 impl Selection {
+    /// 学習を削除した後に、選び直していない文節かどうかを返す。
+    fn is_forgotten(&self, segment: &Segment) -> bool {
+        !segment.is_selected
+            && self.forgotten.iter().any(|(reading, surface)| {
+                *reading == segment.reading && *surface == segment.surface
+            })
+    }
+
     fn choose(&mut self, index: usize) {
         self.selected = index;
         self.segments[self.focus].select(&self.candidates[index]);
@@ -1033,7 +1080,12 @@ impl Form {
                 .iter()
                 .position(|form| form == current)
                 .map_or(0, |index| (index + 1) % forms.len());
-            forms.into_iter().nth(next).unwrap_or_default()
+            // 綴りのない文字と、全角と半角が同じ文字には、該当する表記がない。
+            forms
+                .into_iter()
+                .nth(next)
+                .filter(|form| !form.is_empty())
+                .unwrap_or_else(|| current.to_owned())
         };
         match self {
             Self::Hiragana => kana::to_hiragana(reading),

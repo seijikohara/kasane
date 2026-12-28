@@ -221,6 +221,11 @@ impl Zenz {
         let expected =
             |position: usize| tokens.get(position + 1).copied().unwrap_or(END_OF_SENTENCE);
         let ranges = self.token_ranges(&tokens[start..]);
+        let preferred: Vec<Range<usize>> = request
+            .preferred
+            .iter()
+            .map(|range| prompt::normalized_range(request.candidate, range))
+            .collect();
         let mut mismatch = None;
         self.infer(&tokens, start - 1, |position, scores| {
             if mismatch.is_some() {
@@ -231,7 +236,7 @@ impl Zenz {
             let is_accepted = predicted == expected
                 || ranges
                     .get(position + 1 - start)
-                    .and_then(|range| preference(range, request.preferred))
+                    .and_then(|range| preference(range, &preferred))
                     .is_some_and(|preference| match preference {
                         Preference::Inside => true,
                         Preference::Start => score_of(scores, expected) + PREFERENCE_MARGIN > score,
@@ -265,7 +270,7 @@ impl Zenz {
         let prefix = String::from_utf8(prefix)
             .map_err(|_| ZenzError::Inference("文字が完結しない".to_owned()))?;
         Ok(Review::Revise {
-            prefix,
+            prefix: prompt::restore(&prefix, request.candidate),
             is_complete: next == END_OF_SENTENCE,
         })
     }

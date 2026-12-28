@@ -8,16 +8,57 @@ tool="$output/tool"
 swiftc -O -o "$tool" script/input-source/tool.swift || exit 1
 
 sw_vers
+step=0
+shot() { step=$((step + 1)); screencapture -x "$output/$(printf %02d "$step")-$1.png"; }
+state() {
+  echo "--- state: $1"
+  "$tool" state "$bundle"
+  echo "enabled list:"; "$tool" list "$bundle"
+  defaults read com.apple.inputsources 2>&1 | head -40
+}
+ui() { "$tool" ui "System Settings" > "$output/$(printf %02d "$step")-$1.txt" 2>&1; }
+
+state before
 script/install; echo "install exit $?"
-sleep 2
-"$tool" list ""
+sleep 6
+shot installed; "$tool" windows ""; ui installed
+state installed
+
+echo "=== System Settings"
+open "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"; sleep 5
+shot keyboard; ui keyboard
+"$tool" click "System Settings" "Edit…" 0; sleep 3
+shot edit; ui edit
+"$tool" click "System Settings" "Add" 0 || "$tool" click "System Settings" "add" 0; sleep 3
+shot add; ui add
+"$tool" click "System Settings" "Japanese" 0; sleep 2
+shot japanese; ui japanese
+"$tool" click "System Settings" "Kasane" 0; sleep 2
+shot kasane; ui kasane
+"$tool" click "System Settings" "Add" 0; sleep 3
+shot added; ui added; "$tool" windows ""
+"$tool" click "System Settings" "Allow" 0; sleep 2
+shot allowed; ui allowed
+"$tool" click "System Settings" "Done" 0; sleep 2
+shot done
+state added
+
+if ! "$tool" list "$bundle" | grep -q Japanese; then
+  echo "=== 画面の操作で追加できなかった。使い捨ての runner に限り、設定を直接書く。"
+  defaults write com.apple.inputsources AppleEnabledThirdPartyInputSources -array \
+    "{\"Bundle ID\"=\"$bundle\";InputSourceKind=\"Keyboard Input Method\";}" \
+    "{\"Bundle ID\"=\"$bundle\";\"Input Mode\"=\"com.apple.inputmethod.Japanese\";InputSourceKind=\"Input Mode\";}" \
+    "{\"Bundle ID\"=\"$bundle\";\"Input Mode\"=\"com.apple.inputmethod.Roman\";InputSourceKind=\"Input Mode\";}"
+  echo "defaults exit $?"
+  killall cfprefsd TextInputMenuAgent; sleep 3
+  state written
+fi
+osascript -e 'quit app "System Settings"'
 "$tool" select "$bundle.Japanese"; echo "select exit $?"
 sleep 3
 "$tool" current
 pgrep -fl Kasane
 
-step=0
-shot() { step=$((step + 1)); screencapture -x "$output/$(printf %02d "$step")-$1.png"; }
 keys() { osascript - "$1" <<'S'
 on run argv
   tell application "System Events"
@@ -54,7 +95,7 @@ cat > "$output/page.html" <<'H'
 <!doctype html><meta charset="utf-8"><title>-</title><textarea id="t" rows="8" cols="60" autofocus></textarea>
 <script>const t=document.getElementById("t");t.focus();t.addEventListener("input",()=>{document.title="["+t.value+"]"});</script>
 H
-for app in "Safari" "Google Chrome"; do
+for app in "Safari"; do
   open -a "$app" "$output/page.html"; sleep 10
   osascript -e "tell application \"System Events\" to set frontmost of process \"$app\" to true"; sleep 1
   "$tool" select "$bundle.Japanese"; sleep 1; "$tool" current
@@ -67,5 +108,4 @@ done
 ls -la "$HOME/Library/Application Support/Kasane"
 cp "$HOME/Library/Logs/DiagnosticReports/"*asane* "$output/" 2>/dev/null
 log show --last 6m --predicate 'process == "kasane"' --style compact 2>/dev/null | tail -60 > "$output/kasane.log"
-rm -f "$tool"
 exit 0

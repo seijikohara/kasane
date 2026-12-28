@@ -22,6 +22,7 @@ output="$(cd "$2" && pwd)"
 readonly output
 readonly identifier="io.github.seijikohara.inputmethod.Kasane"
 readonly settings="System Settings"
+readonly kasane_settings="Kasane の設定"
 readonly guide="入力ソースに Kasane を追加する"
 readonly sentence="kyouhaiitenkidesu"
 readonly converted="今日はいい天気です"
@@ -46,7 +47,7 @@ is_complete=false
 on_exit() {
     if [[ "$is_complete" != true ]]; then
         capture failure
-        for name in "$settings" Kasane; do
+        for name in "$settings" "$kasane_settings"; do
             "$tool" dump "$name" >"$output/elements-${name// /-}.txt" || true
         done
         exit 1
@@ -87,7 +88,7 @@ defaults write -g NSAutomaticCapitalizationEnabled -bool false
 mkdir -p "$HOME/Library/Input Methods"
 ditto "$app" "$HOME/Library/Input Methods/Kasane.app"
 open "$HOME/Library/Input Methods/Kasane.app"
-expect "最初の起動で、追加の手順を表示する" yes "$tool" shows Kasane "$guide"
+expect "最初の起動で、追加の手順を表示する" yes "$tool" shows "$kasane_settings" "$guide"
 expect "追加の前は、入力ソースにない" "" "$tool" added "$identifier"
 capture guide
 
@@ -99,7 +100,7 @@ if [[ "$("$tool" shows "$settings" Allow)" == yes ]]; then
     "$tool" click "$settings" Allow
 else
     echo "システム設定が許可を求めないため、一覧から追加する。"
-    "$tool" click Kasane "キーボードの設定を開く"
+    "$tool" click "$kasane_settings" "キーボードの設定を開く"
     "$tool" click "$settings" "Edit…"
     sleep 2
     "$tool" click "$settings" Add
@@ -117,7 +118,7 @@ else
     "$tool" click "$settings" Done
 fi
 expect "入力ソースに追加する" "*$identifier.Japanese*" "$tool" added "$identifier"
-expect "追加の手順を消す" no "$tool" shows Kasane "$guide"
+expect "追加の手順を消す" no "$tool" shows "$kasane_settings" "$guide"
 osascript -e "quit app \"$settings\""
 capture guide-closed
 
@@ -202,9 +203,25 @@ capture terminal
 "$tool" key "$return_key"
 expect "ターミナルに入力する" 日本語 cat "$output/terminal.txt"
 
+echo "== 起動し直した後の入力"
+# 設定画面が動く間も、macOS は入力メソッドを起動して接続する。
+input_method() { pgrep -f "/Kasane.app/Contents/MacOS/kasane$"; }
+expect "Kasane が動き続ける" "?*" input_method
+expect "設定画面が動いている" "?*" pgrep -x kasane-settings
+kill "$(input_method)"
+expect "入力メソッドを終了する" "" input_method
+touch "$output/restarted.txt"
+open -a TextEdit "$output/restarted.txt"
+expect "別の書類を開く" "restarted.txt*" "$tool" title TextEdit
+"$tool" select com.apple.keylayout.US
+select_kasane TextEdit
+expect "macOS が入力メソッドを起動し直す" "?*" input_method
+sleep 2
+"$tool" type nihongo
+expect "起動し直した後に変換する" 日本語 "$tool" text TextEdit
+capture restarted
+
 echo "== 終了の確認"
-expect "Kasane が動き続ける" "*/Kasane.app/Contents/MacOS/kasane" \
-    pgrep -fl "Kasane.app/Contents/MacOS/kasane$"
 reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"
 if [[ -n "$reports" ]]; then
     echo "::error::Kasane の異常終了の記録がある" >&2

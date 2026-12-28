@@ -7,6 +7,7 @@
 //   current                         選択中の入力ソースの識別子を表示する
 //   shows <アプリ> <文字列>         要素があれば yes、なければ no を表示する
 //   click <アプリ> <文字列> [番号]  要素をクリックする。番号は 0 から数え、-1 は最後を表す
+//   push <アプリ> <文字列>          スクロールの範囲の外にある要素も含めて、ボタンを押す
 //   activate <アプリ>               アプリを手前に表示する
 //   text <アプリ>                   複数行の入力欄の内容を表示する。改行を「⏎」で表す
 //   title <アプリ>                  ウィンドウの題名を表示する
@@ -44,9 +45,9 @@ func addedSources() -> [TISInputSource] {
 // MARK: - 画面の要素
 
 func application(_ name: String) -> NSRunningApplication? {
-    // 入力メソッドと設定画面は、同じ名前の別のプロセスである。設定画面だけが Dock に現れる。
-    NSWorkspace.shared.runningApplications
-        .first { $0.localizedName == name && $0.activationPolicy == .regular }
+    // 同じ名前のプロセスが複数ある場合は、Dock に現れるアプリを選ぶ。
+    let found = NSWorkspace.shared.runningApplications.filter { $0.localizedName == name }
+    return found.first { $0.activationPolicy == .regular } ?? found.first
 }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -155,6 +156,18 @@ case "click":
         usleep(interval)
     }
     fail("\(argument(1)) に「\(argument(2))」がない")
+case "push":
+    for _ in 0..<attempts {
+        let button = elements(of: argument(1)).map(\.element)
+            .first { role($0) == kAXButtonRole && labels($0).contains(argument(2)) }
+        if let button {
+            let status = AXUIElementPerformAction(button, kAXPressAction as CFString)
+            if status != .success { fail("「\(argument(2))」を押せない(エラー \(status.rawValue))") }
+            exit(0)
+        }
+        usleep(interval)
+    }
+    fail("\(argument(1)) に「\(argument(2))」のボタンがない")
 case "activate":
     activate(argument(1))
 case "text":

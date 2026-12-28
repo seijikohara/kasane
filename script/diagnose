@@ -1,75 +1,38 @@
 #!/bin/bash
-# 一時的な診断。マージしない。
+# 一時的な診断。マージしない。公証のないアプリを利用者が許可した後の、2 つのアプリの起動を調べる。
 [[ "${GITHUB_ACTIONS:-}" == true ]] || exit 1
 cd "$(dirname "$0")/.."
 app="$1"; output="$2"; mkdir -p "$output"; output="$(cd "$output" && pwd)"
-id=io.github.seijikohara.inputmethod.Kasane; settings="System Settings"
+settings="System Settings"; installed="$HOME/Library/Input Methods/Kasane.app"
+helper="$installed/Contents/Helpers/KasaneSettings.app"
+password=kasane
 tool="$(mktemp -d)/tool"; swiftc -O -o "$tool" script/input-source/tool.swift || exit 1
 sw_vers
-defaults write -g NSAutomaticCapitalizationEnabled -bool false
-defaults write com.apple.TextEdit NSQuitAlwaysKeepsWindows -bool false
-count=0
-im() { pgrep -f "Kasane.app/Contents/MacOS/kasane$"; }
-processes() { ps -axo pid,ppid,lstart,command | grep "MacOS/kasane" | grep -v grep; }
-start_text_edit() { # 新しい TextEdit を開く
-  pkill -x TextEdit; sleep 2; count=$((count + 1)); : > "$output/document-$count.txt"
-  open -a TextEdit "$output/document-$count.txt"; sleep 5; "$tool" activate TextEdit
+sudo dscl . -passwd "/Users/$USER" "$password"; echo "password exit=$?"
+processes() { ps -axo pid,command | grep -iE "[M]acOS/kasane" || echo "(プロセスなし)"; }
+quarantine() { xattr -p com.apple.quarantine "$1" 2>&1 | sed 's/;[0-9A-F-]*$//'; }
+look() { # 名前: 画面、プロセス、確認の画面を記録する
+  echo "== $1"; processes; quarantine "$installed"; quarantine "$helper"
+  screencapture -x "$output/$1.png"
+  for name in CoreServicesUIAgent SecurityAgent coreautha "$settings"; do
+    "$tool" dump "$name" > "$output/$1-${name// /-}.txt" 2>&1
+  done
+  cat "$output/$1-CoreServicesUIAgent.txt" "$output/$1-SecurityAgent.txt" "$output/$1-coreautha.txt" | cut -c1-200 | head -30
 }
-reselect() { "$tool" select com.apple.keylayout.US; sleep 1; "$tool" select "$id.Japanese"; sleep 3; }
-kill_settings() { pkill -f "kasane --settings"; sleep 2; }
-kill_input_method() { pkill -f "Kasane.app/Contents/MacOS/kasane$"; sleep 2; }
-open_settings() { open -n "$installed" --args --settings; sleep 5; }
-try() { # 名前: 1 語を入力し、結果を表示して改行する
-  "$tool" activate TextEdit
-  "$tool" type nihongo; sleep 3
-  echo "[$1] $("$tool" text TextEdit) | current=$("$tool" current) | $(processes | awk '{print $1, $9, $10}' | sed 's|.*/kasane|kasane|' | tr '\n' ';') | IM=$(im | tr '\n' ' ')"
-  "$tool" key 36; "$tool" key 36; sleep 1
-}
-name_connection() { # 接続名: Info.plist を書き換えて署名し直す
-  plutil -replace InputMethodConnectionName -string "$1" "$installed/Contents/Info.plist"
-  codesign --force --deep --sign - "$installed" && "$installed/Contents/MacOS/kasane" --register > /dev/null
-  osascript -e "quit app \"$settings\""; sleep 2
-}
-installed="$HOME/Library/Input Methods/Kasane.app"
-mkdir -p "$HOME/Library/Input Methods"; ditto "$app" "$HOME/Library/Input Methods/Kasane.app"
-open "$HOME/Library/Input Methods/Kasane.app"; sleep 12
-processes
-if [[ "$("$tool" shows "$settings" Allow)" == yes ]]; then
-  echo "許可を求めた"; "$tool" click "$settings" Allow
-else
-  echo "許可を求めない"
-  "$tool" click Kasane "キーボードの設定を開く"; "$tool" click "$settings" "Edit…"; sleep 2
-  "$tool" click "$settings" Add; "$tool" click "$settings" "Use keyword to filter input sources"
-  "$tool" type japanese; sleep 2; screencapture -x "$output/a.png"
-  "$tool" click "$settings" Japanese -1; sleep 1; "$tool" click "$settings" "Hiragana (Kasane)"; sleep 1
-  screencapture -x "$output/b.png"; "$tool" dump "$settings" > "$output/settings.txt"
-  "$tool" click "$settings" Add -1; sleep 2; screencapture -x "$output/c.png"; "$tool" click "$settings" Done
-fi
-sleep 2; "$tool" added "$id"; osascript -e "quit app \"$settings\""
-if [[ -z "$("$tool" added "$id")" ]]; then
-  echo "追加できないため、診断に限り設定を直接書く"
-  defaults write com.apple.inputsources AppleEnabledThirdPartyInputSources -array \
-    "{\"Bundle ID\"=\"$id\";InputSourceKind=\"Keyboard Input Method\";}" \
-    "{\"Bundle ID\"=\"$id\";\"Input Mode\"=\"com.apple.inputmethod.Japanese\";InputSourceKind=\"Input Mode\";}"
-  killall cfprefsd TextInputMenuAgent; sleep 3
-fi
-start_text_edit; "$tool" select "$id.Japanese"
-try "0 追加した直後、設定画面あり"
-sleep 5; try "0b 5 秒後"
-reselect; try "0c 選び直した後"
-screencapture -x "$output/0.png"
-kill_settings; reselect; try "1 設定画面だけを終了"
-start_text_edit; reselect; try "1b 新しい TextEdit"
-kill_input_method; try "2 入力メソッドを終了、設定画面なし、同じ TextEdit"
-reselect; try "2b 選び直した後"
-kill_input_method; start_text_edit; reselect; try "3 入力メソッドを終了、設定画面なし、新しい TextEdit"
-kill_input_method; open_settings; start_text_edit; reselect; try "4 入力メソッドを終了、設定画面あり、新しい TextEdit"
-kill_settings; reselect; try "4b 設定画面を終了"
-start_text_edit; reselect; try "4c 新しい TextEdit"
-kill_input_method; name_connection Kasane_Connection
-start_text_edit; reselect; try "5 短い接続名、設定画面なし"
-kill_input_method; try "5b 短い接続名、入力メソッドを終了、同じ TextEdit"
-kill_input_method; open_settings; start_text_edit; reselect; try "6 短い接続名、設定画面あり"
-screencapture -x "$output/6.png"
-log show --last 8m --style compact --predicate 'process == "imklaunchagent" OR (process == "TextEdit" AND (eventMessage CONTAINS[c] "imk" OR eventMessage CONTAINS "LAUNCH")) OR (process CONTAINS "kasane" AND eventMessage CONTAINS "ndpoint")' > "$output/system.log" 2>&1
-grep -iE "Refusing|endpoint|LAUNCH" "$output/system.log" | cut -c1-230 | tail -90
+pkill -x kasane-settings; pkill -x kasane; sleep 2
+rm -rf "$installed"; ditto "$app" "$installed"
+xattr -w -r com.apple.quarantine "0181;$(printf '%x' "$(date +%s)");Homebrew Cask;$(uuidgen)" "$installed"
+open "$installed"; echo "open exit=$?"; sleep 6; look 1-blocked
+"$tool" push CoreServicesUIAgent Done; sleep 1
+open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"; sleep 5; look 2-privacy
+"$tool" push "$settings" "Open Anyway"; echo "push exit=$?"; sleep 4; look 3-confirm
+"$tool" push CoreServicesUIAgent "Open Anyway"; echo "push exit=$?"; sleep 4; look 4-password
+"$tool" type "$password"; sleep 1; "$tool" key 36; sleep 8; look 5-approved
+echo "== 設定画面を LaunchServices から開く"
+open "$helper"; echo "open exit=$?"; sleep 6; look 6-settings
+pkill -x kasane-settings; sleep 1
+echo "== 設定画面の実行ファイルを直接起動する"
+"$helper/Contents/MacOS/kasane-settings" > "$output/direct.log" 2>&1 & sleep 5; look 7-direct
+log show --last 3m --style compact --predicate 'process == "syspolicyd" AND (eventMessage CONTAINS[c] "kasane" OR eventMessage CONTAINS "GK")' > "$output/system.log" 2>&1
+grep -iE "kasane|evaluat|scan" "$output/system.log" | cut -c1-260 | tail -40
+exit 0

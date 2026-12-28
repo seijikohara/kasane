@@ -19,6 +19,7 @@ look() { # 名前: 画面、プロセス、確認の画面を記録する
   done
   cat "$output/$1-CoreServicesUIAgent.txt" "$output/$1-SecurityAgent.txt" "$output/$1-coreautha.txt" | cut -c1-200 | head -30
 }
+"$tool" choose U.S.; "$tool" current; pkill -x TextEdit
 pkill -x kasane-settings; pkill -x kasane; sleep 2
 rm -rf "$installed"; ditto "$app" "$installed"
 xattr -w -r com.apple.quarantine "0181;$(printf '%x' "$(date +%s)");Homebrew Cask;$(uuidgen)" "$installed"
@@ -26,14 +27,15 @@ open "$installed" & sleep 8; look 1-blocked
 "$tool" push CoreServicesUIAgent Done; sleep 1
 open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"; sleep 5; look 2-privacy
 "$tool" push "$settings" "Open Anyway"; echo "push exit=$?"; sleep 4; look 3-confirm
-"$tool" push CoreServicesUIAgent "Open Anyway"; echo "push exit=$?"; sleep 4; look 4-password
-# 名前の欄に管理者の名前を入れ、パスワードの欄に移る。
-"$tool" key 48; sleep 1; screencapture -x "$output/4b-tab.png"
-osascript -e 'tell application "System Events" to keystroke tab using shift down' ; sleep 1
-osascript -e 'tell application "System Events" to keystroke "a" using command down'; "$tool" type "$administrator"; sleep 1
-screencapture -x "$output/4c-name.png"
-"$tool" key 48; "$tool" type "$password"; sleep 1; screencapture -x "$output/4d-password.png"
-"$tool" key 36; sleep 10; look 5-approved
+if [[ "$("$tool" shows CoreServicesUIAgent "Open Anyway")" == yes ]]; then
+  "$tool" push CoreServicesUIAgent "Open Anyway"; sleep 4; look 4-password
+fi
+ps -axo pid,command | grep -iE "auth|security" | grep -v grep | cut -c1-160
+osascript -e 'tell application "System Events" to get name of every process whose frontmost is true'
+osascript -e 'tell application "System Events" to get {name, role description} of every UI element of every window of (every process whose name contains "auth" or name contains "Security")' 2>&1 | cut -c1-1500
+if [[ "$("$tool" shows CoreServicesUIAgent "Move to Trash")" == no ]]; then
+  "$tool" type "$password"; sleep 1; screencapture -x "$output/4b-typed.png"
+fi
 echo "== 設定画面を LaunchServices から開く"
 open "$helper" & sleep 8; look 6-settings
 pkill -x kasane-settings; sleep 1

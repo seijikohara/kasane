@@ -3,7 +3,7 @@
 // アプリは、画面に表示する名前で指定する。要素は、名前、説明、値のどれかで指定する。
 //
 //   added <識別子の先頭>            追加済みの入力ソースの識別子を表示する
-//   select <識別子>                 入力ソースを選ぶ
+//   choose <名前>                   メニューバーの入力メニューで、入力ソースを選ぶ
 //   current                         選択中の入力ソースの識別子を表示する
 //   shows <アプリ> <文字列>         要素があれば yes、なければ no を表示する
 //   click <アプリ> <文字列> [番号]  要素をクリックする。番号は 0 から数え、-1 は最後を表す
@@ -125,6 +125,34 @@ func click(_ point: CGPoint) {
     }
 }
 
+// MARK: - 入力メニュー
+
+/// 入力メニューを開き、項目をクリックする。項目がない場合は、メニューを閉じて `false` を返す。
+func chooseFromInputMenu(_ title: String) -> Bool {
+    let agent = NSRunningApplication
+        .runningApplications(withBundleIdentifier: "com.apple.TextInputMenuAgent").first
+    guard let agent,
+        let bar = attribute(
+            AXUIElementCreateApplication(agent.processIdentifier), kAXExtrasMenuBarAttribute),
+        let button = (attribute(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement])?.first
+    else { return false }
+    func center(_ element: AXUIElement) -> CGPoint {
+        CGPoint(x: frame(element).midX, y: frame(element).midY)
+    }
+    click(center(button))
+    usleep(interval)
+    let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first
+    let items = menu.flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
+    guard let item = items.first(where: { labels($0).contains(title) && frame($0).width > 0 }) else {
+        print("入力メニュー: \(items.map(labels))")
+        press(CGKeyCode(kVK_Escape))
+        return false
+    }
+    click(center(item))
+    usleep(interval)
+    return true
+}
+
 // MARK: - 操作
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -133,12 +161,14 @@ func argument(_ index: Int) -> String { arguments.count > index ? arguments[inde
 switch argument(0) {
 case "added":
     addedSources().map(identifier).filter { $0.hasPrefix(argument(1)) }.forEach { print($0) }
-case "select":
-    guard let source = addedSources().first(where: { identifier($0) == argument(1) }) else {
-        fail("\(argument(1)) を追加していない")
+case "choose":
+    // TISSelectInputSource は使わない。外部のプログラムが日本語の入力ソースを選ぶと、アイコン
+    // だけが変わり、入力先のアプリに届かないことがある。
+    for _ in 0..<attempts {
+        if chooseFromInputMenu(argument(1)) { exit(0) }
+        usleep(interval)
     }
-    let status = TISSelectInputSource(source)
-    if status != noErr { fail("入力ソースを選べない(エラー \(status))") }
+    fail("入力メニューに「\(argument(1))」がない")
 case "current":
     print(identifier(TISCopyCurrentKeyboardInputSource().takeRetainedValue()))
 case "shows":
@@ -161,8 +191,11 @@ case "push":
         let button = elements(of: argument(1)).map(\.element)
             .first { role($0) == kAXButtonRole && labels($0).contains(argument(2)) }
         if let button {
-            let status = AXUIElementPerformAction(button, kAXPressAction as CFString)
-            if status != .success { fail("「\(argument(2))」を押せない(エラー \(status.rawValue))") }
+            let status = AXUIElementPerformAction(button, "AXScrollToVisible" as CFString)
+            usleep(interval * 2)
+            let frame = frame(button)
+            print("scroll \(status.rawValue) \(frame)")
+            click(CGPoint(x: frame.midX, y: frame.midY))
             exit(0)
         }
         usleep(interval)

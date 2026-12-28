@@ -74,12 +74,9 @@ expect() {
     return 1
 }
 
-# 外部のプログラムが日本語の入力ソースを選ぶと、macOS は、入力先のアプリの焦点が変わるまで
-# 切り替えない。選んだ後に、別のアプリを経由して入力先に戻る。
 select_kasane() {
-    "$tool" select "$identifier.Japanese"
-    "$tool" activate Finder
     "$tool" activate "$1"
+    "$tool" choose "Hiragana (Kasane)"
     expect "$1 で Kasane を選ぶ" "$identifier.Japanese" "$tool" current
 }
 
@@ -216,7 +213,7 @@ expect "入力メソッドを終了する" "" input_method
 touch "$output/restarted.txt"
 open -a TextEdit "$output/restarted.txt"
 expect "別の書類を開く" "restarted.txt*" "$tool" title TextEdit
-"$tool" select com.apple.keylayout.US
+"$tool" choose U.S.
 select_kasane TextEdit
 expect "macOS が入力メソッドを起動し直す" "?*" input_method
 sleep 2

@@ -1,0 +1,57 @@
+#!/bin/bash
+# 一時的な診断。マージしない。
+cd "$(dirname "$0")/.."
+app="$1"; output="$2"; mkdir -p "$output"; output="$(cd "$output" && pwd)"
+id=io.github.seijikohara.inputmethod.Kasane; settings="System Settings"
+tool="$(mktemp -d)/tool"; swiftc -O -o "$tool" script/input-source/tool.swift || exit 1
+sw_vers
+defaults write -g NSAutomaticCapitalizationEnabled -bool false
+im() { pgrep -f "Kasane.app/Contents/MacOS/kasane$"; }
+processes() { ps -axo pid,ppid,lstart,command | grep "MacOS/kasane" | grep -v grep; }
+try() { # 名前: 1 語を入力し、結果を表示して改行する
+  "$tool" activate TextEdit
+  "$tool" type nihongo; sleep 2
+  echo "[$1] current=$("$tool" current) text=$("$tool" text TextEdit)"
+  processes
+  "$tool" key 36; "$tool" key 36; sleep 1
+}
+mkdir -p "$HOME/Library/Input Methods"; ditto "$app" "$HOME/Library/Input Methods/Kasane.app"
+open "$HOME/Library/Input Methods/Kasane.app"; sleep 12
+processes
+if [[ "$("$tool" shows "$settings" Allow)" == yes ]]; then
+  echo "許可を求めた"; "$tool" click "$settings" Allow
+else
+  echo "許可を求めない"
+  "$tool" click Kasane "キーボードの設定を開く"; "$tool" click "$settings" "Edit…"; sleep 2
+  "$tool" click "$settings" Add; "$tool" click "$settings" "Use keyword to filter input sources"
+  "$tool" type japanese; sleep 2; screencapture -x "$output/a.png"
+  "$tool" click "$settings" Japanese -1; sleep 1; "$tool" click "$settings" "Hiragana (Kasane)"; sleep 1
+  screencapture -x "$output/b.png"; "$tool" dump "$settings" > "$output/settings.txt"
+  "$tool" click "$settings" Add -1; sleep 2; screencapture -x "$output/c.png"; "$tool" click "$settings" Done
+fi
+sleep 2; "$tool" added "$id"; osascript -e "quit app \"$settings\""
+if [[ -z "$("$tool" added "$id")" ]]; then
+  echo "追加できないため、診断に限り設定を直接書く"
+  defaults write com.apple.inputsources AppleEnabledThirdPartyInputSources -array \
+    "{\"Bundle ID\"=\"$id\";InputSourceKind=\"Keyboard Input Method\";}" \
+    "{\"Bundle ID\"=\"$id\";\"Input Mode\"=\"com.apple.inputmethod.Japanese\";InputSourceKind=\"Input Mode\";}"
+  killall cfprefsd TextInputMenuAgent; sleep 3
+fi
+: > "$output/document.txt"; open -a TextEdit "$output/document.txt"; sleep 5
+"$tool" activate TextEdit; "$tool" select "$id.Japanese"
+try "1 選んだ直後"
+sleep 5; try "2 5 秒後"
+"$tool" select com.apple.keylayout.US; sleep 1; "$tool" select "$id.Japanese"; sleep 3
+try "3 選び直した後"
+screencapture -x "$output/d.png"
+kill $(im); sleep 2; echo "入力メソッドのプロセスを終了した"
+try "4 終了した直後"
+sleep 5; try "5 終了の 5 秒後"
+"$tool" select com.apple.keylayout.US; sleep 1; "$tool" select "$id.Japanese"; sleep 3
+try "6 選び直した後(設定画面は動作中)"
+pkill -f "kasane --settings"; sleep 2
+"$tool" select com.apple.keylayout.US; sleep 1; "$tool" select "$id.Japanese"; sleep 3
+try "7 設定画面を終了し、選び直した後"
+screencapture -x "$output/e.png"
+log show --last 4m --style compact --predicate 'process == "imklaunchagent" OR process CONTAINS "kasane" OR (process == "TextEdit" AND (eventMessage CONTAINS[c] "input" OR eventMessage CONTAINS "IMK")) OR eventMessage CONTAINS "inputmethod.Kasane"' > "$output/system.log" 2>&1
+grep -iE "imk|connection_name|_Connection|launch" "$output/system.log" | cut -c1-260 | head -80

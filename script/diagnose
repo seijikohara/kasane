@@ -1,43 +1,24 @@
 #!/bin/bash
-# 一時的な診断。マージしない。公証のないアプリを利用者が許可した後の、2 つのアプリの起動を調べる。
+# 一時的な診断。マージしない。入力の試験の後に、隔離の印がある設定画面の起動を調べる。
 [[ "${GITHUB_ACTIONS:-}" == true ]] || exit 1
 cd "$(dirname "$0")/.."
 app="$1"; output="$2"; mkdir -p "$output"; output="$(cd "$output" && pwd)"
-settings="System Settings"; installed="$HOME/Library/Input Methods/Kasane.app"
-helper="$installed/Contents/Helpers/KasaneSettings.app"
-administrator=tester; password=kasane
+installed="$HOME/Library/Input Methods/Kasane.app"; helper="$installed/Contents/Helpers/KasaneSettings.app"
 tool="$(mktemp -d)/tool"; swiftc -O -o "$tool" script/input-source/tool.swift || exit 1
 sw_vers
-sudo sysadminctl -addUser "$administrator" -password "$password" -admin 2>&1 | tail -2
-processes() { ps -axo pid,command | grep -iE "[M]acOS/kasane" || echo "(プロセスなし)"; }
-quarantine() { xattr -p com.apple.quarantine "$1" 2>&1 | sed 's/;[0-9A-F-]*$//'; }
-look() { # 名前: 画面、プロセス、確認の画面を記録する
-  echo "== $1"; processes; quarantine "$installed"; quarantine "$helper"
-  screencapture -x "$output/$1.png"
-  for name in CoreServicesUIAgent SecurityAgent coreautha "$settings"; do
-    "$tool" dump "$name" > "$output/$1-${name// /-}.txt" 2>&1
-  done
-  cat "$output/$1-CoreServicesUIAgent.txt" "$output/$1-SecurityAgent.txt" "$output/$1-coreautha.txt" | cut -c1-200 | head -30
+renew() { # 設定画面を新しいファイルに置き換え、隔離の印を付ける
+  "$tool" shows CoreServicesUIAgent Done | grep -q yes && "$tool" push CoreServicesUIAgent Done
+  pkill -x kasane-settings; sleep 2; rm -rf "$helper"; ditto "$app/Contents/Helpers/KasaneSettings.app" "$helper"
+  xattr -w -r com.apple.quarantine "0181;$(printf '%x' "$(date +%s)");Homebrew Cask;$(uuidgen)" "$helper"
 }
-"$tool" choose U.S.; "$tool" current; pkill -x TextEdit
-pkill -x kasane-settings; pkill -x kasane; sleep 2
-rm -rf "$installed"; ditto "$app" "$installed"
-xattr -w -r com.apple.quarantine "0181;$(printf '%x' "$(date +%s)");Homebrew Cask;$(uuidgen)" "$installed"
-open "$installed" & sleep 8; look 1-blocked
-"$tool" push CoreServicesUIAgent Done; sleep 1
-open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 5; look 2-privacy
-"$tool" push "$settings" "Open Anyway"; echo "push exit=$?"; sleep 4; look 3-confirm
-if [[ "$("$tool" shows CoreServicesUIAgent "Open Anyway")" == yes ]]; then
-  "$tool" push CoreServicesUIAgent "Open Anyway"; sleep 4; look 4-password
-fi
-"$tool" fill coreautha 0 "$administrator"; "$tool" fill coreautha 1 "$password"; screencapture -x "$output/4b-filled.png"
-"$tool" push coreautha OK; sleep 10; look 5-approved
-echo "== 許可した後の入力"
-: > "$output/approved.txt"; open -a TextEdit "$output/approved.txt" & sleep 6
-"$tool" activate TextEdit; "$tool" choose "Hiragana (Kasane)"; "$tool" current; sleep 3; "$tool" type nihongo; sleep 2
-echo "text=$("$tool" text TextEdit)"; look 6-input
-echo "== 入力メニューから設定画面を開く"
-"$tool" choose "設定…"; sleep 6; look 7-settings
-log show --last 3m --style compact --predicate 'process == "syspolicyd" AND (eventMessage CONTAINS[c] "kasane" OR eventMessage CONTAINS "GK")' > "$output/system.log" 2>&1
-grep -iE "kasane|evaluat|scan" "$output/system.log" | cut -c1-260 | tail -40
+look() {
+  echo "== $1"; ps -axo pid,ppid,stat,command | grep -E "[M]acOS/kasane"; screencapture -x "$output/$1.png"
+  "$tool" dump CoreServicesUIAgent | grep StaticText | cut -c1-160
+  echo "frontmost=$(lsappinfo info -only name "$(lsappinfo front)")"
+}
+pkill -x kasane-settings; sleep 1
+"$tool" activate TextEdit; "$tool" choose "Hiragana (Kasane)"; sleep 1
+"$tool" choose "設定…" | tail -1; sleep 6; look 1-menu-without-quarantine
+renew; "$tool" activate TextEdit; "$tool" choose "設定…" | tail -1; sleep 6; look 2-menu-with-quarantine
+renew; "$helper/Contents/MacOS/kasane-settings" > "$output/direct.log" 2>&1 & sleep 9; look 3-direct-with-quarantine
 exit 0

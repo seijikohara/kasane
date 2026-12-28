@@ -27,11 +27,13 @@ Xcode の本体は不要である。GPUI のシェーダーを、アプリの起
    script/bundle
    ```
 
-3. `~/Library/Input Methods` に設置し、入力ソースに追加する。設置済みの Kasane は置き換わる。
+3. `~/Library/Input Methods` に設置し、macOS に登録する。設置済みの Kasane は置き換わる。
 
    ```sh
    script/install
    ```
+
+4. 初めて設置した場合は、[入力ソースに追加する](README.md#入力ソースの追加)。
 
 自分の Mac で作成したアプリには、実行の許可は不要である。
 
@@ -53,6 +55,20 @@ Xcode の本体は不要である。GPUI のシェーダーを、アプリの起
 
 統合テストは、候補ウィンドウを画面に表示する。画面にログインした状態で実行する。
 統合テストは、キー入力の応答時間も表示する。
+
+### 実際のアプリへの入力を試験する
+
+`script/test-input-source` は、Kasane を入力ソースに追加し、次のアプリに入力する。
+
+- テキストエディット
+- Safari
+- Google Chrome
+- ターミナル
+
+試験は、キーボードの設定を変え、画面を操作する。利用者の設定を守るため、GitHub Actions の runner だけで動く。
+nightly とリリースのワークフローは、macOS 15、26、27 で試験を行う。
+リリースは、試験が成功した場合だけ公開する。
+各段階の画面は、ワークフローの実行の artifact `input-source-macos-<版>` に残る。
 
 ### 変換の精度を測る
 
@@ -79,9 +95,11 @@ Xcode の本体は不要である。GPUI のシェーダーを、アプリの起
 | `resources` | アイコン、`Info.plist`、表示名の翻訳 |
 | `script/fetch-assets` | 辞書データと言語モデルを取得する |
 | `script/bundle` | アプリのバンドルを作成し、署名する |
-| `script/install` | 作成したアプリを設置する |
+| `script/install` | 作成したアプリを設置し、macOS に登録する |
+| `script/test-input-source` | 入力ソースに追加したアプリで、実際のアプリに入力する |
 | `.github/workflows/ci.yml` | プルリクエストと `develop` のコミットを検査する |
-| `.github/workflows/build.yml` | 次の 2 つのワークフローのために、テストとビルドを行う |
+| `.github/workflows/build.yml` | nightly とリリースのために、テストとビルドを行う |
+| `.github/workflows/input-source.yml` | nightly とリリースのために、実際のアプリへの入力を試験する |
 | `.github/workflows/nightly.yml` | nightly のビルドを置き換える |
 | `.github/workflows/release.yml` | リリースを公開する |
 

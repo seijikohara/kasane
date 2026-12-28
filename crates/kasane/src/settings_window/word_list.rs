@@ -4,7 +4,7 @@ use std::{fs, io, path::Path};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, PathPromptOptions, Render,
-    SharedString, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    SharedString, UniformListScrollHandle, Window, div, prelude::*, px, text, uniform_list,
 };
 use kasane_engine::user_dictionary::{UserDictionary, UserWord, WordClass};
 
@@ -261,16 +261,16 @@ impl WordList {
                             .flex_none()
                             .truncate()
                             .text_color(theme.text_muted)
-                            .child(word.reading.clone()),
+                            .child(text!(id = ("reading", index), word.reading.clone())),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(word.surface.clone()),
+                            .child(text!(id = ("surface", index), word.surface.clone())),
                     )
-                    .child(caption(theme).child(word.class.label()))
+                    .child(caption(theme).child(text!(id = ("class", index), word.class.label())))
                     .child(
                         Button::icon_only(
                             ("remove", index),
@@ -319,7 +319,7 @@ impl Render for WordList {
                                 } else {
                                     theme.text_muted
                                 };
-                                div().text_color(color).child(message.text.clone())
+                                div().text_color(color).child(text!(message.text.clone()))
                             })),
                     )
                     .child(
@@ -341,7 +341,7 @@ impl Render for WordList {
                             this.items_center()
                                 .justify_center()
                                 .text_color(theme.text_muted)
-                                .child(empty_text)
+                                .child(text!(empty_text))
                         } else {
                             this.child(
                                 uniform_list(

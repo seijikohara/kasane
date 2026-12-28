@@ -275,10 +275,13 @@ pub fn card(theme: &Theme) -> Div {
 }
 
 /// 設定の名前、説明、操作の部品を 1 行に並べる。
+///
+/// スクリーンリーダーは、部品の名前に続けて説明を読み上げる。
+#[must_use]
 pub fn setting_row(
     title: &'static str,
     description: &'static str,
-    control: impl IntoElement,
+    control: Stateful<Div>,
     theme: &Theme,
 ) -> Div {
     div()
@@ -294,7 +297,7 @@ pub fn setting_row(
                 .child(title)
                 .child(caption(theme).child(description)),
         )
-        .child(control)
+        .child(control.aria_description(description))
 }
 
 /// 補足の文字の要素を作る。

@@ -3,16 +3,24 @@
 //! 入力ソースの API は Carbon の Text Input Source Services にある。objc2 に対応する
 //! crate がないため、必要な関数だけを宣言する。
 
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, path::Path, ptr::NonNull};
 
 use anyhow::{Context as _, Result, ensure};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
-use objc2_foundation::NSBundle;
+
+use crate::bundle;
 
 /// 日本語入力のモードの識別子。
 pub const JAPANESE_MODE: &str = "com.apple.inputmethod.Japanese";
 /// 英数入力のモードの識別子。
 pub const ROMAN_MODE: &str = "com.apple.inputmethod.Roman";
+
+/// 入力ソースを追加する、システム設定の画面。
+pub const KEYBOARD_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
+
+/// macOS が入力メソッドを探すディレクトリ。ホームディレクトリの下と、ルートの下にある。
+const INSTALLATION_DIRECTORY: &str = "Library/Input Methods";
 
 /// Text Input Source Services が成功を表す値。
 const NO_ERROR: i32 = 0;
@@ -42,11 +50,20 @@ pub fn is_secure_input() -> bool {
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
+/// 一覧に含める入力ソース。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// 利用者が追加した入力ソース。
+    Enabled,
+    /// 設置済みの、すべての入力ソース。
+    Installed,
+}
+
 /// アプリの入力ソースの一覧。
 struct InputSources(CFRetained<CFArray>);
 
 impl InputSources {
-    fn of_bundle(identifier: &str) -> Option<Self> {
+    fn of_bundle(identifier: &str, scope: Scope) -> Option<Self> {
         let identifier = CFString::from_str(identifier);
         // SAFETY: Carbon が定義する定数である。
         let key = unsafe { kTISPropertyBundleID };
@@ -54,7 +71,10 @@ impl InputSources {
         // SAFETY: 辞書のキーと値は、API が指定する型である。戻り値の所有権は、呼び出し側
         // にある。
         unsafe {
-            let list = TISCreateInputSourceList(Some(filter.as_opaque()), 1)?;
+            let list = TISCreateInputSourceList(
+                Some(filter.as_opaque()),
+                u8::from(scope == Scope::Installed),
+            )?;
             Some(Self(CFRetained::from_raw(list)))
         }
     }
@@ -68,7 +88,11 @@ impl InputSources {
     }
 }
 
-fn is_enabled(source: InputSource) -> bool {
+/// 入力ソースの、有効かどうかのプロパティを返す。
+///
+/// macOS は、利用者が追加していない入力モードにも `true` を返す。追加済みかどうかの判定
+/// には、[`is_added`] を使う。
+fn is_marked_as_enabled(source: InputSource) -> bool {
     // SAFETY: プロパティの値は CFBoolean である。入力ソースは有効である。
     unsafe {
         TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled)
@@ -76,22 +100,35 @@ fn is_enabled(source: InputSource) -> bool {
     }
 }
 
-/// 入力ソースとして有効かどうかを返す。
+/// macOS が入力メソッドを探すディレクトリに、アプリがあるかどうかを返す。
 #[must_use]
-pub fn is_registered() -> bool {
-    NSBundle::mainBundle()
-        .bundleIdentifier()
-        .and_then(|identifier| InputSources::of_bundle(&identifier.to_string()))
-        .is_some_and(|sources| sources.iter().any(is_enabled))
+pub fn is_installed() -> bool {
+    Path::new(&bundle::input_method().bundlePath().to_string())
+        .parent()
+        .is_some_and(|directory| directory.ends_with(INSTALLATION_DIRECTORY))
 }
 
-/// 実行中のアプリを登録し、入力ソースとして有効にする。
+/// 利用者が、アプリを入力ソースに追加したかどうかを返す。
+#[must_use]
+pub fn is_added() -> bool {
+    bundle::input_method()
+        .bundleIdentifier()
+        .and_then(|identifier| InputSources::of_bundle(&identifier.to_string(), Scope::Enabled))
+        .is_some_and(|sources| sources.iter().next().is_some())
+}
+
+/// アプリを macOS に登録し、入力ソースへの追加を要求する。
+///
+/// 追加できたかどうかを返す。macOS 15 以降の `TISEnableInputSource` は、成功を返しても
+/// 入力ソースを追加しない。代わりに、システム設定のキーボードの画面を開く。macOS 15 と
+/// macOS 26 は、システム設定で利用者に許可を求める。macOS 27 は許可を求めないため、利用者が
+/// 入力ソースの一覧に追加する。
 ///
 /// # Errors
 ///
 /// アプリのバンドルの外で動いている場合と、macOS が登録を拒否した場合にエラーを返す。
-pub fn register() -> Result<()> {
-    let bundle = NSBundle::mainBundle();
+pub fn register() -> Result<bool> {
+    let bundle = bundle::input_method();
     let identifier = bundle
         .bundleIdentifier()
         .context("アプリのバンドルから起動していない")?;
@@ -102,19 +139,19 @@ pub fn register() -> Result<()> {
     let status = unsafe { TISRegisterInputSource(&url) };
     ensure!(status == NO_ERROR, "登録に失敗した(エラー {status})");
 
-    let sources = InputSources::of_bundle(&identifier.to_string());
+    let sources = InputSources::of_bundle(&identifier.to_string(), Scope::Installed);
     let mut count = 0;
     for source in sources.iter().flat_map(InputSources::iter) {
         count += 1;
-        if !is_enabled(source) {
+        if !is_marked_as_enabled(source) {
             // SAFETY: 入力ソースは、一覧が有効な間、有効である。
             let status = unsafe { TISEnableInputSource(source) };
-            ensure!(status == NO_ERROR, "有効化に失敗した(エラー {status})");
+            ensure!(status == NO_ERROR, "追加に失敗した(エラー {status})");
         }
     }
     ensure!(
         count > 0,
         "登録した入力ソースが見つからない。ログアウトしてから、もう一度実行する"
     );
-    Ok(())
+    Ok(is_added())
 }

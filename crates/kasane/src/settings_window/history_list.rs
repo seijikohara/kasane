@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, PromptButton, PromptLevel, Render, SharedString,
-    Window, div, prelude::*, px, uniform_list,
+    Window, div, prelude::*, px, text, uniform_list,
 };
 use kasane_engine::history::{History, HistoryEntry};
 
@@ -120,19 +120,19 @@ impl HistoryList {
                             .flex_none()
                             .truncate()
                             .text_color(theme.text_muted)
-                            .child(entry.reading.clone()),
+                            .child(text!(id = ("reading", index), entry.reading.clone())),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(entry.surface.clone()),
+                            .child(text!(id = ("surface", index), entry.surface.clone())),
                     )
                     .child(
                         caption(theme)
                             .font_features(tabular_digits())
-                            .child(format!("{} 回", entry.count)),
+                            .child(text!(id = ("count", index), format!("{} 回", entry.count))),
                     )
                     .child(
                         Button::icon_only(
@@ -178,7 +178,7 @@ impl Render for HistoryList {
                             .min_w_0()
                             .truncate()
                             .text_color(theme.critical)
-                            .children(self.error.clone()),
+                            .children(self.error.clone().map(|error| text!(error))),
                     )
                     .when(!self.is_history_empty, |this| {
                         this.child(
@@ -200,7 +200,7 @@ impl Render for HistoryList {
                             this.items_center()
                                 .justify_center()
                                 .text_color(theme.text_muted)
-                                .child(empty_text)
+                                .child(text!(empty_text))
                         } else {
                             this.child(
                                 uniform_list(

@@ -1,0 +1,56 @@
+name: Input source
+
+# ビルドしたアプリを入力ソースに追加し、実際のアプリに入力する。「app」という名前の
+# artifact を使う。
+on:
+  workflow_call:
+    inputs:
+      archive:
+        description: アーカイブのファイル名
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  type:
+    name: Type in apps on macOS ${{ matrix.macos }}
+    strategy:
+      # 他の版の結果も必要である。
+      fail-fast: false
+      matrix:
+        include:
+          - macos: 15
+            image: macos-15
+          - macos: 26
+            image: macos-26
+          # イメージの名前は、含まれる Xcode の版を表す。
+          - macos: 27
+            image: xcode-27
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: target/app
+      - name: アプリのバンドルを展開する
+        env:
+          ARCHIVE: ${{ inputs.archive }}
+        run: ditto -x -k "target/app/$ARCHIVE" target/app
+      - name: 入力ソースに追加し、アプリに入力する
+        # 画面の操作が止まった場合も、記録を保存する。
+        timeout-minutes: 12
+        run: script/test-input-source target/app/Kasane.app target/input-source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: input-source-macos-${{ matrix.macos }}
+          path: target/input-source
+          # 記録がない場合は、テストを実行していない。
+          if-no-files-found: error
+          retention-days: 7

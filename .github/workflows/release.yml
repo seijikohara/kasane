@@ -60,9 +60,16 @@ jobs:
       build-number: ${{ needs.version.outputs.number }}
       label: ${{ needs.version.outputs.label }}
 
+  input-source:
+    name: Test
+    needs: [version, build]
+    uses: ./.github/workflows/input-source.yml
+    with:
+      archive: ${{ needs.version.outputs.archive }}
+
   publish:
     name: Publish the release
-    needs: [version, build]
+    needs: [version, build, input-source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

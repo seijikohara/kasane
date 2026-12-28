@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# target/bundle/Kasane.app を作成する。
+# target/bundle/Kasane.app を作成する。設定画面のアプリは、Kasane.app の中に入れる。
 #
 # 先に script/fetch-assets を実行し、辞書と言語モデルを用意する。
 #
@@ -20,7 +20,7 @@ readonly contents="$app/Contents"
 readonly resources="$contents/Resources"
 readonly images="target/bundle/images"
 readonly iconset="$images/AppIcon.iconset"
-readonly plist="$contents/Info.plist"
+readonly settings="$contents/Helpers/KasaneSettings.app"
 
 for file in kasane.dict zenz.gguf; do
     if [[ ! -f "assets/$file" ]]; then
@@ -36,8 +36,10 @@ export MACOSX_DEPLOYMENT_TARGET
 cargo build --release --locked --package kasane
 
 rm -rf "$app" "$images"
-mkdir -p "$contents/MacOS" "$resources" "$iconset"
+mkdir -p "$contents/MacOS" "$resources" "$settings/Contents/MacOS" "$settings/Contents/Resources" \
+    "$iconset"
 cp target/release/kasane "$contents/MacOS/kasane"
+cp target/release/kasane-settings "$settings/Contents/MacOS/kasane-settings"
 
 # render <SVG> <幅> <高さ> <形式> <出力>
 render() {
@@ -50,6 +52,7 @@ for size in 16 32 128 256 512; do
         "$iconset/icon_${size}x${size}@2x.png"
 done
 iconutil --convert icns --output "$resources/AppIcon.icns" "$iconset"
+cp "$resources/AppIcon.icns" "$settings/Contents/Resources/AppIcon.icns"
 
 # 入力メニューのアイコン。1 つのファイルに、2 つの解像度の画像を入れる。
 for mode in Japanese Roman; do
@@ -66,11 +69,17 @@ script/third-party-licenses >"$resources/ThirdPartyLicenses.txt"
 
 version="${KASANE_VERSION:-$(cargo metadata --format-version 1 --no-deps --locked |
     plutil -extract packages.0.version raw -)}"
-cp resources/Info.plist "$plist"
-plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$plist"
-plutil -replace CFBundleVersion -string "${BUILD_NUMBER:-1}" "$plist"
+cp resources/Info.plist "$contents/Info.plist"
+cp resources/Settings-Info.plist "$settings/Contents/Info.plist"
+for plist in "$contents/Info.plist" "$settings/Contents/Info.plist"; do
+    plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$plist"
+    plutil -replace CFBundleVersion -string "${BUILD_NUMBER:-1}" "$plist"
+done
 
-codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
-codesign --verify --strict "$app"
+# 外側の署名は、内側のアプリの署名を含む。内側から順に署名する。
+for bundle in "$settings" "$app"; do
+    codesign --force --sign "${CODESIGN_IDENTITY:--}" "$bundle"
+done
+codesign --verify --strict --deep "$app"
 
 echo "作成: $app"

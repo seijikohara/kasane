@@ -1,0 +1,84 @@
+name: Build
+
+# コミットをテストし、アプリのバンドルを作成する。nightly とリリースが、同じ手順を使う。
+# アーカイブは、「app」という名前の artifact になる。
+on:
+  workflow_call:
+    inputs:
+      archive:
+        description: アーカイブのファイル名
+        required: true
+        type: string
+      version:
+        description: アプリが表示する版。例は 2026.12.28-1
+        required: true
+        type: string
+      build-number:
+        description: CFBundleVersion の値
+        required: true
+        type: string
+      label:
+        description: 「このアプリについて」に表示するビルドの補足
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  app:
+    name: Test and build the app
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: rust-toolchain.toml のツールチェーンを導入する
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # macOS の runner は待ち時間が長いため、テストとビルドを 1 つのジョブで行う。
+      - name: テストを実行する
+        run: cargo test --workspace --locked
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            assets/mozc
+            assets/zenz.gguf
+          key: assets-${{ hashFiles('script/assets.sha256') }}
+      # キャッシュの内容も、チェックサムと照合する。
+      - name: 辞書データと言語モデルを用意する
+        run: script/fetch-assets
+      - name: 言語モデルのテストを実行する
+        run: cargo test --release --package kasane_neural --locked -- --ignored
+      - name: アプリのバンドルを作成する
+        env:
+          KASANE_VERSION: ${{ inputs.version }}
+          KASANE_BUILD: ${{ inputs.label }}
+          BUILD_NUMBER: ${{ inputs.build-number }}
+        run: script/bundle
+      - name: アプリの起動を確認する
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          actual="$(target/bundle/Kasane.app/Contents/MacOS/kasane --version)"
+          if [[ "$actual" != "Kasane $VERSION" ]]; then
+            echo "::error::版が一致しない: $actual"
+            exit 1
+          fi
+      - name: アプリのバンドルを圧縮する
+        env:
+          ARCHIVE: ${{ inputs.archive }}
+        # ditto は、バンドルの権限と署名を保つ。
+        run: ditto -c -k --keepParent target/bundle/Kasane.app "$ARCHIVE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ inputs.archive }}
+          if-no-files-found: error
+          retention-days: 7
+          # アーカイブは圧縮済みである。
+          compression-level: 0

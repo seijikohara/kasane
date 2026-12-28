@@ -10,6 +10,8 @@ mod menu;
 mod panel_window;
 mod server;
 
+use std::path::Path;
+
 use anyhow::{Context as _, Result};
 use async_channel::Receiver;
 use gpui::{App, AsyncApp, WindowingRequest};
@@ -21,9 +23,13 @@ use objc2_input_method_kit::IMKServer;
 use self::{controller::Controller, panel_window::PanelWindow, server::Server};
 use crate::{
     host::{Host, Resources},
+    input_source,
     storage::Storage,
     theme::Theme,
 };
+
+/// macOS が入力メソッドを探すディレクトリ。ホームディレクトリの下と、ルートの下にある。
+const INSTALLATION_DIRECTORY: &str = "Library/Input Methods";
 
 /// 入力メソッドを起動する。アプリが終了するまで戻らない。
 ///
@@ -32,7 +38,25 @@ use crate::{
 /// 辞書を開けない場合と、macOS に接続できない場合にエラーを返す。
 pub fn run() -> Result<()> {
     let storage = Storage::for_user().context("ホームディレクトリが不明である")?;
-    serve(&Resources::locate(), storage, connect, |_| {})
+    serve(&Resources::locate(), storage, connect, |_| set_up())
+}
+
+/// 設置した後の最初の起動で、入力ソースに登録し、設定画面を開く。
+///
+/// macOS は、登録済みの入力メソッドだけを起動する。未登録での起動は、ユーザーがアプリを
+/// 開いたことを意味する。
+fn set_up() {
+    let bundle = NSBundle::mainBundle().bundlePath().to_string();
+    let is_installed = Path::new(&bundle)
+        .parent()
+        .is_some_and(|directory| directory.ends_with(INSTALLATION_DIRECTORY));
+    if !is_installed || input_source::is_registered() {
+        return;
+    }
+    if let Err(error) = input_source::register() {
+        log::error!("入力ソースに登録できない: {error:#}");
+    }
+    menu::open_settings();
 }
 
 /// 入力欄からのキー入力を処理する。アプリが終了するまで戻らない。

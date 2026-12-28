@@ -1,5 +1,8 @@
 use super::*;
-use crate::dictionary::{Dictionary, PosId, SpecialPos, builder::DictionaryBuilder};
+use crate::{
+    dictionary::{Dictionary, PosId, SpecialPos, builder::DictionaryBuilder},
+    user_dictionary::{UserDictionary, UserWord, WordClass},
+};
 
 const NOUN: PosId = 1;
 const PARTICLE: PosId = 2;
@@ -352,8 +355,225 @@ fn applies_only_the_latest_result() {
 }
 
 #[test]
+fn does_not_repeat_committed_segments_in_a_late_result() {
+    let settings = Settings {
+        auto_commit: AutoCommit::Early,
+        suggestions: false,
+        ..Settings::default()
+    };
+    let mut session = Session::new(converter(), Delayed::default(), settings);
+    let mut committed = String::new();
+    for character in "kyouhaharekyouhaharekanjikanji".chars() {
+        committed += &session
+            .handle(KeyEvent::new(Key::Character(character)))
+            .committed;
+        if !committed.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(committed, "今日は");
+    let rest = session.view().text();
+
+    // 確定した文節を含む読みの依頼は、結果を反映しない。
+    let jobs = session.backend.0.clone();
+    let (latest, stale) = jobs.split_last().unwrap();
+    for job in stale {
+        let segment = Segment::chosen(job.reading.clone(), "古い結果");
+        let conversion = Conversion {
+            segments: vec![segment],
+        };
+        assert!(!session.complete(job.revision, conversion));
+    }
+    assert_eq!(session.view().text(), rest);
+    // 残りの読みを、確定した文節を文脈に加えて依頼し直す。
+    assert!(!latest.reading.starts_with("きょうは"));
+    assert!(latest.left_context.ends_with("今日は"));
+}
+
+#[test]
 fn limits_the_length_of_the_left_context() {
     let mut session = session();
     session.set_left_context(&"あ".repeat(MAX_CONTEXT_LENGTH + 10));
     assert_eq!(session.left_context.chars().count(), MAX_CONTEXT_LENGTH);
+}
+
+#[test]
+fn shows_the_conversion_after_replacing_the_next_character() {
+    let mut session = session();
+    type_text(&mut session, "kyouhahonn");
+    press(&mut session, Key::Left);
+    type_text(&mut session, "n");
+    // 未確定の「n」が「ん」になり、後ろの「ん」を削除するため、読みは変わらない。
+    press(&mut session, Key::Delete);
+    assert_eq!(session.view().text(), "今日はほん");
+    assert_eq!(press(&mut session, Key::Enter), "今日はほん");
+}
+
+#[test]
+fn keeps_segments_of_a_learned_sentence() {
+    let mut session = session();
+    let word = UserWord::new("かさね", "Kasane", WordClass::Noun).unwrap();
+    session
+        .converter
+        .set_user_dictionary(UserDictionary::new([word]));
+    let text = "kasanehakanjiharekanjiharekanjiharekanjihare";
+    type_text(&mut session, text);
+    press(&mut session, Key::Space);
+    let segments = clauses(&session);
+    assert!(segments.len() > 1);
+    press(&mut session, Key::Enter);
+
+    type_text(&mut session, text);
+    press(&mut session, Key::Space);
+    assert_eq!(clauses(&session), segments);
+}
+
+#[test]
+fn commits_the_chosen_suggestion_before_the_next_character() {
+    let mut session = session_with(Settings::default());
+    type_text(&mut session, "kyouhahare");
+    press(&mut session, Key::Enter);
+    type_text(&mut session, "kyou");
+    press(&mut session, Key::Tab);
+    assert_eq!(session.view().text(), "今日は晴れ");
+    assert_eq!(press(&mut session, Key::Character('d')), "今日は晴れ");
+    assert_eq!(session.view().text(), "d");
+}
+
+#[test]
+fn does_not_learn_a_forgotten_candidate_again() {
+    let mut session = session();
+    let choose_feeling = |session: &mut Session<DictionaryOnly>| {
+        type_text(session, "kanji");
+        press(session, Key::Space);
+        while clauses(session)[0].0 != "感じ" {
+            press(session, Key::Space);
+        }
+    };
+    choose_feeling(&mut session);
+    let forget = KeyEvent {
+        control: true,
+        ..KeyEvent::new(Key::Delete)
+    };
+    assert!(session.handle(forget).is_handled);
+    assert_eq!(press(&mut session, Key::Enter), "感じ");
+    assert!(session.converter.history().is_empty());
+
+    // 削除した後に選び直した候補は、学習する。
+    choose_feeling(&mut session);
+    assert!(session.handle(forget).is_handled);
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Up);
+    assert_eq!(press(&mut session, Key::Enter), "感じ");
+    assert_eq!(session.converter.history().len(), 1);
+}
+
+#[test]
+fn returns_to_kana_after_deleting_the_latin_letters() {
+    let mut session = session();
+    type_text(&mut session, "kyouA");
+    press(&mut session, Key::Backspace);
+    type_text(&mut session, "ha");
+    assert_eq!(session.view().text(), "今日は");
+}
+
+#[test]
+fn keeps_characters_without_another_width() {
+    let mut session = session();
+    type_text(&mut session, "¥");
+    press(&mut session, Key::Function(9));
+    assert_eq!(session.view().text(), "￥");
+    press(&mut session, Key::Function(10));
+    assert_eq!(session.view().text(), "¥");
+
+    // 漢字には、英字の表記がない。
+    session.reset();
+    type_text(&mut session, "漢");
+    press(&mut session, Key::Function(9));
+    assert_eq!(press(&mut session, Key::Enter), "漢");
+}
+
+/// 乱数で作ったキー列を入力し、表示中の文節の読みと、入力した読みの一致を確かめる。
+///
+/// 一致しない場合は、確定した時に文字を失うか、同じ文字を 2 回入力する。
+#[test]
+fn keeps_the_reading_for_random_keys() {
+    const ROUNDS: usize = 300;
+    const MAX_KEYS: usize = 120;
+    const CHARACTERS: &str = "aiueokstnhmyrwgzdbpnnaiueokyouhaharekanjiAZ120,.-/[]!?~¥é漢ｶ😀";
+    const KEYS: [Key; 17] = [
+        Key::Space,
+        Key::Escape,
+        Key::Backspace,
+        Key::Backspace,
+        Key::Delete,
+        Key::Tab,
+        Key::Left,
+        Key::Left,
+        Key::Right,
+        Key::Up,
+        Key::Down,
+        Key::Home,
+        Key::End,
+        Key::Function(7),
+        Key::Function(10),
+        Key::Kana,
+        Key::Enter,
+    ];
+    let characters: Vec<char> = CHARACTERS.chars().collect();
+    let converter = converter();
+    // 失敗を再現できるように、固定した値から始める xorshift を使う。
+    let mut state = 0x1234_5678_9ABC_DEF1_u64;
+    let mut random = |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % limit as u64).unwrap()
+    };
+    for _ in 0..ROUNDS {
+        let auto_commit = [AutoCommit::Off, AutoCommit::Late, AutoCommit::Early][random(3)];
+        let settings = Settings {
+            auto_commit,
+            live_conversion: random(5) != 0,
+            ..Settings::default()
+        };
+        let mut session = Session::new(converter.clone(), Delayed::default(), settings);
+        let mut keys = Vec::new();
+        for _ in 0..random(MAX_KEYS) {
+            let mut event = KeyEvent::new(if random(5) == 0 {
+                KEYS[random(KEYS.len())]
+            } else {
+                Key::Character(characters[random(characters.len())])
+            });
+            if !matches!(event.key, Key::Character(_)) {
+                event.shift = random(3) == 0;
+                event.control = random(12) == 0;
+            }
+            keys.push(event);
+            let _ = session.handle(event);
+            // 言語モデルの結果は、次のキー入力の前に届く場合と、届かない場合がある。
+            if random(3) == 0
+                && let Some(job) = session.backend.0.last().cloned()
+            {
+                let request = Request {
+                    reading: &job.reading,
+                    left_context: &job.left_context,
+                };
+                session.complete(job.revision, converter.convert(request));
+            }
+            let segments = match &session.phase {
+                Phase::Converting(selection) => &selection.segments,
+                Phase::Composing if session.shows_live_conversion() => {
+                    &session.live.conversion.segments
+                }
+                Phase::Composing => continue,
+            };
+            let shown: String = segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect();
+            let reading = session.composition.reading(settings.text_style);
+            assert_eq!(shown, reading, "{keys:?}");
+        }
+    }
 }

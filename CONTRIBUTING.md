@@ -1,0 +1,142 @@
+# Kasane の開発に参加する
+
+本書は、Kasane を変更する Rust 開発者のための文書である。
+内部の構造は[設計](docs/architecture.md)に記載する。
+
+## ソースからビルドする
+
+次のツールが必要である。
+
+| ツール | 用途 | 導入の方法 |
+| --- | --- | --- |
+| [rustup](https://rustup.rs) | Rust のビルド。版は `rust-toolchain.toml` が選ぶ。 | 公式サイトの手順に従う |
+| Xcode Command Line Tools | リンカーと macOS SDK | `xcode-select --install` |
+| CMake | 言語モデルを動かす llama.cpp のビルド | `brew install cmake` |
+
+Xcode の本体は不要である。GPUI のシェーダーを、アプリの起動時にコンパイルするためである。
+
+1. 辞書データと言語モデルを取得する。通信量は約 170 MB である。
+
+   ```sh
+   script/fetch-assets
+   ```
+
+2. アプリのバンドル `target/bundle/Kasane.app` を作成する。
+
+   ```sh
+   script/bundle
+   ```
+
+3. `~/Library/Input Methods` に設置し、入力ソースに追加する。設置済みの Kasane は置き換わる。
+
+   ```sh
+   script/install
+   ```
+
+自分の Mac で作成したアプリには、実行の許可は不要である。
+
+ビルドが `cmake` の不在で失敗した場合は、CMake を導入する。
+`xcrun: error: invalid active developer path` で失敗した場合は、`xcode-select --install` を実行する。
+`script/fetch-assets` がチェックサムの不一致を報告した場合は、`assets/` の該当ファイルを削除し、もう一度実行する。
+
+## 変更を確認する
+
+| 作業 | コマンド |
+| --- | --- |
+| 書式を確認する | `cargo fmt --all --check` |
+| lint を実行する | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
+| 単体テストを実行する | `cargo test --workspace` |
+| 言語モデルのテストを実行する | `cargo test --release --package kasane_neural -- --ignored` |
+| 入力先を模した統合テストを実行する | `cargo test --release --package kasane --test input_method` |
+| ターミナルで変換を試す | `cargo run --release --package kasane_engine --example convert -- assets/kasane.dict` |
+| 文書の画像を作り直す | `cargo run --release --package kasane --example screenshots -- docs/images` |
+
+統合テストは、候補ウィンドウを画面に表示する。画面にログインした状態で実行する。
+統合テストは、キー入力の応答時間も表示する。
+
+### 変換の精度を測る
+
+変換の方式を変えた場合は、変更の前後で精度と時間を比較する。
+
+1. [AJIMEE-Bench](https://github.com/azooKey/AJIMEE-Bench) を取得する。
+2. 問題のファイルを指定して、次のコマンドを実行する。
+
+   ```sh
+   MAX_REVIEWS=4 cargo run --release --package kasane_neural --example evaluate -- \
+       assets/kasane.dict AJIMEE-Bench/JWTD_v2/v1/evaluation_items.json assets/zenz.gguf
+   ```
+
+現在の値は [README](README.md#性能) に記載する。
+
+## ソースコードの構成
+
+| パス | 内容 |
+| --- | --- |
+| `crates/kasane` | アプリ。InputMethodKit への接続、候補ウィンドウ、設定画面 |
+| `crates/kasane_engine` | 変換エンジン。macOS の API に依存しない |
+| `crates/kasane_neural` | 言語モデルによる変換の検証 |
+| `crates/kasane_dictionary_builder` | 変換辞書を作るコマンド |
+| `resources` | アイコン、`Info.plist`、表示名の翻訳 |
+| `script/fetch-assets` | 辞書データと言語モデルを取得する |
+| `script/bundle` | アプリのバンドルを作成し、署名する |
+| `script/install` | 作成したアプリを設置する |
+| `.github/workflows/ci.yml` | プルリクエストと `develop` のコミットを検査する |
+| `.github/workflows/build.yml` | 次の 2 つのワークフローのために、テストとビルドを行う |
+| `.github/workflows/nightly.yml` | nightly のビルドを置き換える |
+| `.github/workflows/release.yml` | リリースを公開する |
+
+## 文章を書く
+
+コメント、文書、コミットメッセージ、プルリクエストは、日本語の常体で書く。
+一文に一つの内容を書き、能動態を使う。
+識別子と、`feat` や `fix` のようなコミットメッセージの種別は英語で書く。
+
+## ブランチ
+
+| ブランチ | 内容 | 新しいコミットが公開するもの |
+| --- | --- | --- |
+| `develop` | 最新の状態。既定のブランチである。 | プレリリース `nightly`。前回のビルドを置き換える。 |
+| `main` | リリースした状態 | 新しいタグを持つリリース |
+
+変更を提案する手順は次のとおりである。
+
+1. `develop` からブランチを作成する。
+2. [Conventional Commits](https://www.conventionalcommits.org/ja/v1.0.0/) の形式でコミットする。
+3. `develop` へのプルリクエストを作成する。
+4. 検査が成功した後に、**Squash and merge** または **Rebase and merge** でマージする。
+
+## リリースを公開する
+
+1. `develop` から `main` へのプルリクエストを作成する。
+
+   ```sh
+   gh pr create --base main --head develop --title "リリース" --body ""
+   ```
+
+2. 検査が成功した後に、**Create a merge commit** でマージする。
+
+リリースのワークフローは、コミットのテスト、ビルド、タグの作成、リリースの公開を行う。
+タグの形式は `vYYYY.MM.DD-N` である。例は `v2026.12.28-1` である。
+日付は日本時間である。`N` は同じ日のリリースの番号であり、1 から始まる。
+
+同じコミットをもう一度ビルドするには、`gh workflow run release.yml --ref main` を実行する。
+新しいリリースは、次の番号を使う。
+
+[Homebrew tap](https://github.com/seijikohara/homebrew-tap) は、1 日に 1 回、新しいリリースを確認する。
+すぐに cask を更新するには、`gh workflow run update.yml --repo seijikohara/homebrew-tap` を実行する。
+
+リリースのワークフローが失敗した場合、リリースは公開されない。原因を直し、ワークフローを再実行する。
+nightly のワークフローが失敗した場合は、前回の nightly が残る。
+
+## 保護するブランチとタグ
+
+[ruleset](https://github.com/seijikohara/kasane/rules) が、ブランチとリリースのタグを保護する。
+保護は、管理者を含む全員に適用する。
+
+| ruleset | 対象 | 規則 |
+| --- | --- | --- |
+| `develop` | `develop` | 削除と force push を禁止する。変更には、プルリクエスト、検査の成功、直線の履歴が必要である。 |
+| `main` | `main` | 削除と force push を禁止する。変更には、プルリクエスト、検査の成功、マージコミットが必要である。 |
+| `release tags` | `v*` | タグの移動と削除を禁止する。 |
+
+タグ `nightly` は保護しない。nightly のビルドのたびに移動するためである。

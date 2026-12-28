@@ -3,7 +3,10 @@
 //! 学習は 2 つの目的に使う。文節の学習は、同じ読みの変換結果を変える。文の学習は、
 //! 入力の途中で続きを予測する。
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -51,9 +54,12 @@ pub struct HistoryEntry {
     pub is_selected: bool,
     /// 複数の文節を含む文かどうか。
     pub is_phrase: bool,
-    /// 接続の情報。辞書の更新で変わるため、保存しない。
+    /// 接続の情報。辞書の更新で変わるため、保存しない。最初に変換で使う時に求める。
     #[serde(skip)]
-    pub(crate) analysis: Option<Analysis>,
+    analysis: OnceLock<Analysis>,
+    /// ファイルに保存済みかどうか。
+    #[serde(skip)]
+    is_saved: bool,
 }
 
 /// 学習した変換の一覧。
@@ -61,6 +67,8 @@ pub struct HistoryEntry {
 pub struct History {
     entries: HashMap<String, Vec<HistoryEntry>>,
     max_reading_length: usize,
+    /// 削除した記録のうち、ファイルに残っている記録の読みと表記。
+    removed: HashSet<(String, String)>,
 }
 
 /// 学習する変換。
@@ -70,7 +78,6 @@ pub(crate) struct Observation<'a> {
     pub(crate) surface: &'a str,
     pub(crate) is_selected: bool,
     pub(crate) is_phrase: bool,
-    pub(crate) analysis: Option<Analysis>,
 }
 
 impl History {
@@ -78,10 +85,14 @@ impl History {
     #[must_use]
     pub fn from_json_lines(text: &str) -> Self {
         let mut history = Self::default();
-        for line in text.lines() {
+        for (index, line) in text.lines().enumerate() {
             match serde_json::from_str::<HistoryEntry>(line) {
-                Ok(entry) => history.insert(entry),
-                Err(error) => log::warn!("学習履歴の行を読み取れない: {error}"),
+                Ok(entry) => history.insert(HistoryEntry {
+                    is_saved: true,
+                    ..entry
+                }),
+                // エラーの説明は、入力した文字列を含むことがある。
+                Err(_) => log::warn!("学習履歴の {} 行目を読み取れない", index + 1),
             }
         }
         history
@@ -118,16 +129,63 @@ impl History {
         self.entries.values().flatten()
     }
 
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut HistoryEntry> {
-        self.entries.values_mut().flatten()
-    }
-
     /// 1 件を削除する。
     pub fn remove(&mut self, reading: &str, surface: &str) {
-        if let Some(entries) = self.entries.get_mut(reading) {
-            entries.retain(|entry| entry.surface != surface);
-            if entries.is_empty() {
-                self.entries.remove(reading);
+        let Some(entries) = self.entries.get_mut(reading) else {
+            return;
+        };
+        let removed = entries.extract_if(.., |entry| entry.surface == surface);
+        if removed.last().is_some_and(|entry| entry.is_saved) {
+            self.removed
+                .insert((reading.to_owned(), surface.to_owned()));
+        }
+        if entries.is_empty() {
+            self.entries.remove(reading);
+        }
+    }
+
+    fn find_mut(&mut self, reading: &str, surface: &str) -> Option<&mut HistoryEntry> {
+        self.entries
+            .get_mut(reading)?
+            .iter_mut()
+            .find(|entry| entry.surface == surface)
+    }
+
+    /// ファイルから読んだ内容を統合する。
+    ///
+    /// 保存していない追加と削除は、変更せずに残す。保存済みの記録が `saved` にない場合は、
+    /// 別のプロセスが削除したと判断し、記録を削除する。
+    pub(crate) fn merge(&mut self, mut saved: Self) {
+        let mut merged = Self {
+            removed: std::mem::take(&mut self.removed),
+            ..Self::default()
+        };
+        for mut entry in std::mem::take(&mut self.entries).into_values().flatten() {
+            let is_in_file = saved.find_mut(&entry.reading, &entry.surface).is_some();
+            if is_in_file || !entry.is_saved {
+                entry.is_saved = is_in_file;
+                merged.insert(entry);
+            }
+        }
+        for entry in saved.entries.into_values().flatten() {
+            let key = (entry.reading.clone(), entry.surface.clone());
+            if !merged.removed.contains(&key) && merged.find_mut(&key.0, &key.1).is_none() {
+                merged.insert(entry);
+            }
+        }
+        *self = merged;
+    }
+
+    /// `saved` の内容をファイルに保存したことを記録する。
+    pub(crate) fn mark_saved(&mut self, saved: &Self) {
+        self.removed.retain(|key| !saved.removed.contains(key));
+        for entry in saved.iter() {
+            if let Some(entry) = self.find_mut(&entry.reading, &entry.surface) {
+                entry.is_saved = true;
+            } else {
+                // 書き込みの間に削除した記録は、ファイルに残っている。
+                self.removed
+                    .insert((entry.reading.clone(), entry.surface.clone()));
             }
         }
     }
@@ -165,7 +223,6 @@ impl History {
             entry.last_used = now;
             entry.is_selected |= observation.is_selected;
             entry.is_phrase &= observation.is_phrase;
-            entry.analysis = observation.analysis.or(entry.analysis);
             return;
         }
         self.insert(HistoryEntry {
@@ -175,7 +232,8 @@ impl History {
             last_used: now,
             is_selected: observation.is_selected,
             is_phrase: observation.is_phrase,
-            analysis: observation.analysis,
+            analysis: OnceLock::new(),
+            is_saved: false,
         });
         if self.len() > MAX_ENTRIES {
             self.discard_old_entries();
@@ -187,7 +245,11 @@ impl History {
         times.sort_unstable_by(|a, b| b.cmp(a));
         let oldest = times.get(RETAINED_ENTRIES).copied().unwrap_or(0);
         for entries in self.entries.values_mut() {
-            entries.retain(|entry| entry.last_used > oldest);
+            for entry in entries.extract_if(.., |entry| entry.last_used <= oldest) {
+                if entry.is_saved {
+                    self.removed.insert((entry.reading, entry.surface));
+                }
+            }
         }
         self.entries.retain(|_, entries| !entries.is_empty());
     }
@@ -196,21 +258,29 @@ impl History {
         self.max_reading_length
     }
 
-    /// 読みが完全に一致する学習を、ラティスの単語として返す。
-    pub(crate) fn lookup(&self, reading: &str, now: u64) -> impl Iterator<Item = ExtraWord> {
+    /// 読みが完全に一致する文節の学習を、ラティスの単語として返す。
+    ///
+    /// 文の学習を含めない。文の全体が 1 つの文節になり、一部を直せなくなるためである。
+    pub(crate) fn lookup(
+        &self,
+        reading: &str,
+        now: u64,
+        analyze: impl Fn(&HistoryEntry) -> Analysis,
+    ) -> impl Iterator<Item = ExtraWord> {
         self.entries
             .get(reading)
             .into_iter()
             .flatten()
-            .filter_map(move |entry| {
-                let analysis = entry.analysis?;
-                Some(ExtraWord {
+            .filter(|entry| !entry.is_phrase)
+            .map(move |entry| {
+                let analysis = entry.analysis.get_or_init(|| analyze(entry));
+                ExtraWord {
                     left: analysis.left,
                     right: analysis.right,
                     cost: analysis.cost - entry.bonus(now),
                     surface: entry.surface.clone(),
                     is_preferred: entry.is_selected,
-                })
+                }
             })
     }
 
@@ -262,17 +332,20 @@ mod tests {
             surface,
             is_selected,
             is_phrase: false,
-            analysis: Some(Analysis {
-                left: 1,
-                right: 1,
-                cost: 5_000,
-            }),
+        }
+    }
+
+    fn analyze(_: &HistoryEntry) -> Analysis {
+        Analysis {
+            left: 1,
+            right: 1,
+            cost: 5_000,
         }
     }
 
     fn cost(history: &History, reading: &str, surface: &str, now: u64) -> i32 {
         history
-            .lookup(reading, now)
+            .lookup(reading, now, analyze)
             .find(|word| word.surface == surface)
             .unwrap()
             .cost
@@ -307,13 +380,25 @@ mod tests {
     }
 
     #[test]
-    fn restores_saved_entries_without_the_analysis() {
+    fn restores_saved_entries() {
         let mut history = History::default();
         history.observe(&observation("こうえん", "講演", true), NOW);
         let restored = History::from_json_lines(&format!("壊れた行\n{}", history.to_json_lines()));
         assert_eq!(restored.len(), 1);
-        assert_eq!(restored.lookup("こうえん", NOW).count(), 0);
+        assert_eq!(cost(&restored, "こうえん", "講演", NOW), 1_850);
         assert_eq!(restored.selection("こうえん").unwrap().surface, "講演");
+    }
+
+    #[test]
+    fn uses_sentences_only_for_predictions() {
+        let mut history = History::default();
+        let sentence = Observation {
+            is_phrase: true,
+            ..observation("きょうははれ", "今日は晴れ", false)
+        };
+        history.observe(&sentence, NOW);
+        assert_eq!(history.lookup("きょうははれ", NOW, analyze).count(), 0);
+        assert_eq!(history.predict("きょう", NOW, 1).len(), 1);
     }
 
     #[test]
@@ -347,6 +432,60 @@ mod tests {
         assert!(history.selection("あい0").is_none());
         history.remove(&format!("あい{MAX_ENTRIES}"), "表記");
         assert_eq!(history.len(), RETAINED_ENTRIES - 1);
+    }
+
+    #[test]
+    fn removes_discarded_entries_from_the_file() {
+        let mut history = History::default();
+        for index in 0..MAX_ENTRIES {
+            let reading = format!("あい{index}");
+            history.observe(&observation(&reading, "表記", false), NOW + index as u64);
+        }
+        history.mark_saved(&history.clone());
+        let file = History::from_json_lines(&history.to_json_lines());
+        history.observe(&observation("さいご", "最後", false), NOW * 2);
+        history.merge(file);
+        assert_eq!(history.len(), RETAINED_ENTRIES);
+    }
+
+    /// ファイルへの保存と、別のプロセスによる削除の後の、統合の結果を確かめる。
+    #[test]
+    fn merges_changes_of_another_process() {
+        let surfaces = |history: &History| {
+            let mut surfaces: Vec<String> =
+                history.iter().map(|entry| entry.surface.clone()).collect();
+            surfaces.sort();
+            surfaces
+        };
+        let mut history = History::default();
+        for surface in ["会う", "合う", "遭う"] {
+            history.observe(&observation("あう", surface, false), NOW);
+        }
+        history.mark_saved(&history.clone());
+        let mut file = History::from_json_lines(&history.to_json_lines());
+
+        // 別のプロセスが 1 件を削除する間に、別の 1 件を追加し、さらに 1 件を削除する。
+        file.remove("あう", "会う");
+        history.observe(&observation("あい", "藍", false), NOW);
+        history.remove("あう", "合う");
+        let file = History::from_json_lines(&file.to_json_lines());
+        history.merge(file.clone());
+        assert_eq!(surfaces(&history), ["藍", "遭う"]);
+
+        // 保存するまでは、同じ内容を読み直しても結果が変わらない。
+        history.merge(file);
+        assert_eq!(surfaces(&history), ["藍", "遭う"]);
+    }
+
+    #[test]
+    fn keeps_a_removal_made_while_saving() {
+        let mut history = History::default();
+        history.observe(&observation("あい", "藍", false), NOW);
+        let saved = history.clone();
+        history.remove("あい", "藍");
+        history.mark_saved(&saved);
+        history.merge(History::from_json_lines(&saved.to_json_lines()));
+        assert!(history.is_empty());
     }
 
     #[test]

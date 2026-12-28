@@ -6,6 +6,8 @@
 //! <左文脈の印>左文脈<入力の印>カタカナの読み<出力の印>表記
 //! ```
 
+use std::ops::Range;
+
 use kasane_engine::kana;
 
 const INPUT: char = '\u{EE00}';
@@ -31,16 +33,43 @@ pub(crate) fn build(reading: &str, left_context: &str) -> String {
 
 /// モデルが学習していない空白と、形式の区切りに使う文字を取り除く。
 pub(crate) fn normalize(text: &str) -> String {
-    text.chars()
-        .filter(|character| !matches!(character, '\n' | '\r' | '\u{EE00}'..='\u{EE0F}'))
-        .map(|character| {
-            if character == ' ' {
-                '\u{3000}'
-            } else {
-                character
-            }
-        })
-        .collect()
+    text.chars().filter_map(normalize_character).collect()
+}
+
+/// モデルに渡す文字を返す。取り除く文字では `None` を返す。
+fn normalize_character(character: char) -> Option<char> {
+    match character {
+        '\n' | '\r' | '\u{EE00}'..='\u{EE0F}' => None,
+        ' ' => Some('\u{3000}'),
+        _ => Some(character),
+    }
+}
+
+/// `text` の中の範囲(バイト)を、[`normalize`] の結果の中の範囲に変える。
+pub(crate) fn normalized_range(text: &str, range: &Range<usize>) -> Range<usize> {
+    let position = |end: usize| normalize(&text[..end]).len();
+    position(range.start)..position(range.end)
+}
+
+/// モデルが返した `prefix` のうち、`candidate` と一致する部分を元の文字に戻す。
+///
+/// 変換器は、辞書の表記と比べて経路を探すためである。
+pub(crate) fn restore(prefix: &str, candidate: &str) -> String {
+    let mut restored = String::new();
+    let mut rest = prefix.chars().peekable();
+    for character in candidate.chars() {
+        if rest.peek().is_none() {
+            break;
+        }
+        if let Some(normalized) = normalize_character(character)
+            && rest.next_if_eq(&normalized).is_none()
+        {
+            break;
+        }
+        restored.push(character);
+    }
+    restored.extend(rest);
+    restored
 }
 
 #[cfg(test)]
@@ -63,6 +92,23 @@ mod tests {
                 "あ".repeat(MAX_CONTEXT_LENGTH)
             )
         );
+    }
+
+    #[test]
+    fn restores_the_characters_of_the_candidate() {
+        let candidate = "Kasane IMEの漢字";
+        assert_eq!(normalize(candidate), "Kasane\u{3000}IMEの漢字");
+        let prefix = "Kasane\u{3000}IMEの感";
+        assert_eq!(restore(prefix, candidate), "Kasane IMEの感");
+        assert_eq!(restore("Kasane", candidate), "Kasane");
+        assert_eq!(restore("別", candidate), "別");
+        assert_eq!(restore("", candidate), "");
+    }
+
+    #[test]
+    fn moves_a_range_to_the_normalized_text() {
+        let candidate = "a b漢";
+        assert_eq!(normalized_range(candidate, &(2..6)), 4..8);
     }
 
     #[test]

@@ -2,18 +2,17 @@
 //!
 //! | 引数 | 処理 |
 //! | --- | --- |
-//! | なし | 入力メソッドを起動する。macOS が、入力メソッドを選んだ時に起動する。 |
+//! | なし | 入力メソッドを起動する。macOS は、入力ソースを選んだ時に起動する。 |
 //! | `--settings` | 設定画面を開く。 |
 //! | `--register` | macOS にアプリを登録し、入力ソースとして有効にする。 |
 //! | `--version` | 版を表示する。 |
 
-use std::{env, path::Path};
+use std::env;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use kasane::{
     REGISTER_ARGUMENT, SETTINGS_ARGUMENT, VERSION, input_method, input_source, settings_window,
 };
-use objc2_foundation::NSBundle;
 
 fn main() -> Result<()> {
     env_logger::init();
@@ -21,7 +20,11 @@ fn main() -> Result<()> {
     match argument.as_deref() {
         None => input_method::run(),
         Some(SETTINGS_ARGUMENT) => settings_window::run(),
-        Some(REGISTER_ARGUMENT) => register(),
+        Some(REGISTER_ARGUMENT) => {
+            input_source::register()?;
+            println!("入力ソースに Kasane を追加した。");
+            Ok(())
+        }
         Some("--version") => {
             println!("Kasane {VERSION}");
             Ok(())
@@ -32,18 +35,4 @@ fn main() -> Result<()> {
         }
         Some(argument) => bail!("不明な引数である: {argument}"),
     }
-}
-
-/// 実行中のアプリを、入力ソースとして登録する。
-fn register() -> Result<()> {
-    let bundle = NSBundle::mainBundle();
-    let identifier = bundle
-        .bundleIdentifier()
-        .context("アプリのバンドルから起動していない")?;
-    input_source::register(
-        Path::new(&bundle.bundlePath().to_string()),
-        &identifier.to_string(),
-    )?;
-    println!("入力ソースに Kasane を追加した。");
-    Ok(())
 }

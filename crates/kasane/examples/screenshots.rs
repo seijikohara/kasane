@@ -28,12 +28,13 @@ use kasane::{
     ui::candidate_panel::CandidatePanel,
 };
 use kasane_engine::{
+    history::History,
     session::{Key, KeyEvent, Session, View},
     user_dictionary::{UserDictionary, UserWord, WordClass},
     worker::ModelBackend,
 };
 
-const EDITOR_SIZE: Size<Pixels> = size(px(760.), px(420.));
+const EDITOR_WIDTH: Pixels = px(760.);
 const EDITOR_FONT_SIZE: Pixels = px(20.);
 const EDITOR_LINE_HEIGHT: Pixels = px(34.);
 const EDITOR_PADDING: Pixels = px(48.);
@@ -44,6 +45,8 @@ const POLLING_INTERVAL: Duration = Duration::from_millis(50);
 /// 入力の例。
 struct Typing {
     name: &'static str,
+    /// 画像の高さ。
+    height: Pixels,
     theme: fn() -> Theme,
     /// 確定済みの文字列。
     before: &'static str,
@@ -56,25 +59,52 @@ struct Typing {
 const TYPINGS: &[Typing] = &[
     Typing {
         name: "live-conversion-light",
+        height: px(130.),
         theme: Theme::light,
         before: "昨日の打ち合わせでは、",
         keys: "shinkinounosekkeiwosaikentousurukotoninatta",
         commands: &[],
     },
     Typing {
+        name: "live-conversion-dark",
+        height: px(130.),
+        theme: Theme::dark,
+        before: "昨日の打ち合わせでは、",
+        keys: "shinkinounosekkeiwosaikentousurukotoninatta",
+        commands: &[],
+    },
+    Typing {
         name: "candidates-light",
+        height: px(410.),
         theme: Theme::light,
-        before: "古い橋を",
+        before: "川に橋を",
         keys: "kakeru",
         commands: &[Key::Space, Key::Space, Key::Up],
     },
     Typing {
         name: "candidates-dark",
+        height: px(410.),
         theme: Theme::dark,
-        before: "古い橋を",
+        before: "川に橋を",
         keys: "kakeru",
         commands: &[Key::Space, Key::Space, Key::Up],
     },
+    Typing {
+        name: "suggestions-light",
+        height: px(180.),
+        theme: Theme::light,
+        before: "",
+        keys: "arigatou",
+        commands: &[],
+    },
+];
+
+/// 学習履歴の例。読み、表記、回数を並べる。
+const HISTORY: &[(&str, &str, u32)] = &[
+    ("かさね", "襲", 2),
+    ("こうてい", "工程", 5),
+    ("かいてい", "改定", 3),
+    ("せっけい", "設計", 12),
 ];
 
 /// 入力先のアプリの例。
@@ -173,7 +203,22 @@ fn main() -> Result<()> {
         .into_iter()
         .map(|(reading, surface, class)| UserWord::new(reading, surface, class))
         .collect::<Result<Vec<_>, _>>()?;
-    storage.save_user_dictionary(&UserDictionary::new(words))?;
+    storage.change_user_dictionary(|dictionary| *dictionary = UserDictionary::new(words))?;
+    let lines: Vec<String> = (0_u64..)
+        .zip(HISTORY)
+        .map(|(last_used, (reading, surface, count))| {
+            serde_json::json!({
+                "reading": reading,
+                "surface": surface,
+                "count": count,
+                "last_used": last_used,
+                "is_selected": true,
+                "is_phrase": false,
+            })
+            .to_string()
+        })
+        .collect();
+    storage.change_history(|history| *history = History::from_json_lines(&lines.join("\n")))?;
     for (name, section, theme) in [
         (
             "settings-light",
@@ -181,10 +226,8 @@ fn main() -> Result<()> {
             Theme::light as fn() -> Theme,
         ),
         ("settings-model-dark", Section::LanguageModel, Theme::dark),
-        ("settings-style-light", Section::TextStyle, Theme::light),
         ("settings-words-light", Section::Words, Theme::light),
         ("settings-history-dark", Section::History, Theme::dark),
-        ("settings-about-light", Section::About, Theme::light),
     ] {
         render_settings(name, section, theme, &storage, directory)
             .with_context(|| format!("{name} を描画できない"))?;
@@ -228,7 +271,7 @@ fn render_typing(typing: &Typing, host: &Host, directory: &Path) -> Result<()> {
     println!("{}: {}", typing.name, view.text());
 
     let mut cx = app(typing.theme);
-    let window = cx.open_window(EDITOR_SIZE, |window, cx| {
+    let window = cx.open_window(size(EDITOR_WIDTH, typing.height), |window, cx| {
         let panel = view.panel.as_ref().map(|content| {
             let panel = cx.new(|cx| CandidatePanel::new(|_, _| {}, window, cx));
             let size = panel.update(cx, |panel, cx| panel.show(content, window, cx));

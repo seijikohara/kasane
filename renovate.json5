@@ -1,0 +1,21 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  // 共通の方針: https://github.com/seijikohara/renovate-config
+  extends: ["github>seijikohara/renovate-config:default.json5"],
+  packageRules: [
+    {
+      // gpui と gpui_platform は型を共有する。版が異なるとコンパイルできない。
+      description: "GPUI の 2 つの crate を 1 つの PR で更新する",
+      groupName: "gpui",
+      matchManagers: ["cargo"],
+      matchPackageNames: ["gpui", "gpui_platform"],
+    },
+    {
+      // フレームワークの crate は、objc2 と block2 の型を共有する。
+      description: "Objective-C の crate を 1 つの PR で更新する",
+      groupName: "objc2",
+      matchManagers: ["cargo"],
+      matchPackageNames: ["objc2", "objc2-*", "block2", "dispatch2"],
+    },
+  ],
+}

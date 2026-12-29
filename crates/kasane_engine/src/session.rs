@@ -197,6 +197,30 @@ impl KeyEvent {
     }
 }
 
+/// 確定した文字列を、未確定の状態に戻す方法。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reversion {
+    /// ひらがなの読みに戻す。
+    Reading,
+    /// 変換し直し、候補の一覧を開く。
+    Candidates,
+}
+
+impl Reversion {
+    /// macOS 標準の日本語入力で、確定した文字列を戻すキー入力を読む。
+    #[must_use]
+    pub const fn from_event(event: KeyEvent) -> Option<Self> {
+        if !event.control || event.command {
+            return None;
+        }
+        match event.key {
+            Key::Backspace => Some(Self::Reading),
+            Key::Character('r' | 'R') if event.shift => Some(Self::Candidates),
+            _ => None,
+        }
+    }
+}
+
 /// キー入力の結果。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[must_use]
@@ -232,6 +256,15 @@ pub struct Clause {
     pub is_focused: bool,
 }
 
+/// 候補の学習を削除する操作の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Forgetting {
+    /// 学習を削除した。
+    Removed,
+    /// 候補を学習していなかった。
+    NotLearned,
+}
+
 /// 候補ウィンドウの内容。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Panel {
@@ -243,6 +276,8 @@ pub enum Panel {
         selected: usize,
         /// 文節の前にある、未確定の文字数(UTF-16)。
         offset: usize,
+        /// 直前の操作で、選択している候補の学習を削除した結果。
+        forgetting: Option<Forgetting>,
     },
     /// 続きの予測。
     Suggestions {
@@ -347,6 +382,15 @@ struct Selection {
     is_list_open: bool,
     /// ユーザーが学習を削除した、読みと表記。
     forgotten: Vec<(String, String)>,
+    /// 直前の操作で学習を削除した結果。
+    forgetting: Option<Forgetting>,
+}
+
+/// 直前に確定した入力。確定した文字列を、未確定の状態に戻す時に使う。
+#[derive(Clone, Debug)]
+struct Commit {
+    text: String,
+    composition: Composition,
 }
 
 /// 入力の途中の変換結果。
@@ -384,6 +428,7 @@ pub struct Session<B> {
     suggestions: Suggestions,
     left_context: String,
     revision: Revision,
+    last_commit: Option<Commit>,
 }
 
 impl<B: Backend> Session<B> {
@@ -400,6 +445,7 @@ impl<B: Backend> Session<B> {
             suggestions: Suggestions::default(),
             left_context: String::new(),
             revision: Revision::default(),
+            last_commit: None,
         }
     }
 
@@ -474,6 +520,13 @@ impl<B: Backend> Session<B> {
             self.convert_to_form(form);
             return Outcome::handled();
         }
+        if event.control && event.key == Key::Backspace {
+            self.suggestions.selected = None;
+            if self.shows_live_conversion() {
+                self.undo_conversion();
+            }
+            return Outcome::handled();
+        }
         let key = if event.control {
             match control_key(event.key) {
                 Some(key) => key,
@@ -524,19 +577,34 @@ impl<B: Backend> Session<B> {
             return Outcome::handled();
         }
         let key = if event.control {
-            match control_key(event.key) {
-                Some(key) => key,
-                None => return Outcome::handled(),
+            match event.key {
+                Key::Character('i') => {
+                    self.resize_segment(-1);
+                    return Outcome::handled();
+                }
+                Key::Character('o' | 'w') => {
+                    self.resize_segment(1);
+                    return Outcome::handled();
+                }
+                Key::Character('v') => Key::PageDown,
+                Key::Character('r') => Key::PageUp,
+                Key::Backspace => Key::Escape,
+                key => match control_key(key) {
+                    Some(key) => key,
+                    None => return Outcome::handled(),
+                },
             }
         } else {
             event.key
         };
         match key {
             Key::Space | Key::Tab => self.move_candidate(if event.shift { -1 } else { 1 }),
-            Key::Down => self.move_candidate(1),
-            Key::Up => self.move_candidate(-1),
             Key::PageDown => self.move_page(true),
             Key::PageUp => self.move_page(false),
+            Key::Down if event.shift => self.move_page(true),
+            Key::Up if event.shift => self.move_page(false),
+            Key::Down => self.move_candidate(1),
+            Key::Up => self.move_candidate(-1),
             Key::Left if event.shift => self.resize_segment(-1),
             Key::Right if event.shift => self.resize_segment(1),
             Key::Left => self.move_focus(-1),
@@ -580,9 +648,96 @@ impl<B: Backend> Session<B> {
         if self.settings.learning {
             self.learn(&segments);
         }
+        self.last_commit = Some(Commit {
+            text: text.clone(),
+            composition: std::mem::take(&mut self.composition),
+        });
         self.reset();
         self.extend_left_context(&text);
         text
+    }
+
+    /// 直前に確定した文字列を返す。未確定の文字列がある場合と、確定した文字列を
+    /// [`Self::forget_commit`] で忘れた場合は `None` を返す。
+    ///
+    /// 自動確定で先に確定した文節を含まない。
+    #[must_use]
+    pub fn last_commit(&self) -> Option<&str> {
+        self.last_commit
+            .as_ref()
+            .filter(|_| self.is_idle())
+            .map(|commit| commit.text.as_str())
+    }
+
+    /// 直前に確定した入力の、キーの列を返す。値がない条件は [`Self::last_commit`] と同じ
+    /// である。
+    #[must_use]
+    pub fn last_commit_in_latin(&self) -> Option<String> {
+        self.last_commit
+            .as_ref()
+            .filter(|_| self.is_idle())
+            .map(|commit| commit.composition.spelling())
+    }
+
+    /// 直前に確定した文字列を忘れる。
+    pub fn forget_commit(&mut self) {
+        self.last_commit = None;
+    }
+
+    /// 直前に確定した文字列を、未確定の状態に戻す。戻す文字列がない場合は `false` を返す。
+    ///
+    /// 呼び出し元は、[`Self::last_commit`] の文字列を、[`Self::view`] の表示で置き換える。
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use kasane_engine::{
+    /// #     converter::Converter,
+    /// #     dictionary::{Dictionary, PosId, builder::DictionaryBuilder},
+    /// #     session::{DictionaryOnly, Key, KeyEvent, Reversion, Session, Settings},
+    /// # };
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let noun = PosId::new(1);
+    /// # let mut builder = DictionaryBuilder::new(2);
+    /// # builder.add_word("かさね", noun, noun, 100, "重ね")?;
+    /// # let converter = Arc::new(Converter::new(Dictionary::new(builder.build()?)?));
+    /// # let mut session = Session::new(converter, DictionaryOnly, Settings::default());
+    /// for key in "kasane".chars() {
+    ///     session.handle(KeyEvent::new(Key::Character(key)));
+    /// }
+    /// assert_eq!(session.commit(), "重ね");
+    /// assert_eq!(session.last_commit(), Some("重ね"));
+    ///
+    /// assert!(session.revert(Reversion::Reading));
+    /// assert_eq!(session.view().text(), "かさね");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn revert(&mut self, reversion: Reversion) -> bool {
+        if !self.is_idle() {
+            return false;
+        }
+        let Some(commit) = self.last_commit.take() else {
+            return false;
+        };
+        if let Some(context) = self.left_context.strip_suffix(&commit.text) {
+            self.left_context.truncate(context.len());
+        }
+        self.composition = commit.composition;
+        self.composition.move_to_end();
+        self.composition.end_latin();
+        match reversion {
+            Reversion::Reading => {
+                self.live.is_suspended = true;
+                self.live.reading = self.composition.reading(self.settings.text_style);
+            }
+            Reversion::Candidates => {
+                self.start_conversion();
+                if let Phase::Converting(selection) = &mut self.phase {
+                    selection.is_list_open = true;
+                }
+            }
+        }
+        true
     }
 
     /// 確定した文節を学習する。ユーザーが学習を削除した表記は、選び直した場合だけ学習する。
@@ -769,11 +924,16 @@ impl<B: Backend> Session<B> {
             return;
         }
         if self.shows_live_conversion() {
-            self.live.is_suspended = true;
-            self.suggestions = Suggestions::default();
+            self.undo_conversion();
         } else {
             self.reset();
         }
+    }
+
+    /// 入力の途中の変換結果を、ひらがなの読みに戻す。入力した文字は残す。
+    fn undo_conversion(&mut self) {
+        self.live.is_suspended = true;
+        self.suggestions = Suggestions::default();
     }
 
     fn selected_suggestion(&self) -> Option<&Suggestion> {
@@ -821,6 +981,7 @@ impl<B: Backend> Session<B> {
             selected: 0,
             is_list_open: was_converted,
             forgotten: Vec::new(),
+            forgetting: None,
         });
         self.load_candidates();
     }
@@ -842,6 +1003,7 @@ impl<B: Backend> Session<B> {
             jiff::Zoned::now().datetime(),
         );
         selection.selected = 0;
+        selection.forgetting = None;
     }
 
     const fn is_list_open(&self) -> bool {
@@ -884,7 +1046,7 @@ impl<B: Backend> Session<B> {
         self.choose(index)
     }
 
-    /// 候補ウィンドウで選んだ候補を反映し、次の文節へ進む。
+    /// 候補ウィンドウで選んだ候補を反映し、次の文節の候補を表示する。
     ///
     /// 最後の文節で選んだ場合は、全体を確定する。
     pub fn choose(&mut self, index: usize) -> Outcome {
@@ -903,6 +1065,10 @@ impl<B: Backend> Session<B> {
             return Outcome::commit(self.commit());
         }
         self.move_focus(1);
+        // 一覧を閉じると、次の番号を新しい入力として扱い、残りの文節を確定する。
+        if let Phase::Converting(selection) = &mut self.phase {
+            selection.is_list_open = true;
+        }
         Outcome::handled()
     }
 
@@ -941,11 +1107,20 @@ impl<B: Backend> Session<B> {
             return;
         };
         let segment = &mut selection.segments[selection.focus];
-        self.converter.forget(&segment.reading, &segment.surface);
+        let is_removed = self.converter.forget(&segment.reading, &segment.surface);
         segment.is_selected = false;
         let forgotten = (segment.reading.clone(), segment.surface.clone());
         selection.forgotten.push(forgotten);
         self.load_candidates();
+        if let Phase::Converting(selection) = &mut self.phase {
+            // 結果は、候補の一覧に表示する。
+            selection.is_list_open = true;
+            selection.forgetting = Some(if is_removed {
+                Forgetting::Removed
+            } else {
+                Forgetting::NotLearned
+            });
+        }
     }
 
     /// 変換をやめ、読みの入力に戻る。
@@ -966,6 +1141,7 @@ impl<B: Backend> Session<B> {
             selected: 0,
             is_list_open: false,
             forgotten: Vec::new(),
+            forgetting: None,
         });
         self.load_candidates();
         self.change_segment_form(form);
@@ -1056,6 +1232,7 @@ impl Selection {
     }
 
     fn choose(&mut self, index: usize) {
+        self.forgetting = None;
         self.selected = index;
         self.segments[self.focus].select(&self.candidates[index]);
     }
@@ -1084,6 +1261,7 @@ impl Selection {
                 items: self.candidates.clone(),
                 selected: self.selected,
                 offset,
+                forgetting: self.forgetting,
             }),
         }
     }
@@ -1109,7 +1287,10 @@ impl Form {
                 Some(Self::HalfWidthKatakana)
             }
             (Key::Function(9), false) | (Key::Character('l'), true) => Some(Self::FullWidthLatin),
-            (Key::Function(10), false) | (Key::Character('\''), true) => Some(Self::HalfWidthLatin),
+            // JIS のキーボードでは、同じ位置のキーが「:」である。
+            (Key::Function(10), false) | (Key::Character('\'' | ':'), true) => {
+                Some(Self::HalfWidthLatin)
+            }
             _ => None,
         }
     }

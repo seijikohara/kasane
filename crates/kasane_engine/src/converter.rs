@@ -607,10 +607,17 @@ impl Converter {
         }
     }
 
-    /// 1 件の学習を削除する。
-    pub fn forget(&self, reading: &str, surface: &str) {
-        self.history_changes.fetch_add(1, Ordering::Relaxed);
-        write(&self.history).remove(reading, surface);
+    /// 1 件の学習を削除する。学習していなかった場合は `false` を返す。
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "学習していたかどうかを、呼び出し元が使わない場合がある"
+    )]
+    pub fn forget(&self, reading: &str, surface: &str) -> bool {
+        let is_removed = write(&self.history).remove(reading, surface).is_some();
+        if is_removed {
+            self.history_changes.fetch_add(1, Ordering::Relaxed);
+        }
+        is_removed
     }
 
     /// 文節の先頭になる単語の添字を返す。最初の単語を除く。

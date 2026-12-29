@@ -10,7 +10,7 @@ use gpui::{
     AccessibleAction, App, Div, Hsla, MouseButton, Pixels, Role, ScrollDelta, ScrollEvent,
     SharedString, Size, Stateful, TextRun, TouchPhase, Window, div, prelude::*, px, size,
 };
-use kasane_engine::session::{PAGE_SIZE, Panel};
+use kasane_engine::session::{Forgetting, PAGE_SIZE, Panel};
 
 use crate::{
     storage::CandidateSize,
@@ -108,6 +108,8 @@ pub struct CandidatePanel {
     count: usize,
     /// 選択している候補の位置と、候補の総数。1 ページに収まる場合は表示しない。
     position: Option<SharedString>,
+    /// 直前の操作の結果。
+    notice: Option<&'static str>,
     metrics: Metrics,
     /// ページを移動していないスクロールの量。
     scrolled: Pixels,
@@ -137,6 +139,7 @@ impl CandidatePanel {
             rows: Vec::new(),
             count: 0,
             position: None,
+            notice: None,
             metrics: Metrics::new(CandidateSize::default()),
             scrolled: px(0.),
             ignored_until: None,
@@ -156,6 +159,7 @@ impl CandidatePanel {
         self.rows = rows(panel, page(panel));
         self.count = count(panel);
         self.position = position(panel);
+        self.notice = notice(panel);
         self.metrics = Metrics::new(size);
         self.scrolled = px(0.);
         cx.notify();
@@ -184,13 +188,16 @@ impl CandidatePanel {
                 number + text_width(&row.text, metrics.font_size, window) + note
             })
             .fold(px(0.), Pixels::max);
-        let footer = if self.position.is_some() {
+        let pager = if self.position.is_some() {
             let widest = position_text(self.count, self.count);
             text_width(&widest, metrics.note_font_size, window) + PAGE_BUTTON_WIDTH * 2.
         } else {
             px(0.)
         };
-        ((width + ROW_PADDING * 2.).max(footer) + (PADDING + BORDER_WIDTH) * 2.)
+        let notice = self.notice.map_or(px(0.), |notice| {
+            ROW_PADDING * 2. + text_width(&notice.into(), metrics.note_font_size, window)
+        });
+        ((width + ROW_PADDING * 2.).max(notice + pager) + (PADDING + BORDER_WIDTH) * 2.)
             .ceil()
             .clamp(MIN_WIDTH, MAX_WIDTH)
     }
@@ -198,7 +205,7 @@ impl CandidatePanel {
     fn layout(&self, window: &Window) -> Layout {
         let metrics = self.metrics;
         let frame = (PADDING + BORDER_WIDTH) * 2.;
-        let footer = if self.position.is_some() {
+        let footer = if self.position.is_some() || self.notice.is_some() {
             FOOTER_HEIGHT
         } else {
             px(0.)
@@ -298,8 +305,8 @@ impl CandidatePanel {
             })
     }
 
-    /// 件数と、ページを移動するボタンを並べる。
-    fn footer(&self, position: SharedString, theme: &Theme) -> Div {
+    /// 直前の操作の結果、件数、ページを移動するボタンを並べる。
+    fn footer(&self, theme: &Theme) -> Div {
         note(theme.text_muted, self.metrics)
             .flex()
             .items_center()
@@ -307,9 +314,14 @@ impl CandidatePanel {
             .h(FOOTER_HEIGHT)
             .line_height(FOOTER_HEIGHT)
             .font_features(tabular_digits())
-            .child(self.page_button("前のページ", "‹", Action::PreviousPage, theme))
-            .child(position)
-            .child(self.page_button("次のページ", "›", Action::NextPage, theme))
+            .when_some(self.notice, |this, notice| {
+                this.child(div().flex_1().px(ROW_PADDING).child(notice))
+            })
+            .when_some(self.position.clone(), |this, position| {
+                this.child(self.page_button("前のページ", "‹", Action::PreviousPage, theme))
+                    .child(position)
+                    .child(self.page_button("次のページ", "›", Action::NextPage, theme))
+            })
     }
 
     fn page_button(
@@ -354,12 +366,11 @@ pub fn announcement(panel: &Panel) -> Option<String> {
     let row = rows(panel, page(panel))
         .into_iter()
         .find(|row| row.is_selected)?;
-    Some(format!(
-        "{}、{} / {}",
-        row.label(),
-        row.index + 1,
-        count(panel)
-    ))
+    let candidate = format!("{}、{} / {}", row.label(), row.index + 1, count(panel));
+    Some(match notice(panel) {
+        Some(notice) => format!("{notice}、{candidate}"),
+        None => candidate,
+    })
 }
 
 impl Render for CandidatePanel {
@@ -379,8 +390,8 @@ impl Render for CandidatePanel {
             .line_height(self.metrics.row_height)
             .on_scroll(cx.listener(Self::scroll))
             .children(self.rows.iter().map(|row| self.row(row, theme)))
-            .when_some(self.position.clone(), |this, position| {
-                this.child(self.footer(position, theme))
+            .when(self.position.is_some() || self.notice.is_some(), |this| {
+                this.child(self.footer(theme))
             })
     }
 }
@@ -473,6 +484,20 @@ fn position(panel: &Panel) -> Option<SharedString> {
     }
 }
 
+/// 直前の操作の結果を説明する文を返す。
+const fn notice(panel: &Panel) -> Option<&'static str> {
+    match panel {
+        Panel::Candidates {
+            forgetting: Some(forgetting),
+            ..
+        } => Some(match forgetting {
+            Forgetting::Removed => "学習を削除した",
+            Forgetting::NotLearned => "学習していない",
+        }),
+        _ => None,
+    }
+}
+
 fn position_text(number: usize, count: usize) -> SharedString {
     format!("{number} / {count}").into()
 }
@@ -527,7 +552,15 @@ mod tests {
             items: (0..count).map(candidate).collect(),
             selected,
             offset: 0,
+            forgetting: None,
         }
+    }
+
+    fn after_forgetting(mut panel: Panel, result: Forgetting) -> Panel {
+        if let Panel::Candidates { forgetting, .. } = &mut panel {
+            *forgetting = Some(result);
+        }
+        panel
     }
 
     #[test]
@@ -537,6 +570,33 @@ mod tests {
         assert_eq!(text(candidates(12, 10)).unwrap(), "候補10、11 / 12");
         assert_eq!(text(suggestions(None)), None);
         assert_eq!(text(suggestions(Some(1))).unwrap(), "今日中、2 / 2");
+        assert_eq!(
+            text(after_forgetting(candidates(2, 0), Forgetting::Removed)).unwrap(),
+            "学習を削除した、候補0、1 / 2"
+        );
+    }
+
+    #[gpui::test]
+    fn makes_room_for_the_result_of_forgetting(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
+        for count in [2, 12] {
+            let [before, after] = [
+                candidates(count, 0),
+                after_forgetting(candidates(count, 0), Forgetting::Removed),
+            ]
+            .map(|panel| {
+                view.update_in(cx, |view, window, cx| {
+                    view.show(&panel, CandidateSize::Small, false, window, cx)
+                        .size
+                })
+            });
+            assert!(after.width >= before.width);
+            // 件数を表示する一覧では、同じ行に結果を加える。
+            let has_new_row = after.height > before.height;
+            assert_eq!(has_new_row, count == 2);
+        }
     }
 
     #[gpui::test]
@@ -577,6 +637,7 @@ mod tests {
                     .collect(),
                 selected,
                 offset: 0,
+                forgetting: None,
             }
         };
         let [first, last] = [0, 11].map(|selected| {
@@ -599,6 +660,7 @@ mod tests {
                 items: vec![Candidate::new("亜"); 1_000],
                 selected: 0,
                 offset: 0,
+                forgetting: None,
             };
             let layout = view.show(&panel, CandidateSize::Large, false, window, cx);
             let position = text_width(

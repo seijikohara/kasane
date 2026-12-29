@@ -29,8 +29,8 @@ unsafe extern "C" {
     static TEXT_ORIENTATION: &'static NSString;
 }
 
-/// 置き換える範囲を指定しないことを表す。
-const ANYWHERE: NSRange = NSRange {
+/// 置き換える範囲を指定しないことを表す。未確定の文字列、または挿入位置を対象とする。
+pub(super) const ANYWHERE: NSRange = NSRange {
     location: NSNotFound.cast_unsigned(),
     length: 0,
 };
@@ -64,17 +64,17 @@ impl Client {
             .ok()
     }
 
-    /// 文字列を確定する。未確定の文字列がある場合は、置き換わる。
-    pub(super) fn insert(&self, text: &str) {
+    /// `range` を、確定した文字列に置き換える。
+    pub(super) fn insert(&self, text: &str, range: NSRange) {
         let text = NSString::from_str(text);
         self.call("insertText", |client| {
             // SAFETY: `IMKTextInput` のメソッドと、引数の型が一致する。
-            let () = unsafe { msg_send![client, insertText: &*text, replacementRange: ANYWHERE] };
+            let () = unsafe { msg_send![client, insertText: &*text, replacementRange: range] };
         });
     }
 
-    /// 未確定の文字列を表示する。
-    pub(super) fn mark(&self, view: &View, controller: &IMKInputController) {
+    /// `range` を、未確定の文字列に置き換える。
+    pub(super) fn mark(&self, view: &View, controller: &IMKInputController, range: NSRange) {
         let text = marked_text(view, controller);
         let selection = NSRange::new(view.cursor, 0);
         self.call("setMarkedText", |client| {
@@ -84,33 +84,49 @@ impl Client {
                     client,
                     setMarkedText: &*text,
                     selectionRange: selection,
-                    replacementRange: ANYWHERE
+                    replacementRange: range
                 ];
             }
         });
     }
 
-    /// 挿入位置の前にある文字列を返す。入力先が対応していない場合は `None` を返す。
-    pub(super) fn text_before_cursor(&self) -> Option<String> {
+    /// 選択範囲を返す。入力先が対応していない場合は `None` を返す。
+    fn selection(&self) -> Option<NSRange> {
         // SAFETY: `IMKTextInput` のメソッドと、戻り値の型が一致する。
-        let selection: NSRange = self.call("selectedRange", |client| unsafe {
+        self.call("selectedRange", |client| unsafe {
             msg_send![client, selectedRange]
-        })?;
-        if selection.location == ANYWHERE.location {
-            return None;
-        }
-        let length = selection.location.min(MAX_CONTEXT_LENGTH);
-        if length == 0 {
-            return Some(String::new());
-        }
-        let range = NSRange::new(selection.location - length, length);
+        })
+        .filter(|selection: &NSRange| selection.location != ANYWHERE.location)
+    }
+
+    /// 範囲の中の文字列を返す。入力先が対応していない場合は `None` を返す。
+    fn text_in(&self, range: NSRange) -> Option<String> {
         // SAFETY: `IMKTextInput` のメソッドと、引数と戻り値の型が一致する。
         let text: Option<Retained<NSAttributedString>> = self
             .call("attributedSubstringFromRange", |client| unsafe {
                 msg_send![client, attributedSubstringFromRange: range]
             })?;
+        Some(to_text(&text?.string()))
+    }
+
+    /// 挿入位置の直前に `text` がある場合に、`text` の範囲を返す。文字列を選択している場合は、
+    /// 挿入位置がないため `None` を返す。
+    pub(super) fn range_before_cursor(&self, text: &str) -> Option<NSRange> {
+        let selection = self.selection().filter(|selection| selection.length == 0)?;
+        let length = text.encode_utf16().count();
+        let range = NSRange::new(selection.location.checked_sub(length)?, length);
+        (self.text_in(range)? == text).then_some(range)
+    }
+
+    /// 挿入位置の前にある文字列を返す。入力先が対応していない場合は `None` を返す。
+    pub(super) fn text_before_cursor(&self) -> Option<String> {
+        let selection = self.selection()?;
+        let length = selection.location.min(MAX_CONTEXT_LENGTH);
+        if length == 0 {
+            return Some(String::new());
+        }
+        let text = self.text_in(NSRange::new(selection.location - length, length))?;
         // 範囲の先頭は、2 つの単位で表す文字の途中を指すことがある。
-        let text = to_text(&text?.string());
         Some(
             text.trim_start_matches(char::REPLACEMENT_CHARACTER)
                 .to_owned(),

@@ -23,6 +23,35 @@ pub(super) enum Input {
     Other,
 }
 
+/// 入力モードを切り替えるキー。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModeKey {
+    /// 英数キー
+    Eisu,
+    /// かなキー
+    Kana,
+}
+
+/// 入力モードを切り替えるキーを押した記録。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ModeKeyPress {
+    key: ModeKey,
+    /// 押した時刻(秒)。
+    time: f64,
+}
+
+impl ModeKeyPress {
+    pub(super) const fn new(key: ModeKey, time: f64) -> Self {
+        Self { key, time }
+    }
+
+    /// `time` に押した `key` が、2 回目の操作かどうかを返す。`interval` は、2 回の操作の間隔の
+    /// 上限(秒)である。
+    pub(super) fn is_repeated(self, key: ModeKey, time: f64, interval: f64) -> bool {
+        self.key == key && time - self.time <= interval
+    }
+}
+
 /// キー入力の内容。
 #[derive(Clone, Copy, Debug)]
 struct RawKey<'a> {
@@ -158,6 +187,14 @@ mod tests {
         );
         assert_eq!(translate(raw(EISU, "")), Input::Eisu);
         assert_eq!(translate(raw(KANA, "")), Input::Kana);
+    }
+
+    #[test]
+    fn recognizes_two_presses_of_the_same_key() {
+        let press = ModeKeyPress::new(ModeKey::Kana, 10.);
+        assert!(press.is_repeated(ModeKey::Kana, 10.3, 0.5));
+        assert!(!press.is_repeated(ModeKey::Kana, 10.6, 0.5));
+        assert!(!press.is_repeated(ModeKey::Eisu, 10.3, 0.5));
     }
 
     #[test]

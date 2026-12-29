@@ -345,6 +345,13 @@ capture terminal-reverted
 "$tool" key "$return_key" "$return_key"
 sleep 1
 echo "ターミナルで ⌃⌫ を押した結果: $(tr '\n' '|' <"$output/terminal.txt")"
+"$tool" type nihongo
+"$tool" key "$return_key" "$kana_key" "$kana_key"
+sleep 1
+capture terminal-kana
+"$tool" key "$return_key" "$return_key"
+sleep 1
+echo "ターミナルでかなキーを 2 回押した結果: $(tr '\n' '|' <"$output/terminal.txt")"
 "$tool" type google
 "$tool" key "$eisu_key" "$eisu_key" "$return_key" "$kana_key"
 sleep 1

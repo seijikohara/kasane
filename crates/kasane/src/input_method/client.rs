@@ -141,7 +141,7 @@ impl Client {
                 .and_then(|value| value.downcast::<NSNumber>().ok())
                 .is_some_and(|is_horizontal| !is_horizontal.as_bool())
         });
-        if is_on_a_screen(rect, main_thread) {
+        if is_on_a_screen(rect, is_vertical, main_thread) {
             return Some(Line { rect, is_vertical });
         }
         // `firstRectForCharacterRange:` は、文書の先頭からの位置を受け取る。
@@ -166,7 +166,7 @@ impl Client {
                 ]
             }
         })?;
-        is_on_a_screen(rect, main_thread).then_some(Line { rect, is_vertical })
+        is_on_a_screen(rect, is_vertical, main_thread).then_some(Line { rect, is_vertical })
     }
 
     /// 入力先のウィンドウの重なりの順序を返す。
@@ -212,9 +212,16 @@ pub(super) fn to_text(string: &NSString) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// 高さのない範囲と、画面の外の範囲を除く。対応していないアプリは、原点などを返す。
-fn is_on_a_screen(rect: NSRect, main_thread: MainThreadMarker) -> bool {
-    rect.size.height > 0.
+/// 行の太さのない範囲と、画面の外の範囲を除く。対応していないアプリは、原点などを返す。
+///
+/// 縦書きの行の太さは幅である。文字のない範囲では、高さが 0 になる。
+fn is_on_a_screen(rect: NSRect, is_vertical: bool, main_thread: MainThreadMarker) -> bool {
+    let thickness = if is_vertical {
+        rect.size.width
+    } else {
+        rect.size.height
+    };
+    thickness > 0.
         && NSScreen::screens(main_thread)
             .iter()
             .any(|screen| contains(screen.frame(), rect.origin))

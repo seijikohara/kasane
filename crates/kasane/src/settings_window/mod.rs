@@ -364,17 +364,17 @@ impl SettingsWindow {
         }
     }
 
-    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         match self.section {
-            Section::Words => self.words.update(cx, WordList::undo),
+            Section::Words => self.words.update(cx, |words, cx| words.undo(window, cx)),
             Section::History => self.history.update(cx, HistoryList::undo),
             _ => {}
         }
     }
 
-    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
         match self.section {
-            Section::Words => self.words.update(cx, WordList::redo),
+            Section::Words => self.words.update(cx, |words, cx| words.redo(window, cx)),
             Section::History => self.history.update(cx, HistoryList::redo),
             _ => {}
         }

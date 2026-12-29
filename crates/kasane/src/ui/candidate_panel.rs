@@ -1,10 +1,14 @@
 //! 候補ウィンドウの内容。
 
-use std::rc::Rc;
+use std::{
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    App, Div, Hsla, MouseButton, Pixels, Role, ScrollEvent, SharedString, Size, Stateful, TextRun,
-    Window, div, prelude::*, px, size,
+    App, Div, Hsla, MouseButton, Pixels, Role, ScrollDelta, ScrollEvent, SharedString, Size,
+    Stateful, TextRun, TouchPhase, Window, div, prelude::*, px, size,
 };
 use kasane_engine::session::{PAGE_SIZE, Panel};
 
@@ -44,6 +48,8 @@ const FOOTER_HEIGHT: Pixels = px(24.);
 const PAGE_BUTTON_WIDTH: Pixels = px(24.);
 /// 1 ページを移動するために必要な、スクロールの量。
 const SCROLL_PER_PAGE: Pixels = px(60.);
+/// スクロールがこの時間だけ途切れると、次のスクロールを新しい操作として扱う。
+const SCROLL_PAUSE: Duration = Duration::from_millis(150);
 /// 枠と項目の間の余白。
 const PADDING: Pixels = px(4.);
 /// 項目の中の左右の余白。
@@ -77,8 +83,8 @@ type ActionHandler = Rc<dyn Fn(Action, &mut App)>;
 pub struct Layout {
     /// 内容が収まる大きさ。
     pub size: Size<Pixels>,
-    /// 行が最も多いページの高さ。
-    pub max_height: Pixels,
+    /// ページを移動した時に、最も大きくなる大きさ。幅は、縦書きの場合だけ、他のページを含む。
+    pub max_size: Size<Pixels>,
     /// ウィンドウの左端から、候補の文字までの距離。
     pub text_inset: Pixels,
 }
@@ -105,6 +111,8 @@ pub struct CandidatePanel {
     metrics: Metrics,
     /// ページを移動していないスクロールの量。
     scrolled: Pixels,
+    /// ページを移動した後の、残りのスクロールを無視する期限。
+    ignored_until: Option<Instant>,
     on_action: ActionHandler,
 }
 
@@ -131,6 +139,7 @@ impl CandidatePanel {
             position: None,
             metrics: Metrics::new(CandidateSize::default()),
             scrolled: px(0.),
+            ignored_until: None,
             on_action: Rc::new(on_action),
         }
     }
@@ -140,21 +149,28 @@ impl CandidatePanel {
         &mut self,
         panel: &Panel,
         size: CandidateSize,
+        is_vertical: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Layout {
-        self.rows = rows(panel);
+        self.rows = rows(panel, page(panel));
         self.count = count(panel);
         self.position = position(panel);
         self.metrics = Metrics::new(size);
+        self.scrolled = px(0.);
         cx.notify();
-        self.layout(window)
+        let mut layout = self.layout(window);
+        if is_vertical {
+            // すべての候補の幅を測ると時間がかかるため、幅で側を決める縦書きに限る。
+            layout.max_size.width = self.width(&rows(panel, 0..self.count), window);
+        }
+        layout
     }
 
-    fn layout(&self, window: &Window) -> Layout {
+    /// 行が収まるウィンドウの幅を返す。
+    fn width(&self, rows: &[Row], window: &Window) -> Pixels {
         let metrics = self.metrics;
-        let width = self
-            .rows
+        let width = rows
             .iter()
             .map(|row| {
                 let number = if row.number.is_some() {
@@ -168,6 +184,13 @@ impl CandidatePanel {
                 number + text_width(&row.text, metrics.font_size, window) + note
             })
             .fold(px(0.), Pixels::max);
+        (width + (ROW_PADDING + PADDING + BORDER_WIDTH) * 2.)
+            .ceil()
+            .clamp(MIN_WIDTH, MAX_WIDTH)
+    }
+
+    fn layout(&self, window: &Window) -> Layout {
+        let metrics = self.metrics;
         let frame = (PADDING + BORDER_WIDTH) * 2.;
         let footer = if self.position.is_some() {
             FOOTER_HEIGHT
@@ -181,21 +204,30 @@ impl CandidatePanel {
         } else {
             px(0.)
         };
+        let width = self.width(&self.rows, window);
         Layout {
-            size: size(
-                (width + ROW_PADDING * 2. + frame)
-                    .ceil()
-                    .clamp(MIN_WIDTH, MAX_WIDTH),
-                height(self.rows.len()),
-            ),
-            max_height: height(self.count.min(PAGE_SIZE)),
+            size: size(width, height(self.rows.len())),
+            max_size: size(width, height(self.count.min(PAGE_SIZE))),
             text_inset: PADDING + BORDER_WIDTH + ROW_PADDING + number,
         }
     }
 
     /// スクロールの量が 1 ページ分に達した時に、ページを移動する。
+    ///
+    /// トラックパッドの 1 回の操作では、1 ページだけ移動する。指を離した後も慣性で続く
+    /// スクロールが、目的のページを通り過ぎないためである。
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.position.is_none() {
+            return;
+        }
+        let is_trackpad = matches!(event.delta, ScrollDelta::Pixels(_));
+        let now = cx.background_executor().now();
+        if event.touch_phase == TouchPhase::Started {
+            self.scrolled = px(0.);
+            self.ignored_until = None;
+        }
+        if is_trackpad && self.ignored_until.is_some_and(|until| now < until) {
+            self.ignored_until = Some(now + SCROLL_PAUSE);
             return;
         }
         self.scrolled += event.delta.pixel_delta(self.metrics.row_height).y;
@@ -208,6 +240,7 @@ impl CandidatePanel {
             Action::NextPage
         };
         self.scrolled = px(0.);
+        self.ignored_until = is_trackpad.then(|| now + SCROLL_PAUSE);
         (self.on_action)(action, cx);
     }
 
@@ -306,7 +339,9 @@ impl Row {
 /// 選択している候補を読み上げる文を作る。選択していない場合は `None` を返す。
 #[must_use]
 pub fn announcement(panel: &Panel) -> Option<String> {
-    let row = rows(panel).into_iter().find(|row| row.is_selected)?;
+    let row = rows(panel, page(panel))
+        .into_iter()
+        .find(|row| row.is_selected)?;
     Some(format!(
         "{}、{} / {}",
         row.label(),
@@ -364,30 +399,41 @@ fn text_width(text: &SharedString, font_size: Pixels, window: &Window) -> Pixels
         .width()
 }
 
-/// 現在のページの行を作る。
-fn rows(panel: &Panel) -> Vec<Row> {
+/// 現在のページにある候補の、添字の範囲を返す。
+fn page(panel: &Panel) -> Range<usize> {
+    let count = count(panel);
+    match panel {
+        Panel::Candidates { selected, .. } => {
+            let start = selected / PAGE_SIZE * PAGE_SIZE;
+            start..(start + PAGE_SIZE).min(count)
+        }
+        Panel::Suggestions { .. } => 0..count,
+    }
+}
+
+/// `range` にある候補の行を作る。
+fn rows(panel: &Panel, range: Range<usize>) -> Vec<Row> {
     match panel {
         Panel::Candidates {
             items, selected, ..
-        } => {
-            let start = selected / PAGE_SIZE * PAGE_SIZE;
-            items
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(PAGE_SIZE)
-                .map(|(index, candidate)| Row {
-                    index,
-                    number: Some(index - start + 1),
-                    text: candidate.surface.clone().into(),
-                    note: candidate.note.map(SharedString::from),
-                    is_selected: index == *selected,
-                })
-                .collect()
-        }
+        } => items
+            .iter()
+            .enumerate()
+            .take(range.end)
+            .skip(range.start)
+            .map(|(index, candidate)| Row {
+                index,
+                number: Some(index % PAGE_SIZE + 1),
+                text: candidate.surface.clone().into(),
+                note: candidate.note.map(SharedString::from),
+                is_selected: index == *selected,
+            })
+            .collect(),
         Panel::Suggestions { items, selected } => items
             .iter()
             .enumerate()
+            .take(range.end)
+            .skip(range.start)
             .map(|(index, suggestion)| Row {
                 index,
                 number: None,
@@ -419,7 +465,7 @@ fn position(panel: &Panel) -> Option<SharedString> {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{ScrollDelta, TestAppContext, point};
+    use gpui::{TestAppContext, VisualTestContext, point};
     use kasane_engine::{
         converter::{Candidate, Suggestion},
         session::Panel,
@@ -441,8 +487,12 @@ mod tests {
 
     #[test]
     fn shows_the_key_until_a_suggestion_is_selected() {
-        let notes =
-            |panel| -> Vec<bool> { rows(&panel).iter().map(|row| row.note.is_some()).collect() };
+        let notes = |panel| -> Vec<bool> {
+            rows(&panel, page(&panel))
+                .iter()
+                .map(|row| row.note.is_some())
+                .collect()
+        };
         assert_eq!(notes(suggestions(None)), [true, false]);
         assert_eq!(notes(suggestions(Some(1))), [false, false]);
         assert_eq!(position(&suggestions(None)), None);
@@ -473,19 +523,52 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
         let mut layout = |panel: &Panel, size| {
-            view.update_in(cx, |view, window, cx| view.show(panel, size, window, cx))
+            view.update_in(cx, |view, window, cx| {
+                view.show(panel, size, false, window, cx)
+            })
         };
         let first = layout(&candidates(12, 0), CandidateSize::Medium);
         let last = layout(&candidates(12, 11), CandidateSize::Medium);
         assert!(last.size.height < first.size.height);
-        assert_eq!(first.max_height, first.size.height);
-        assert_eq!(last.max_height, first.size.height);
+        assert_eq!(first.max_size, first.size);
+        assert_eq!(last.max_size.height, first.size.height);
         let large = layout(&candidates(12, 0), CandidateSize::Large);
         assert!(large.size.height > first.size.height);
     }
 
     #[gpui::test]
-    fn turns_pages_with_the_scroll_wheel(cx: &mut TestAppContext) {
+    fn measures_every_page_beside_a_vertical_line(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
+        let panel = |selected| {
+            let surface = |index| {
+                if index == 11 {
+                    "長い候補".repeat(4)
+                } else {
+                    "短".to_owned()
+                }
+            };
+            Panel::Candidates {
+                items: (0..12)
+                    .map(|index| Candidate::new(surface(index), None))
+                    .collect(),
+                selected,
+                offset: 0,
+            }
+        };
+        let [first, last] = [0, 11].map(|selected| {
+            view.update_in(cx, |view, window, cx| {
+                view.show(&panel(selected), CandidateSize::Medium, true, window, cx)
+            })
+        });
+        assert!(first.size.width < last.size.width);
+        assert_eq!(first.max_size, last.max_size);
+        assert_eq!(first.max_size.width, last.size.width);
+    }
+
+    #[gpui::test]
+    fn turns_pages_by_scrolling(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let actions = Rc::new(RefCell::new(Vec::new()));
         let (view, cx) = {
@@ -498,22 +581,48 @@ mod tests {
                 )
             })
         };
-        let mut scroll = |panel: &Panel, distance: f32| {
+        let show = |count, cx: &mut VisualTestContext| {
             view.update_in(cx, |view, window, cx| {
-                view.show(panel, CandidateSize::Medium, window, cx);
-            });
-            cx.simulate_event(ScrollEvent {
-                position: point(px(20.), px(20.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
-                ..ScrollEvent::default()
+                let panel = candidates(count, 0);
+                view.show(&panel, CandidateSize::Medium, false, window, cx);
             });
         };
-        scroll(&candidates(12, 0), -40.);
-        assert!(actions.borrow().is_empty());
-        scroll(&candidates(12, 0), -40.);
-        scroll(&candidates(12, 9), 80.);
+        let scroll = |delta, touch_phase, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(20.), px(20.)),
+                delta,
+                touch_phase,
+                ..ScrollEvent::default()
+            });
+            actions.take()
+        };
+        let pixels = |distance| ScrollDelta::Pixels(point(px(0.), px(distance)));
+        let lines = |count| ScrollDelta::Lines(point(0., count));
+        let (next, previous) = ([Action::NextPage], [Action::PreviousPage]);
+        show(12, cx);
+
+        // 指の動きと慣性の全体で、1 ページだけ移る。
+        assert_eq!(scroll(pixels(-40.), TouchPhase::Started, cx), []);
+        assert_eq!(scroll(pixels(-40.), TouchPhase::Moved, cx), next);
+        for phase in [TouchPhase::Moved, TouchPhase::Ended, TouchPhase::Moved] {
+            assert_eq!(scroll(pixels(-90.), phase, cx), []);
+        }
+        // 次の操作と、途切れた後のスクロールでは、もう一度移る。
+        assert_eq!(scroll(pixels(90.), TouchPhase::Started, cx), previous);
+        cx.background_executor.advance_clock(SCROLL_PAUSE);
+        assert_eq!(scroll(pixels(-90.), TouchPhase::Moved, cx), next);
+
+        // マウスのホイールは、回した量だけ移る。
+        assert_eq!(scroll(lines(-3.), TouchPhase::Moved, cx), next);
+        assert_eq!(scroll(lines(-3.), TouchPhase::Moved, cx), next);
+
+        // 途中のスクロールの量を、次の一覧に持ち越さない。
+        assert_eq!(scroll(lines(-2.), TouchPhase::Moved, cx), []);
+        show(12, cx);
+        assert_eq!(scroll(lines(-1.), TouchPhase::Moved, cx), []);
+
         // 1 ページに収まる候補では、移動するページがない。
-        scroll(&candidates(3, 0), -200.);
-        assert_eq!(*actions.borrow(), [Action::NextPage, Action::PreviousPage]);
+        show(3, cx);
+        assert_eq!(scroll(lines(-9.), TouchPhase::Moved, cx), []);
     }
 }

@@ -417,6 +417,20 @@ mod tests {
     }
 
     #[test]
+    fn restores_an_entry_after_saving_the_removal() {
+        let mut saved = History::default();
+        saved.observe(&observation("こうえん", "講演", true), NOW);
+        let mut history = History::from_json_lines(&saved.to_json_lines());
+        let entry = history.remove("こうえん", "講演").unwrap();
+        history.mark_saved(&history.clone());
+
+        // ファイルに記録がないため、復元した記録は、保存していない追加として残る。
+        history.restore(entry);
+        history.merge(History::default());
+        assert_eq!(history.len(), 1);
+    }
+
+    #[test]
     fn forgets_with_time() {
         let mut history = History::default();
         history.observe(&observation("こうえん", "講演", true), NOW);

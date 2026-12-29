@@ -7,10 +7,10 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine, SharedString, Style, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px,
-    relative, size,
+    InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine, SharedString, Style,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
+    prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -56,8 +56,6 @@ actions!(
         Undo,
         /// 取り消した変更をやり直す。
         Redo,
-        /// 入力を終える。
-        Submit,
     ]
 );
 
@@ -79,7 +77,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, context),
         KeyBinding::new("cmd-x", Cut, context),
         KeyBinding::new("cmd-c", Copy, context),
-        KeyBinding::new("enter", Submit, context),
         // 入力欄に取り消す変更がない場合は、画面が処理する。
         KeyBinding::new("cmd-z", Undo, None),
         KeyBinding::new("shift-cmd-z", Redo, None),
@@ -300,6 +297,18 @@ impl TextInput {
         }
         cx.write_to_clipboard(ClipboardItem::new_string(selection.to_owned()));
         true
+    }
+
+    /// Return キーで入力を終える。キーの割り当てでは、押し続けたキーを区別できない。
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "enter" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        // 他の部品で押したキーが、焦点が移った後も続くことがある。
+        if !event.is_held {
+            cx.emit(TextSubmitted);
+        }
+        cx.stop_propagation();
     }
 
     fn on_mouse_down(
@@ -613,7 +622,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(TextSubmitted)))
+            .on_key_down(cx.listener(Self::on_key_down))
             // 取り消す変更がない場合は、画面の操作の取り消しに任せる。
             .when(is_composing || !self.undo.is_empty(), |this| {
                 this.on_action(cx.listener(Self::undo))

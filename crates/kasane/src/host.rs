@@ -65,6 +65,13 @@ impl Resources {
     }
 }
 
+/// 言語モデルの状態を、設定画面のために記録する。
+fn record_model_error(storage: &Storage, error: Option<&str>) {
+    if let Err(error) = storage.set_model_error(error) {
+        log::warn!("言語モデルの状態を保存できない: {error}");
+    }
+}
+
 /// 読み込んだ、または書き込んだファイルの時刻。
 #[derive(Debug, Default)]
 struct Synced {
@@ -100,6 +107,8 @@ impl Host {
     ) -> Result<Self> {
         let converter = Arc::new(Converter::new(resources.dictionary()?));
         let model = resources.directory.join(MODEL_FILE);
+        // 前回の失敗は、アプリの更新で直っていることがある。
+        record_model_error(&storage, None);
         let status = storage.clone();
         let worker = Worker::spawn(
             converter.clone(),
@@ -107,9 +116,7 @@ impl Host {
             Box::new(move || {
                 let loaded = Zenz::load(&model);
                 let error = loaded.as_ref().err().map(ToString::to_string);
-                if let Err(error) = status.set_model_error(error.as_deref()) {
-                    log::warn!("言語モデルの状態を保存できない: {error}");
-                }
+                record_model_error(&status, error.as_deref());
                 Ok(Box::new(loaded?))
             }),
             on_complete,
@@ -289,7 +296,9 @@ mod tests {
             directory: directory.path().to_owned(),
         };
         let storage = Storage::new(directory.path().join("Kasane"));
+        storage.set_model_error(Some("前回の失敗")).unwrap();
         let host = Host::new(&resources, storage.clone(), |_| {}).unwrap();
+        assert!(!storage.has_model_error());
         let (_, mut session) = host.session();
         for key in "kasane".chars() {
             let _ = session.handle(KeyEvent::new(Key::Character(key)));

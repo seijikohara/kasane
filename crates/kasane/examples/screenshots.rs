@@ -279,7 +279,7 @@ fn render_typing(typing: &Typing, host: &Host, directory: &Path) -> Result<()> {
         let panel = view.panel.as_ref().map(|content| {
             let panel = cx.new(|cx| CandidatePanel::new(|_, _| {}, window, cx));
             let layout = panel.update(cx, |panel, cx| {
-                panel.show(content, CandidateSize::default(), window, cx)
+                panel.show(content, CandidateSize::default(), false, window, cx)
             });
             (panel, layout)
         });

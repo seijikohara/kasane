@@ -110,9 +110,14 @@ impl HistoryList {
         if !self.change(|history| removed = history.remove(&reading, &surface), cx) {
             return;
         }
-        self.removed.extend(removed);
-        self.restored.clear();
-        self.report(Kind::Removal, format!("「{surface}」を削除した。"), cx);
+        if let Some(entry) = removed {
+            self.removed.push(entry);
+            self.restored.clear();
+            self.report(Kind::Removal, format!("「{surface}」を削除した。"), cx);
+        } else {
+            // 画面に表示した後に、入力メソッドが削除した。
+            self.report(Kind::Info, format!("「{surface}」は削除済みである。"), cx);
+        }
         self.list
             .select(index.checked_sub(usize::from(index >= self.visible.len())));
         self.list.focus_handle.focus(window, cx);
@@ -128,12 +133,15 @@ impl HistoryList {
 
     /// 最後に削除した記録を元に戻す。
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(entry) = self.removed.pop()
-            && self.change(|history| history.restore(entry.clone()), cx)
-        {
+        let Some(entry) = self.removed.pop() else {
+            return;
+        };
+        if self.change(|history| history.restore(entry.clone()), cx) {
             let text = format!("「{}」の削除を取り消した。", entry.surface);
             self.report(Kind::Info, text, cx);
             self.restored.push(entry);
+        } else {
+            self.removed.push(entry);
         }
     }
 
@@ -146,9 +154,17 @@ impl HistoryList {
         let remove =
             |history: &mut History| removed = history.remove(&entry.reading, &entry.surface);
         if self.change(remove, cx) {
-            self.removed.extend(removed);
             let text = format!("「{}」の削除をやり直した。", entry.surface);
-            self.report(Kind::Removal, text, cx);
+            // 入力メソッドが先に削除した場合は、元に戻す記録がない。
+            let kind = if removed.is_some() {
+                Kind::Removal
+            } else {
+                Kind::Info
+            };
+            self.removed.extend(removed);
+            self.report(kind, text, cx);
+        } else {
+            self.restored.push(entry);
         }
     }
 
@@ -179,7 +195,7 @@ impl HistoryList {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match self.list.handle_key(&event.keystroke, self.visible.len()) {
+        match self.list.handle_key(event, self.visible.len()) {
             Some(Command::Remove(index)) => self.remove(index, window, cx),
             Some(Command::Open(_)) | None => cx.notify(),
         }

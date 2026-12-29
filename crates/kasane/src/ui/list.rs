@@ -4,7 +4,7 @@
 //! キーを押す必要がなく、画面の外にある行にも届く。
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, FocusHandle, Hsla, Keystroke, Pixels, Role,
+    AnyElement, Context, Div, ElementId, FocusHandle, Hsla, KeyDownEvent, Pixels, Role,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
 };
 
@@ -69,13 +69,16 @@ impl ListState {
     }
 
     /// 選択を移すキーを処理する。行への操作を表すキーでは、操作を返す。
-    pub fn handle_key(&mut self, keystroke: &Keystroke, count: usize) -> Option<Command> {
+    ///
+    /// キーを押し続けても、操作は繰り返さない。複数の行を続けて削除しないためである。
+    pub fn handle_key(&mut self, event: &KeyDownEvent, count: usize) -> Option<Command> {
+        let keystroke = &event.keystroke;
         if let Some(index) = index_for_key(keystroke, self.selected, count) {
             self.select(Some(index));
             return None;
         }
         let index = self.selected.filter(|&index| index < count)?;
-        if keystroke.modifiers.modified() {
+        if event.is_held || keystroke.modifiers.modified() {
             return None;
         }
         match keystroke.key.as_str() {
@@ -196,7 +199,7 @@ pub fn empty_message(text: &'static str, theme: &Theme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{Keystroke, TestAppContext};
 
     use super::*;
 
@@ -204,10 +207,22 @@ mod tests {
     fn keys_select_and_operate_rows(cx: &mut TestAppContext) {
         let list = cx.new(|cx| ListState::new(cx));
         list.update(cx, |list, _| {
-            let mut press = |key: &'static str| {
-                let command = list.handle_key(&Keystroke::parse(key).unwrap(), 3);
+            let send = |list: &mut ListState, key: &'static str, is_held| {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held,
+                    prefer_character_input: false,
+                };
+                let command = list.handle_key(&event, 3);
                 (list.selected(), command)
             };
+            // 押し続けると、選択だけを移す。
+            assert_eq!(send(list, "down", true), (Some(0), None));
+            assert_eq!(send(list, "backspace", true), (Some(0), None));
+            assert_eq!(send(list, "enter", true), (Some(0), None));
+            list.select(None);
+
+            let mut press = |key| send(list, key, false);
             assert_eq!(press("backspace"), (None, None));
             assert_eq!(press("down"), (Some(0), None));
             assert_eq!(press("down"), (Some(1), None));

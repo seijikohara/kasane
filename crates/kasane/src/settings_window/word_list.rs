@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
     PathPromptOptions, Render, Window, div, prelude::*, px, uniform_list,
 };
-use kasane_engine::user_dictionary::{UserDictionary, UserWord, WordClass};
+use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordClass};
 
 use super::{
     actions::Cancel,
@@ -29,9 +29,6 @@ const EXPORT_NAME: &str = "Kasane ユーザー辞書.txt";
 /// UTF-16(リトルエンディアン)のファイルの先頭にある目印。
 const UTF16_MARK: [u8; 2] = [0xFF, 0xFE];
 
-/// 取り消せる変更の数の上限。変更の前の辞書を保持するため、少なくする。
-const MAX_UNDO_STEPS: usize = 10;
-
 /// 入力欄のキーの割り当てが有効な範囲。
 pub(super) const FORM_CONTEXT: &str = "WordForm";
 
@@ -40,8 +37,16 @@ pub(super) const FORM_CONTEXT: &str = "WordForm";
 struct Step {
     /// 変更の説明。「〜を取り消した。」に続く。
     description: String,
-    /// 変更の前の辞書。やり直す変更では、変更の後の辞書である。
-    dictionary: UserDictionary,
+    difference: Difference,
+}
+
+/// 編集している単語。
+#[derive(Debug)]
+struct Editing {
+    /// 編集の前の内容。
+    original: UserWord,
+    /// 編集の前に選んでいた品詞。編集を終えた時に戻す。
+    previous_class: WordClass,
 }
 
 /// 登録した単語の一覧と、登録の入力欄。
@@ -53,8 +58,7 @@ pub(super) struct WordList {
     reading: Entity<TextInput>,
     surface: Entity<TextInput>,
     class: WordClass,
-    /// 編集している単語の、編集の前の内容。
-    editing: Option<UserWord>,
+    editing: Option<Editing>,
     search: Entity<TextInput>,
     notice: Option<Notice>,
     list: ListState,
@@ -133,12 +137,12 @@ impl WordList {
         cx.notify();
     }
 
-    /// 辞書を変更して保存し、変更の前の辞書を返す。保存できない場合は、エラーを表示する。
+    /// 辞書を変更して保存し、変更の差を返す。保存できない場合は、エラーを表示する。
     fn save(
         &mut self,
         change: impl FnOnce(&mut UserDictionary),
         cx: &mut Context<Self>,
-    ) -> Option<UserDictionary> {
+    ) -> Option<Difference> {
         let mut previous = UserDictionary::default();
         let result = self.storage.change_user_dictionary(|dictionary| {
             previous.clone_from(dictionary);
@@ -149,7 +153,7 @@ impl WordList {
                 self.dictionary = changed.value;
                 self.notice = None;
                 self.filter(cx);
-                Some(previous)
+                Some(Difference::between(&previous, &self.dictionary))
             }
             Err(error) => {
                 self.report(
@@ -163,14 +167,11 @@ impl WordList {
     }
 
     /// 取り消せる変更として記録する。
-    fn record(&mut self, description: String, dictionary: UserDictionary) {
+    fn record(&mut self, description: String, difference: Difference) {
         self.undo.push(Step {
             description,
-            dictionary,
+            difference,
         });
-        if self.undo.len() > MAX_UNDO_STEPS {
-            self.undo.remove(0);
-        }
         self.redo.clear();
     }
 
@@ -183,35 +184,52 @@ impl WordList {
     }
 
     /// 直前の変更を取り消す。
-    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(step) = self.undo.pop()
-            && let Some(dictionary) = self.restore(&step, cx)
-        {
-            self.report(
-                Kind::Info,
-                format!("{}を取り消した。", step.description),
-                cx,
-            );
-            self.redo.push(Step { dictionary, ..step });
+    pub(super) fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(step) = self.undo.pop() else {
+            return;
+        };
+        let revert = |dictionary: &mut UserDictionary| dictionary.revert(&step.difference);
+        if self.save(revert, cx).is_none() {
+            self.undo.push(step);
+            return;
         }
+        self.leave_missing_word(window, cx);
+        self.report(
+            Kind::Info,
+            format!("{}を取り消した。", step.description),
+            cx,
+        );
+        self.redo.push(step);
     }
 
     /// 取り消した変更をやり直す。
-    pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some(step) = self.redo.pop()
-            && let Some(dictionary) = self.restore(&step, cx)
-        {
-            self.report(
-                Kind::Info,
-                format!("{}をやり直した。", step.description),
-                cx,
-            );
-            self.undo.push(Step { dictionary, ..step });
+    pub(super) fn redo(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(step) = self.redo.pop() else {
+            return;
+        };
+        let apply = |dictionary: &mut UserDictionary| dictionary.apply(&step.difference);
+        if self.save(apply, cx).is_none() {
+            self.redo.push(step);
+            return;
         }
+        self.leave_missing_word(window, cx);
+        self.report(
+            Kind::Info,
+            format!("{}をやり直した。", step.description),
+            cx,
+        );
+        self.undo.push(step);
     }
 
-    fn restore(&mut self, step: &Step, cx: &mut Context<Self>) -> Option<UserDictionary> {
-        self.save(|dictionary| dictionary.clone_from(&step.dictionary), cx)
+    /// 編集している単語が辞書にない場合に、編集を終える。
+    fn leave_missing_word(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|editing| !self.dictionary.words().contains(&editing.original))
+        {
+            self.finish_editing(window, cx);
+        }
     }
 
     /// 入力欄の内容を登録する。編集している単語がある場合は、単語を更新する。
@@ -230,10 +248,13 @@ impl WordList {
             "登録"
         };
         let surface = word.surface.clone();
-        let editing = self.editing.clone();
+        let original = self
+            .editing
+            .as_ref()
+            .map(|editing| editing.original.clone());
         let mut is_unique = false;
         let change = |dictionary: &mut UserDictionary| {
-            is_unique = match editing {
+            is_unique = match original {
                 Some(original) => {
                     let comment = original.comment;
                     let word = UserWord { comment, ..word };
@@ -242,7 +263,7 @@ impl WordList {
                 None => dictionary.add(word),
             };
         };
-        let Some(previous) = self.save(change, cx) else {
+        let Some(difference) = self.save(change, cx) else {
             return;
         };
         if !is_unique {
@@ -253,7 +274,7 @@ impl WordList {
             );
             return;
         }
-        self.record(format!("「{surface}」の{operation}"), previous);
+        self.record(format!("「{surface}」の{operation}"), difference);
         self.report(Kind::Info, format!("「{surface}」を{operation}した。"), cx);
         self.finish_editing(window, cx);
         self.reading.focus_handle(cx).focus(window, cx);
@@ -266,9 +287,17 @@ impl WordList {
         };
         self.list.select(Some(index));
         self.notice = None;
+        // 編集の途中で別の単語を選んでも、最初の編集の前に選んでいた品詞に戻す。
+        let previous_class = self
+            .editing
+            .take()
+            .map_or(self.class, |editing| editing.previous_class);
         self.class = word.class;
         self.fill(&word.reading, &word.surface, window, cx);
-        self.editing = Some(word);
+        self.editing = Some(Editing {
+            original: word,
+            previous_class,
+        });
         let focus = self.reading.focus_handle(cx);
         focus.focus(window, cx);
         cx.notify();
@@ -281,7 +310,9 @@ impl WordList {
     }
 
     fn finish_editing(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.editing = None;
+        if let Some(editing) = self.editing.take() {
+            self.class = editing.previous_class;
+        }
         self.fill("", "", window, cx);
         cx.notify();
     }
@@ -303,18 +334,16 @@ impl WordList {
         };
         let remove =
             |dictionary: &mut UserDictionary| dictionary.remove(&word.reading, &word.surface);
-        let Some(previous) = self.save(remove, cx) else {
+        let Some(difference) = self.save(remove, cx) else {
             return;
         };
-        self.record(format!("「{}」の削除", word.surface), previous);
+        self.record(format!("「{}」の削除", word.surface), difference);
         self.report(
             Kind::Removal,
             format!("「{}」を削除した。", word.surface),
             cx,
         );
-        if self.editing.as_ref() == Some(&word) {
-            self.finish_editing(window, cx);
-        }
+        self.leave_missing_word(window, cx);
         self.list
             .select(index.checked_sub(usize::from(index >= self.visible.len())));
         self.list.focus_handle.focus(window, cx);
@@ -364,11 +393,11 @@ impl WordList {
                 }
             }
         };
-        let Some(previous) = self.save(add, cx) else {
+        let Some(difference) = self.save(add, cx) else {
             return;
         };
         if added > 0 {
-            self.record(format!("{added} 件の単語の登録"), previous);
+            self.record(format!("{added} 件の単語の登録"), difference);
         }
         let excluded = [
             (registered, "登録済みの単語"),
@@ -402,7 +431,7 @@ impl WordList {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match self.list.handle_key(&event.keystroke, self.visible.len()) {
+        match self.list.handle_key(event, self.visible.len()) {
             Some(Command::Open(index)) => self.edit(index, window, cx),
             Some(Command::Remove(index)) => self.remove(index, window, cx),
             None => cx.notify(),
@@ -530,9 +559,9 @@ impl Render for WordList {
             .gap_3()
             .child(self.form(theme, cx))
             .children(self.notice.as_ref().map(|notice| {
-                notice.render(theme, move |_, cx| {
+                notice.render(theme, move |window, cx| {
                     // ウィンドウを閉じた後の操作は、結果を使わない。
-                    drop(this.update(cx, Self::undo));
+                    drop(this.update(cx, |this, cx| this.undo(window, cx)));
                 })
             }))
             .child(
@@ -654,11 +683,11 @@ mod tests {
         list.update_in(cx, |list, window, cx| list.remove(0, window, cx));
         assert_eq!(words(&storage), 0);
         for (is_undo, expected) in [(true, 1), (false, 0), (true, 1), (true, 0)] {
-            list.update(cx, |list, cx| {
+            list.update_in(cx, |list, window, cx| {
                 if is_undo {
-                    list.undo(cx);
+                    list.undo(window, cx);
                 } else {
-                    list.redo(cx);
+                    list.redo(window, cx);
                 }
             });
             assert_eq!(words(&storage), expected);
@@ -699,19 +728,114 @@ mod tests {
         assert_eq!(words()[0].reading, "あいいろ");
         assert_eq!(words()[0].surface, "藍");
         assert_eq!(words().len(), 2);
-        list.read_with(cx, |list, _| assert_eq!(list.editing, None));
+        list.read_with(cx, |list, _| assert!(list.editing.is_none()));
 
         // 編集をやめると、単語は変わらない。
         list.update_in(cx, |list, window, cx| list.edit(1, window, cx));
         cx.simulate_input("x");
         cx.simulate_keystrokes("escape");
         list.read_with(cx, |list, cx| {
-            assert_eq!(list.editing, None);
+            assert!(list.editing.is_none());
             assert_eq!(list.reading.read(cx).text(), "");
         });
         cx.simulate_keystrokes("backspace");
         assert_eq!(words().len(), 1);
         assert_eq!(words()[0].surface, "重");
+    }
+
+    fn undo(list: &Entity<WordList>, cx: &mut VisualTestContext) {
+        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+    }
+
+    #[gpui::test]
+    fn undoes_only_the_change_of_the_window(cx: &mut TestAppContext) {
+        let (_directory, storage, list, cx) = open(cx);
+        add(&list, "あい", "藍", cx);
+        // 別のプロセスの変更を残す。
+        let word = UserWord::new("そら", "空", WordClass::Noun).unwrap();
+        storage
+            .change_user_dictionary(|dictionary| assert!(dictionary.add(word.clone())))
+            .unwrap();
+        undo(&list, cx);
+        assert_eq!(storage.user_dictionary().unwrap().words(), [word]);
+    }
+
+    #[gpui::test]
+    fn keeps_the_step_that_cannot_be_saved(cx: &mut TestAppContext) {
+        let (directory, storage, list, cx) = open(cx);
+        add(&list, "あい", "藍", cx);
+        // ファイルの場所にディレクトリを置き、保存を失敗させる。
+        let file = directory.path().join("user_dictionary.tsv");
+        fs::rename(&file, directory.path().join("moved")).unwrap();
+        fs::create_dir(&file).unwrap();
+        undo(&list, cx);
+        list.read_with(cx, |list, _| {
+            assert!(has_error(list));
+            assert!(list.can_undo());
+        });
+
+        fs::remove_dir(&file).unwrap();
+        fs::rename(directory.path().join("moved"), &file).unwrap();
+        undo(&list, cx);
+        assert!(storage.user_dictionary().unwrap().words().is_empty());
+    }
+
+    #[gpui::test]
+    fn leaves_the_form_when_the_edited_word_is_gone(cx: &mut TestAppContext) {
+        let (_directory, storage, list, cx) = open(cx);
+        add(&list, "あい", "藍", cx);
+        list.update_in(cx, |list, window, cx| list.edit(0, window, cx));
+        cx.simulate_input("いろ");
+        cx.simulate_keystrokes("enter");
+        list.update_in(cx, |list, window, cx| list.edit(0, window, cx));
+        undo(&list, cx);
+        list.read_with(cx, |list, _| assert!(list.editing.is_none()));
+        let words = storage.user_dictionary().unwrap();
+        assert_eq!(words.words().len(), 1);
+        assert_eq!(words.words()[0].reading, "あい");
+    }
+
+    #[gpui::test]
+    fn restores_the_word_class_after_editing(cx: &mut TestAppContext) {
+        let (_directory, _storage, list, cx) = open(cx);
+        list.update(cx, |list, _| list.class = WordClass::FamilyName);
+        add(&list, "かさね", "襲", cx);
+        add(&list, "あい", "藍", cx);
+        list.update_in(cx, |list, window, cx| {
+            list.class = WordClass::Adverb;
+            // 編集の途中で、別の単語の編集に移る。
+            list.edit(0, window, cx);
+            list.edit(1, window, cx);
+            assert_eq!(list.class, WordClass::FamilyName);
+            list.cancel(window, cx);
+            assert_eq!(list.class, WordClass::Adverb);
+        });
+    }
+
+    #[gpui::test]
+    fn ignores_keys_that_are_held_down(cx: &mut TestAppContext) {
+        let (_directory, storage, list, cx) = open(cx);
+        add(&list, "かさね", "襲", cx);
+        add(&list, "あい", "藍", cx);
+        list.update_in(cx, |list, window, cx| {
+            list.list.focus_handle.focus(window, cx);
+        });
+        let hold = |key, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(key);
+            for _ in 0..3 {
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                });
+            }
+        };
+        cx.simulate_keystrokes("down");
+        hold("backspace", cx);
+        assert_eq!(storage.user_dictionary().unwrap().words().len(), 1);
+        // 一覧で押した Return キーが、開いた入力欄の内容を送らない。
+        hold("enter", cx);
+        list.read_with(cx, |list, _| assert!(list.editing.is_some()));
     }
 
     #[gpui::test]

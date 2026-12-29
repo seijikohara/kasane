@@ -20,7 +20,11 @@
 //! # }
 //! ```
 
-use std::{collections::HashMap, fmt, str::FromStr};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    str::FromStr,
+};
 
 use thiserror::Error;
 
@@ -36,6 +40,9 @@ const WORD_COST: i32 = 1_500;
 const SHORT_WORD_COST: i32 = 5_000;
 /// 短い読みとして扱う最大の文字数。
 const SHORT_READING_LENGTH: usize = 2;
+
+/// ファイルで注釈の行を表す、行の先頭の記号。
+const COMMENT_MARKS: [char; 2] = ['#', '!'];
 
 /// 登録した単語の品詞。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -138,6 +145,9 @@ pub enum WordError {
     /// 読みに漢字が含まれる。キーで入力した読みと一致しない。
     #[error("読みには、漢字を使えない。ひらがなで入力する必要がある")]
     Kanji,
+    /// 読みが、ファイルで注釈の行を表す記号で始まる。
+    #[error("読みの先頭には、「#」と「!」を使えない")]
+    CommentMark,
     /// 表記がない。
     #[error("単語を入力する必要がある")]
     MissingSurface,
@@ -151,7 +161,12 @@ impl UserWord {
     ///
     /// # Errors
     ///
-    /// 読みまたは表記が空の場合、読みが漢字を含む場合、制御文字を含む場合にエラーを返す。
+    /// 次のいずれかに該当する場合にエラーを返す。
+    ///
+    /// - 読みまたは表記が空である。
+    /// - 読みが漢字を含む。
+    /// - 読みが `#` または `!` で始まる。
+    /// - 読みまたは表記が制御文字を含む。
     pub fn new(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
         if reading.chars().any(kana::is_kanji) {
             return Err(WordError::Kanji);
@@ -165,6 +180,9 @@ impl UserWord {
         let surface = surface.trim().to_owned();
         if reading.is_empty() {
             return Err(WordError::MissingReading);
+        }
+        if reading.starts_with(COMMENT_MARKS) {
+            return Err(WordError::CommentMark);
         }
         if surface.is_empty() {
             return Err(WordError::MissingSurface);
@@ -240,6 +258,37 @@ impl UserDictionary {
         *self = words.into_iter().collect();
     }
 
+    fn find(&self, reading: &str, surface: &str) -> Option<&UserWord> {
+        self.index
+            .get(reading)?
+            .iter()
+            .map(|&index| &self.words[index])
+            .find(|word| word.surface == surface)
+    }
+
+    /// 差を適用する。差に含まれない単語は変更しない。
+    pub fn apply(&mut self, difference: &Difference) {
+        self.exchange(&difference.removed, &difference.added);
+    }
+
+    /// 適用した差を元に戻す。差に含まれない単語は変更しない。
+    pub fn revert(&mut self, difference: &Difference) {
+        self.exchange(&difference.added, &difference.removed);
+    }
+
+    fn exchange(&mut self, removed: &[(usize, UserWord)], added: &[(usize, UserWord)]) {
+        let removed: HashSet<_> = removed
+            .iter()
+            .map(|(_, word)| (word.reading.as_str(), word.surface.as_str()))
+            .collect();
+        let mut words = std::mem::take(&mut self.words);
+        words.retain(|word| !removed.contains(&(word.reading.as_str(), word.surface.as_str())));
+        for (index, word) in added {
+            words.insert((*index).min(words.len()), word.clone());
+        }
+        *self = words.into_iter().collect();
+    }
+
     pub(crate) const fn max_reading_length(&self) -> usize {
         self.max_reading_length
     }
@@ -269,6 +318,54 @@ impl UserDictionary {
                     is_preferred: true,
                 }
             })
+    }
+}
+
+/// 2 つの辞書の差。
+///
+/// 変更を取り消す時に使う。辞書の全体を元に戻す方法と異なり、間に加わった別の変更を残す。
+///
+/// # Examples
+///
+/// ```
+/// use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordClass};
+///
+/// let mut dictionary = UserDictionary::default();
+/// let before = dictionary.clone();
+/// dictionary.add(UserWord::new("かさね", "襲", WordClass::Noun)?);
+/// let difference = Difference::between(&before, &dictionary);
+///
+/// dictionary.add(UserWord::new("そら", "空", WordClass::Noun)?);
+/// dictionary.revert(&difference);
+/// assert_eq!(dictionary.words()[0].surface, "空");
+/// assert_eq!(dictionary.words().len(), 1);
+/// # Ok::<(), kasane_engine::user_dictionary::WordError>(())
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Difference {
+    /// 変更の前にだけある単語と、変更の前の位置。
+    removed: Vec<(usize, UserWord)>,
+    /// 変更の後にだけある単語と、変更の後の位置。
+    added: Vec<(usize, UserWord)>,
+}
+
+impl Difference {
+    /// `before` を `after` に変える差を求める。
+    #[must_use]
+    pub fn between(before: &UserDictionary, after: &UserDictionary) -> Self {
+        let only_in = |words: &UserDictionary, others: &UserDictionary| {
+            words
+                .words
+                .iter()
+                .enumerate()
+                .filter(|(_, word)| others.find(&word.reading, &word.surface) != Some(word))
+                .map(|(index, word)| (index, word.clone()))
+                .collect()
+        };
+        Self {
+            removed: only_in(before, after),
+            added: only_in(after, before),
+        }
     }
 }
 
@@ -314,7 +411,7 @@ impl FromStr for UserDictionary {
         Ok(text
             .trim_start_matches('\u{FEFF}')
             .lines()
-            .filter(|line| !line.starts_with(['#', '!']))
+            .filter(|line| !line.starts_with(COMMENT_MARKS))
             .filter_map(|line| {
                 let mut fields = line.split('\t');
                 let (reading, surface) = (fields.next()?, fields.next()?);
@@ -376,6 +473,11 @@ mod tests {
             assert_eq!(word, Err(WordError::Kanji), "{reading}");
         }
         assert!(UserWord::new("えーぴーあい2ごう", "API 2 号", WordClass::Noun).is_ok());
+        // ファイルでは注釈の行になり、次の読み込みで失われる。
+        for reading in ["#たぐ", " !びっくり"] {
+            let word = UserWord::new(reading, "重", WordClass::Noun);
+            assert_eq!(word, Err(WordError::CommentMark), "{reading}");
+        }
     }
 
     #[test]
@@ -405,5 +507,49 @@ mod tests {
         let name = UserWord::new("そら", "空", WordClass::GivenName).unwrap();
         assert!(dictionary.replace("そら", "空", name.clone()));
         assert_eq!(dictionary.words()[2], name);
+    }
+
+    #[test]
+    fn reverts_a_change_without_losing_other_words() {
+        let word = |reading, surface| UserWord::new(reading, surface, WordClass::Noun).unwrap();
+        let before = UserDictionary::from_iter([
+            word("あい", "藍"),
+            word("かさね", "重"),
+            word("そら", "空"),
+        ]);
+        let changes: [fn(&mut UserDictionary); 4] = [
+            |words| words.remove("かさね", "重"),
+            |words| {
+                let name = UserWord::new("かさね", "重", WordClass::GivenName).unwrap();
+                assert!(words.replace("かさね", "重", name));
+            },
+            |words| {
+                let new = UserWord::new("かさなり", "重なり", WordClass::Noun).unwrap();
+                assert!(words.replace("かさね", "重", new));
+            },
+            |words| {
+                let new = |surface| UserWord::new("うみ", surface, WordClass::Noun).unwrap();
+                words.extend(["海", "膿"].map(new));
+            },
+        ];
+        for change in changes {
+            let mut after = before.clone();
+            change(&mut after);
+            let difference = Difference::between(&before, &after);
+
+            let mut words = after.clone();
+            words.revert(&difference);
+            assert_eq!(words, before);
+            words.apply(&difference);
+            assert_eq!(words, after);
+
+            // 間に加わった単語を残す。
+            words.add(word("やま", "山"));
+            words.revert(&difference);
+            assert_eq!(words.words().len(), 4);
+            assert!(words.words().contains(&word("やま", "山")));
+        }
+        let unchanged = Difference::between(&before, &before);
+        assert_eq!(unchanged, Difference::default());
     }
 }

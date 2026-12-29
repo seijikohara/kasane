@@ -106,7 +106,10 @@ impl PanelWindow {
             }],
             selected: None,
         };
-        if self.update(&sample, CandidateSize::default()).is_some() {
+        if self
+            .update(&sample, CandidateSize::default(), false)
+            .is_some()
+        {
             self.draw();
         }
     }
@@ -117,7 +120,7 @@ impl PanelWindow {
             self.app
                 .update(|cx| theme::refresh(cx.window_appearance(), cx));
         }
-        let Some(layout) = self.update(panel, size) else {
+        let Some(layout) = self.update(panel, size, line.is_vertical) else {
             return;
         };
         let screens: Vec<Screen> = NSScreen::screens(self.main_thread)
@@ -152,11 +155,12 @@ impl PanelWindow {
     }
 
     /// 内容を置き換え、内容に合う寸法を返す。
-    fn update(&self, panel: &Panel, size: CandidateSize) -> Option<Layout> {
+    fn update(&self, panel: &Panel, size: CandidateSize, is_vertical: bool) -> Option<Layout> {
         self.app
             .update(|cx| {
-                self.handle
-                    .update(cx, |view, window, cx| view.show(panel, size, window, cx))
+                self.handle.update(cx, |view, window, cx| {
+                    view.show(panel, size, is_vertical, window, cx)
+                })
             })
             .inspect_err(|error| log::error!("候補ウィンドウを更新できない: {error:#}"))
             .ok()
@@ -193,10 +197,13 @@ fn native_view(window: &gpui::Window) -> anyhow::Result<Retained<NSView>> {
 /// ウィンドウの範囲を決める。
 ///
 /// 横書きでは行の下に、縦書きでは行の左に置く。次の行がある側である。画面に収まらない場合は、
-/// 行の反対側に置く。ページを移動しても同じ側に置くため、最も高いページで判断する。
+/// 行の反対側に置く。ページを移動しても同じ側に置くため、最も大きいページで判断する。
 fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
     let size = NSSize::new(layout.size.width.to_f64(), layout.size.height.to_f64());
-    let max_height = layout.max_height.to_f64();
+    let (max_width, max_height) = (
+        layout.max_size.width.to_f64(),
+        layout.max_size.height.to_f64(),
+    );
     let NSRect {
         origin,
         size: line_size,
@@ -222,11 +229,10 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
         },
     );
     let position = if line.is_vertical {
-        let left = origin.x - LINE_GAP - size.width;
-        let x = if left >= min.x {
-            left
+        let x = if origin.x - LINE_GAP - max_width >= min.x {
+            origin.x - LINE_GAP - size.width
         } else {
-            right + LINE_GAP
+            (right + LINE_GAP).min(max.x - size.width)
         };
         let y = (top - size.height).min(max.y - size.height).max(min.y);
         NSPoint::new(x, y)
@@ -269,7 +275,7 @@ mod tests {
     fn layout(height: f32) -> Layout {
         Layout {
             size: size(px(200.), px(height)),
-            max_height: px(100.),
+            max_size: size(px(300.), px(100.)),
             text_inset: px(13.),
         }
     }
@@ -326,6 +332,8 @@ mod tests {
         };
         assert_eq!(origin(500., 400.), (296., 301.));
         assert_eq!(origin(100., 400.), (124., 301.));
+        // 現在のページは収まるが、最も幅の広いページは収まらない。
+        assert_eq!(origin(250., 400.), (274., 301.));
         assert_eq!(origin(500., 100.), (296., 80.));
     }
 }

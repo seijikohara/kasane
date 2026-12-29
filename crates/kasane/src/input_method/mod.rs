@@ -8,7 +8,6 @@ mod controller;
 mod keys;
 mod menu;
 mod panel_window;
-mod probe;
 mod server;
 
 use anyhow::{Context as _, Result};
@@ -137,14 +136,13 @@ fn connect() -> Result<Retained<IMKServer>> {
         .objectForInfoDictionaryKey(ns_string!("InputMethodConnectionName"))
         .and_then(|name| name.downcast::<NSString>().ok())
         .context("アプリのバンドルから起動していない")?;
-    let identifier = bundle.bundleIdentifier();
-    // SAFETY: Info.plist は、登録済みのコントローラのクラスを指定する。
+    let identifier = bundle
+        .bundleIdentifier()
+        .context("アプリのバンドルに識別子がない")?;
+    // SAFETY: 2 つの引数は `nil` ではない。Info.plist は、登録済みのコントローラのクラスを
+    // 指定する。
     unsafe {
-        IMKServer::initWithName_bundleIdentifier(
-            IMKServer::alloc(),
-            Some(&name),
-            identifier.as_deref(),
-        )
+        IMKServer::initWithName_bundleIdentifier(IMKServer::alloc(), Some(&name), Some(&identifier))
     }
     .context("macOS に接続できない")
 }

@@ -92,7 +92,7 @@ pub type LoadModel =
 pub struct BackendId(u64);
 
 /// 時間内に終わらなかった変換の結果。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Completion {
     /// 変換を依頼した [`ModelBackend`] の番号。
     pub backend: BackendId,
@@ -103,7 +103,7 @@ pub struct Completion {
 }
 
 /// 変換を待つ時間と、モデルの使い方。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Limits {
     /// 入力の途中の変換を待つ時間。
     pub live_wait: Duration,
@@ -237,7 +237,8 @@ impl Worker {
 
     /// 実行中の変換を中断し、モデルを解放する。解放が終わるまで待つ。
     ///
-    /// GPU を使うモデルは、プロセスの終了の前に解放する必要がある。
+    /// GPU を使うモデルは、プロセスの終了の前に解放する必要がある。変換を行うスレッドで
+    /// 呼び出した場合は、待たずに戻る。モデルは、呼び出し元の処理が終わった後に解放する。
     pub fn shut_down(&self) {
         self.shared.close();
         let thread = self
@@ -245,8 +246,11 @@ impl Worker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        // スレッドの panic は、既定のフックが記録している。
-        if let Some(thread) = thread {
+        // 自身の終了を待つと、`join` が panic する。
+        if let Some(thread) = thread
+            && thread.thread().id() != thread::current().id()
+        {
+            // スレッドの panic は、既定のフックが記録している。
             drop(thread.join());
         }
     }
@@ -528,6 +532,31 @@ mod tests {
             let completion = completions.recv_timeout(TIMEOUT).unwrap();
             assert_eq!(completion.revision, Revision(revision));
         }
+    }
+
+    #[test]
+    fn can_be_dropped_on_its_own_thread() {
+        let slot = Arc::new(Mutex::new(None::<Worker>));
+        let (sender, dropped) = channel();
+        let limits = Limits {
+            live_wait: TIMEOUT,
+            explicit_wait: TIMEOUT,
+            idle_time: TIMEOUT,
+            effort: Effort { max_reviews: 3 },
+        };
+        let on_complete = {
+            let slot = slot.clone();
+            move |_| {
+                drop(slot.lock().unwrap().take());
+                sender.send(()).unwrap();
+            }
+        };
+        let load: LoadModel = Box::new(|| Ok(Box::new(Suggests("京"))));
+        let worker = Worker::spawn(converter(), limits, load, on_complete).unwrap();
+        let mut backend = worker.backend();
+        *slot.lock().unwrap() = Some(worker);
+        assert_eq!(backend.convert(job(1), Purpose::LiveConversion), None);
+        dropped.recv_timeout(TIMEOUT).unwrap();
     }
 
     #[test]

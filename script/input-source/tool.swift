@@ -297,16 +297,9 @@ case "fullscreen":
     guard let window = elements(of: argument(1)).first(where: { role($0.element) == kAXWindowRole }),
         AXUIElementSetAttributeValue(window.element, "AXFullScreen" as CFString, kCFBooleanTrue) == .success
     else { fail("フルスクリーンにできない") }
-case "enable":
-    let all = TISCreateInputSourceList(nil, true).takeRetainedValue() as! [TISInputSource]
-    for source in all where identifier(source).hasPrefix(argument(1)) {
-        print(identifier(source), TISEnableInputSource(source))
-    }
 case "type":
-    let pause = useconds_t(argument(2)) ?? 0
     for scalar in argument(1).unicodeScalars {
         press(letters[Int(scalar.value - UnicodeScalar("a").value)])
-        usleep(pause * 1000)
     }
 case "key":
     guard let code = CGKeyCode(argument(1)) else { fail("キーコードではない: \(argument(1))") }

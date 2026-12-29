@@ -7,9 +7,9 @@
 //! use kasane_engine::user_dictionary::{UserDictionary, UserWord, WordClass, WordError};
 //!
 //! # fn main() -> Result<(), WordError> {
-//! let mut dictionary = UserDictionary::default();
+//! let mut dictionary = UserDictionary::new();
 //! let word = UserWord::new("カサネ", "Kasane", WordClass::ProperNoun)?;
-//! assert_eq!(word.reading, "かさね");
+//! assert_eq!(word.reading(), "かさね");
 //! assert!(dictionary.add(word.clone()));
 //! // 同じ読みと表記の単語は、1 件だけ登録できる。
 //! assert!(!dictionary.add(word));
@@ -125,20 +125,18 @@ impl WordClass {
 }
 
 /// ユーザーが登録した単語。
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// 読みと表記は空にならない。読み、表記、注釈は、ファイルの区切りであるタブと改行を含まない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UserWord {
-    /// ひらがなの読み。
-    pub reading: String,
-    /// 表記。
-    pub surface: String,
-    /// 品詞。
-    pub class: WordClass,
-    /// 注釈。
-    pub comment: String,
+    reading: String,
+    surface: String,
+    class: WordClass,
+    comment: String,
 }
 
 /// 登録できない単語の理由。
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq, Hash)]
 pub enum WordError {
     /// 読みがない。
     #[error("読みを入力する必要がある")]
@@ -150,7 +148,7 @@ pub enum WordError {
     #[error("単語を入力する必要がある")]
     MissingSurface,
     /// タブまたは改行が含まれる。
-    #[error("読みと単語には、タブと改行を使えない")]
+    #[error("タブと改行を使えない")]
     ControlCharacter,
 }
 
@@ -173,6 +171,43 @@ impl UserWord {
             return Err(WordError::UnusableCharacter(character));
         }
         Ok(word)
+    }
+
+    /// 注釈を変えた単語を返す。
+    ///
+    /// # Errors
+    ///
+    /// 注釈がタブまたは改行を含む場合にエラーを返す。
+    pub fn with_comment(self, comment: impl Into<String>) -> Result<Self, WordError> {
+        let comment = comment.into();
+        if comment.contains(['\t', '\n']) {
+            return Err(WordError::ControlCharacter);
+        }
+        Ok(Self { comment, ..self })
+    }
+
+    /// ひらがなの読みを返す。
+    #[must_use]
+    pub fn reading(&self) -> &str {
+        &self.reading
+    }
+
+    /// 表記を返す。
+    #[must_use]
+    pub fn surface(&self) -> &str {
+        &self.surface
+    }
+
+    /// 品詞を返す。
+    #[must_use]
+    pub const fn class(&self) -> WordClass {
+        self.class
+    }
+
+    /// 注釈を返す。
+    #[must_use]
+    pub fn comment(&self) -> &str {
+        &self.comment
     }
 
     /// 読みの文字の種類を調べずに、単語を作る。
@@ -243,6 +278,12 @@ pub struct UserDictionary {
 }
 
 impl UserDictionary {
+    /// 単語のない辞書を作る。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// 登録した単語を返す。
     #[must_use]
     pub fn words(&self) -> &[UserWord] {
@@ -368,14 +409,14 @@ impl UserDictionary {
 /// ```
 /// use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordClass};
 ///
-/// let mut dictionary = UserDictionary::default();
+/// let mut dictionary = UserDictionary::new();
 /// let before = dictionary.clone();
 /// dictionary.add(UserWord::new("かさね", "襲", WordClass::Noun)?);
 /// let difference = Difference::between(&before, &dictionary);
 ///
 /// dictionary.add(UserWord::new("そら", "空", WordClass::Noun)?);
 /// dictionary.revert(&difference);
-/// assert_eq!(dictionary.words()[0].surface, "空");
+/// assert_eq!(dictionary.words()[0].surface(), "空");
 /// assert_eq!(dictionary.words().len(), 1);
 /// # Ok::<(), kasane_engine::user_dictionary::WordError>(())
 /// ```
@@ -456,10 +497,11 @@ impl FromStr for UserDictionary {
                 let class = fields
                     .next()
                     .map_or_else(WordClass::default, WordClass::from_label);
-                let comment = fields.next().unwrap_or_default().to_owned();
+                let comment = fields.next().unwrap_or_default();
                 // 登録済みの単語を失わないように、変換に使えない読みの単語も残す。
-                let word = UserWord::with_any_reading(reading, surface, class).ok()?;
-                Some(UserWord { comment, ..word })
+                UserWord::with_any_reading(reading, surface, class)
+                    .and_then(|word| word.with_comment(comment))
+                    .ok()
             })
             .collect())
     }
@@ -468,6 +510,21 @@ impl FromStr for UserDictionary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_one_line_per_word() {
+        let word = UserWord::new("うみ", "海", WordClass::Noun).unwrap();
+        for comment in ["一行目\n二行目", "うみ\t海"] {
+            assert_eq!(
+                word.clone().with_comment(comment),
+                Err(WordError::ControlCharacter)
+            );
+        }
+        let word = word.with_comment("青い").unwrap();
+        let dictionary: UserDictionary = [word.clone()].into_iter().collect();
+        let read: UserDictionary = dictionary.to_string().parse().unwrap();
+        assert_eq!(read.words(), [word]);
+    }
 
     #[test]
     fn reads_and_writes_the_same_words() {

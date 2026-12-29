@@ -56,6 +56,9 @@ define_class!(
     // SAFETY:
     // - `IMKInputController` は、サブクラスを作るためのクラスである。
     // - `Controller` は `Drop` を実装しない。
+    // - `toggleLiveConversion:` と `toggleLanguageModel:` の型は、メニューの項目が呼び出す
+    //   `- (void)action:(id)sender` と一致する。ほかのメソッドの型は、`IMKInputController.h` と
+    //   `IMKStateSetting`、`IMKServerInput` の宣言と一致する。
     #[unsafe(super(IMKInputController))]
     #[thread_kind = MainThreadOnly]
     // Info.plist の `InputMethodServerControllerClass` と一致する名前。
@@ -177,7 +180,6 @@ impl Controller {
     /// Objective-C からの呼び出しを処理する。panic を、呼び出し元に伝えずに記録する。
     /// panic の後は、入力中の状態を破棄する。
     fn guard<R: Default>(&self, name: &str, body: impl FnOnce() -> R) -> R {
-        super::probe::note(name);
         catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| {
             // panic の内容は、既定のフックが標準エラー出力に書く。
             log::error!("{name} の処理に失敗した");

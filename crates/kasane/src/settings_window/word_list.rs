@@ -146,7 +146,7 @@ impl WordList {
             .words()
             .iter()
             .enumerate()
-            .filter(|(_, word)| word.reading.contains(query) || word.surface.contains(query))
+            .filter(|(_, word)| word.reading().contains(query) || word.surface().contains(query))
             .map(|(index, _)| index)
             .rev()
             .collect();
@@ -252,7 +252,14 @@ impl WordList {
     /// 入力欄の内容を登録する。編集している単語がある場合は、単語を更新する。
     fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (reading, surface) = (self.reading.read(cx).text(), self.surface.read(cx).text());
-        let word = match UserWord::new(reading, surface, self.class) {
+        let original = self
+            .editing
+            .as_ref()
+            .map(|editing| editing.original.clone());
+        let comment = original.as_ref().map_or("", UserWord::comment);
+        let word =
+            UserWord::new(reading, surface, self.class).and_then(|word| word.with_comment(comment));
+        let word = match word {
             Ok(word) => word,
             Err(error) => {
                 self.clear_form_error(cx);
@@ -274,19 +281,11 @@ impl WordList {
         } else {
             "登録"
         };
-        let surface = word.surface.clone();
-        let original = self
-            .editing
-            .as_ref()
-            .map(|editing| editing.original.clone());
+        let surface = word.surface().to_owned();
         let mut is_unique = false;
         let change = |dictionary: &mut UserDictionary| {
             is_unique = match original {
-                Some(original) => {
-                    let comment = original.comment;
-                    let word = UserWord { comment, ..word };
-                    dictionary.replace(&original.reading, &original.surface, word)
-                }
+                Some(original) => dictionary.replace(original.reading(), original.surface(), word),
                 None => dictionary.add(word),
             };
         };
@@ -315,8 +314,8 @@ impl WordList {
             .editing
             .take()
             .map_or(self.class, |editing| editing.previous_class);
-        self.class = word.class;
-        self.fill(&word.reading, &word.surface, window, cx);
+        self.class = word.class();
+        self.fill(word.reading(), word.surface(), window, cx);
         self.editing = Some(Editing {
             original: word,
             previous_class,
@@ -357,14 +356,14 @@ impl WordList {
             return;
         };
         let remove =
-            |dictionary: &mut UserDictionary| dictionary.remove(&word.reading, &word.surface);
+            |dictionary: &mut UserDictionary| dictionary.remove(word.reading(), word.surface());
         let Some(difference) = self.save(remove, cx) else {
             return;
         };
-        self.record(format!("「{}」の削除", word.surface), difference);
+        self.record(format!("「{}」の削除", word.surface()), difference);
         self.report(
             Kind::Removal,
-            format!("「{}」を削除した。", word.surface),
+            format!("「{}」を削除した。", word.surface()),
             cx,
         );
         self.leave_missing_word(window, cx);
@@ -408,16 +407,12 @@ impl WordList {
         let (mut added, mut registered, mut unusable) = (0, 0, 0);
         let add = |dictionary: &mut UserDictionary| {
             for word in words.words() {
-                let comment = word.comment.clone();
-                let count = match UserWord::new(&word.reading, &word.surface, word.class) {
+                let word = UserWord::new(word.reading(), word.surface(), word.class())
+                    .and_then(|typed| typed.with_comment(word.comment()));
+                let count = match word.map(|word| dictionary.add(word)) {
                     Err(_) => &mut unusable,
-                    Ok(word) => {
-                        if dictionary.add(UserWord { comment, ..word }) {
-                            &mut added
-                        } else {
-                            &mut registered
-                        }
-                    }
+                    Ok(true) => &mut added,
+                    Ok(false) => &mut registered,
                 };
                 *count += 1;
             }
@@ -545,15 +540,15 @@ impl WordList {
         let row = Row {
             index,
             count: self.visible.len(),
-            leading: word.reading.clone().into(),
-            text: word.surface.clone().into(),
-            note: word.class.label().into(),
+            leading: word.reading().to_owned().into(),
+            text: word.surface().to_owned().into(),
+            note: word.class().label().into(),
         };
         let buttons = |tint| {
             vec![
                 Button::icon_only(
                     ("edit", index),
-                    format!("「{}」を編集", word.surface),
+                    format!("「{}」を編集", word.surface()),
                     Icon::Pencil,
                 )
                 .in_list(tint)
@@ -561,7 +556,7 @@ impl WordList {
                 .into_any_element(),
                 Button::icon_only(
                     ("remove", index),
-                    format!("「{}」を削除", word.surface),
+                    format!("「{}」を削除", word.surface()),
                     Icon::Trash,
                 )
                 .in_list(tint)
@@ -818,8 +813,8 @@ mod tests {
         cx.simulate_input("いろ");
         cx.simulate_keystrokes("enter");
         let words = || storage.user_dictionary().unwrap().words().to_vec();
-        assert_eq!(words()[0].reading, "あいいろ");
-        assert_eq!(words()[0].surface, "藍");
+        assert_eq!(words()[0].reading(), "あいいろ");
+        assert_eq!(words()[0].surface(), "藍");
         assert_eq!(words().len(), 2);
         list.read_with(cx, |list, _| assert!(list.editing.is_none()));
 
@@ -833,7 +828,7 @@ mod tests {
         });
         cx.simulate_keystrokes("backspace");
         assert_eq!(words().len(), 1);
-        assert_eq!(words()[0].surface, "重");
+        assert_eq!(words()[0].surface(), "重");
     }
 
     fn undo(list: &Entity<WordList>, cx: &mut VisualTestContext) {
@@ -885,7 +880,7 @@ mod tests {
         list.read_with(cx, |list, _| assert!(list.editing.is_none()));
         let words = storage.user_dictionary().unwrap();
         assert_eq!(words.words().len(), 1);
-        assert_eq!(words.words()[0].reading, "あい");
+        assert_eq!(words.words()[0].reading(), "あい");
     }
 
     #[gpui::test]

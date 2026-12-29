@@ -35,5 +35,9 @@ jobs:
         run: cargo fmt --all --check
       - name: lint を実行する
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: 文書のリンクを確認する
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --document-private-items --locked
       - name: テストを実行する
         run: cargo test --workspace --locked

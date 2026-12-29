@@ -437,7 +437,7 @@ mod tests {
         let changed = storage
             .change_user_dictionary(|dictionary| assert!(dictionary.add(word)))
             .unwrap();
-        let readings = changed.value.words().iter().map(|word| &word.reading);
+        let readings = changed.value.words().iter().map(UserWord::reading);
         assert!(readings.clone().any(|reading| reading == "かさね"));
         assert!(readings.clone().any(|reading| reading == "あい"));
         let backup = storage.directory.join("user_dictionary.tsv.bak");

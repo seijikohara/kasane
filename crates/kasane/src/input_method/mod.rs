@@ -8,6 +8,7 @@ mod controller;
 mod keys;
 mod menu;
 mod panel_window;
+mod probe;
 mod server;
 
 use anyhow::{Context as _, Result};

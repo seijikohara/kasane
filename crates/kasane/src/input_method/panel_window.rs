@@ -84,6 +84,7 @@ impl PanelWindow {
         let main_thread =
             MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("メインスレッドではない"))?;
         window.setHidesOnDeactivate(false);
+        super::probe::apply(&window);
         let this = Self {
             app,
             handle,
@@ -136,6 +137,7 @@ impl PanelWindow {
             .setFrame_display(place(line, &layout, &screens), false);
         // 描画の前に表示すると、前回の内容が一瞬見える。
         self.draw();
+        super::probe::note("show");
         self.window.orderFrontRegardless();
         self.window.invalidateShadow();
         self.announce(panel);
@@ -150,7 +152,9 @@ impl PanelWindow {
         if self.announced.replace(text.clone()) != text
             && let Some(text) = text
         {
-            accessibility::announce(&text, self.main_thread);
+            if !super::probe::variant().contains("silent") {
+                accessibility::announce(&text, self.main_thread);
+            }
         }
     }
 

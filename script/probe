@@ -138,9 +138,6 @@ capture guide-closed
 
 
 set +e
-"$tool" enable com.apple.inputmethod.Kotoeri.RomajiTyping
-sleep 2; "$tool" added ""; "$tool" added com.apple
-
 # stage <名前> <入力メニューの項目> <間隔(ミリ秒)>
 stage() {
     echo "--- $1"
@@ -155,15 +152,17 @@ stage() {
     "$tool" key "$return_key"; sleep 2
     echo "確定: $("$tool" text TextEdit)"; capture "$1-return"
 }
-stage off-kasane "Hiragana (Kasane)" 0
-stage off-apple Hiragana 0
+
 /System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
 sleep 10; "$tool" key 9; sleep 10; capture voiceover
-stage on-us U.S. 0
-stage on-kasane "Hiragana (Kasane)" 0
-stage on-apple Hiragana 0
-stage on-us-slow U.S. 400
-stage on-kasane-slow "Hiragana (Kasane)" 400
-stage on-apple-slow Hiragana 400
+for variant in base silent hidden nokey hidden-nokey; do
+    echo "$variant" >/tmp/kasane-variant
+    echo "== $variant" >>/tmp/kasane-events.log
+    pkill -f "/Kasane.app/Contents/MacOS/kasane$"; sleep 2
+    "$tool" choose U.S.; sleep 1
+    stage "$variant" "Hiragana (Kasane)" 0
+done
+cp /tmp/kasane-events.log "$output/"
+cat /tmp/kasane-events.log
 pkill -x VoiceOver
 is_complete=true

@@ -680,15 +680,6 @@ impl<B: Backend> Session<B> {
         self.last_commit = None;
     }
 
-    /// 直前の確定を取り消し、入力したキーの列を返す。値がない条件は [`Self::last_commit`] と
-    /// 同じである。
-    ///
-    /// 呼び出し元は、[`Self::last_commit`] の文字列を、戻り値で置き換える。
-    pub fn revert_to_latin(&mut self) -> Option<String> {
-        self.take_commit()
-            .map(|commit| commit.composition.spelling())
-    }
-
     /// 直前の確定を取り消す。確定で行った学習も取り消す。
     fn take_commit(&mut self) -> Option<Commit> {
         if !self.is_idle() {

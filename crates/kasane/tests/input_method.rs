@@ -408,27 +408,6 @@ async fn reverts_a_committed_text(cx: &AsyncApp) {
     assert_eq!((field.text(), field.marked()), (text, String::new()));
 }
 
-/// 英数キーを 2 回押すと、入力したキーの列に変える。
-async fn converts_to_latin_letters(cx: &AsyncApp) {
-    let mut field = Field::new(cx);
-    field.type_text("google").await;
-    field.press_key(EISU).await;
-    field.hold_key(EISU).await;
-    assert_ne!(field.text(), "google");
-    field.press_key(EISU).await;
-    assert_eq!(field.text(), "google");
-    field.press_key(EISU).await;
-    assert_eq!(field.text(), "google");
-
-    // 確定した後に繰り返して押しても、確定した文字列を変えない。
-    field.press_key(KANA).await;
-    field.type_text("kyou").await;
-    field.press_key(ENTER).await;
-    field.press_key(EISU).await;
-    field.press_key(EISU).await;
-    assert_eq!(field.text(), "google今日");
-}
-
 async fn switches_modes(cx: &AsyncApp) {
     let mut field = Field::new(cx);
     field.type_text("ka").await;
@@ -485,7 +464,6 @@ fn main() {
             underlines_the_focused_segment(cx).await;
             shows_candidates_beside_a_vertical_line(cx).await;
             reverts_a_committed_text(cx).await;
-            converts_to_latin_letters(cx).await;
             switches_modes(cx).await;
             report(responses);
             cx.update(|cx| cx.quit());

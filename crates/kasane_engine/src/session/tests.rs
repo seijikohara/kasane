@@ -262,9 +262,12 @@ fn takes_back_the_learning_of_a_reverted_text() {
     let committed = session.commit();
     assert_ne!(committed, "google");
     assert!(!surfaces(&session).is_empty());
-    assert_eq!(session.revert_to_latin().unwrap(), "google");
+    assert!(session.revert(Reversion::Reading));
     assert!(surfaces(&session).is_empty());
-    assert_eq!(session.revert_to_latin(), None);
+    assert!(!session.revert(Reversion::Reading));
+    // 読みに戻した後は、英字に変えられる。
+    press(&mut session, Key::Function(10));
+    assert_eq!(session.commit(), "google");
 }
 
 #[test]

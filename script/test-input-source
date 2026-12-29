@@ -29,7 +29,7 @@ readonly sentence="kyouhaiitenkidesu"
 readonly converted="今日はいい天気です"
 
 # キーコード
-readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15
+readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 f10_key=109
 
 cd "$(dirname "$0")/.."
 tool="$(mktemp -d)/tool"
@@ -81,6 +81,7 @@ expect() {
         sleep 0.5
     done
     echo "::error::$description: 期待は「${pattern}」、実際は「${actual}」" >&2
+    return 1
 }
 
 select_kasane() {
@@ -227,9 +228,9 @@ capture reconversion
 "$tool" key "$return_key" "$return_key"
 expect "変換し直した後に改行する" 日本語⏎ "$tool" text TextEdit
 "$tool" type google
-"$tool" key "$eisu_key" "$eisu_key"
-expect "英数キーを 2 回押して英字に変える" 日本語⏎google "$tool" text TextEdit
-expect "英数入力に切り替える" "*.Roman" "$tool" current
+"$tool" key "$return_key" "control+$delete_key" "$f10_key"
+expect "読みに戻してから英字に変える" 日本語⏎google "$tool" text TextEdit
+"$tool" key "$return_key"
 
 echo "== 縦書き"
 open_document vertical.txt
@@ -282,49 +283,6 @@ echo "== Google Chrome"
     >"$output/chrome.log" 2>&1 &
 type_in_browser "Google Chrome"
 
-echo "== 英数のモードの追加"
-echo "=== mark roman" >>/tmp/kasane-trace.txt
-open "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
-sleep 4
-"$tool" click "$settings" "Edit…" || true
-sleep 2
-"$tool" click "$settings" Add || true
-sleep 1
-"$tool" click "$settings" "Use keyword to filter input sources" || true
-"$tool" type english || true
-sleep 2
-capture roman-search
-"$tool" dump "$settings" >"$output/elements-roman.txt" || true
-"$tool" click "$settings" English -1 || true
-sleep 1
-"$tool" click "$settings" "Romaji (Kasane)" || true
-sleep 1
-capture roman-source
-"$tool" click "$settings" Add -1 || true
-sleep 2
-capture roman-added
-"$tool" click "$settings" Done || true
-echo "追加した入力ソース: $("$tool" added "$identifier" | tr '\n' ' ')"
-osascript -e "quit app \"$settings\"" || true
-open_document roman.txt
-select_kasane TextEdit
-"$tool" type google
-"$tool" key "$eisu_key" "$eisu_key"
-sleep 2
-echo "英数のモードを追加し、英数キーを 2 回押した結果: $("$tool" text TextEdit) $("$tool" current)"
-"$tool" type abc
-sleep 1
-echo "続けて abc を入力した結果: $("$tool" text TextEdit)"
-"$tool" key "$kana_key"
-sleep 1
-"$tool" type nihongo
-"$tool" key "$eisu_key"
-"$tool" type abc
-sleep 1
-echo "かなに戻し、nihongo、英数、abc を入力した結果: $("$tool" text TextEdit) $("$tool" current)"
-capture roman
-"$tool" key "$kana_key"
-
 echo "== ターミナル"
 printf '#!/bin/bash\ncat >"%s"\n' "$output/terminal.txt" >"$output/terminal.command"
 chmod +x "$output/terminal.command"
@@ -338,24 +296,13 @@ capture terminal
 "$tool" key "$return_key"
 "$tool" key "$return_key"
 expect "ターミナルに入力する" 日本語 cat "$output/terminal.txt"
-"$tool" type nihongo
-"$tool" key "$return_key" "control+$delete_key"
-sleep 1
-capture terminal-reverted
-"$tool" key "$return_key" "$return_key"
-sleep 1
-echo "ターミナルで ⌃⌫ を押した結果: $(tr '\n' '|' <"$output/terminal.txt")"
+# ターミナルは、⌃⌫ を入力メソッドに渡さず、1 文字を削除する。
 "$tool" type nihongo
 "$tool" key "$return_key" "$kana_key" "$kana_key"
 sleep 1
-capture terminal-kana
+capture terminal-reverted
 "$tool" key "$return_key" "$return_key"
-sleep 1
-echo "ターミナルでかなキーを 2 回押した結果: $(tr '\n' '|' <"$output/terminal.txt")"
-"$tool" type google
-"$tool" key "$eisu_key" "$eisu_key" "$return_key" "$kana_key"
-sleep 1
-echo "ターミナルで英数キーを 2 回押した結果: $(tr '\n' '|' <"$output/terminal.txt")"
+expect "ターミナルで読みに戻す" 日本語$'\n'にほんご cat "$output/terminal.txt"
 
 echo "== 設定画面"
 settings_process() { pgrep -x kasane-settings; }
@@ -423,7 +370,6 @@ capture candidates-fullscreen
 "$tool" key "$return_key"
 expect "フルスクリーンで確定する" 0 "$tool" panels Kasane
 
-cp /tmp/kasane-trace.txt "$output/" || true
 echo "== 終了の確認"
 reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"
 if [[ -n "$reports" ]]; then

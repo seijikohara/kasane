@@ -21,7 +21,7 @@ use objc2_input_method_kit::{IMKInputController, IMKServer};
 
 use super::{
     client::{ANYWHERE, Client},
-    keys::{self, Input, ModeKey, ModeKeyPress},
+    keys::{self, Input},
     menu,
     server::Server,
 };
@@ -50,8 +50,8 @@ pub(super) struct Ivars {
     is_latin: Cell<bool>,
     /// 入力先が未確定の文字列を表示しているかどうか。
     is_marked: Cell<bool>,
-    /// 直前に押した、かなキーまたは英数キー。ほかのキーを押すと消える。
-    last_mode_key: Cell<Option<ModeKeyPress>>,
+    /// 直前にかなキーを押した時刻(秒)。ほかのキーを押すと消える。
+    last_kana_press: Cell<Option<f64>>,
 }
 
 define_class!(
@@ -109,7 +109,6 @@ define_class!(
 
         #[unsafe(method(commitComposition:))]
         fn commit_composition(&self, client: Option<&AnyObject>) {
-            trace("commitComposition");
             self.guard("commitComposition", || self.commit(client));
         }
 
@@ -117,13 +116,11 @@ define_class!(
         fn activate(&self, client: Option<&AnyObject>) {
             // SAFETY: 親クラスのメソッドであり、引数の型が一致する。
             let () = unsafe { msg_send![super(self), activateServer: client] };
-            trace("activateServer");
             self.guard("activateServer", || self.become_active(client));
         }
 
         #[unsafe(method(deactivateServer:))]
         fn deactivate(&self, client: Option<&AnyObject>) {
-            trace("deactivateServer");
             self.guard("deactivateServer", || {
                 self.commit(client);
                 self.resign_active();
@@ -131,7 +128,7 @@ define_class!(
                 if let Some((_, session)) = self.ivars().session.get() {
                     session.borrow_mut().forget_commit();
                 }
-                self.ivars().last_mode_key.take();
+                self.ivars().last_kana_press.take();
             });
             // SAFETY: 親クラスのメソッドであり、引数の型が一致する。
             let () = unsafe { msg_send![super(self), deactivateServer: client] };
@@ -143,7 +140,6 @@ define_class!(
             unsafe {
                 let () = msg_send![super(self), setValue: value, forTag: tag, client: client];
             }
-            trace(&format!("setValue {value:?} {tag}"));
             self.guard("setValue", || {
                 let mode = value.and_then(|value| value.downcast_ref::<NSString>());
                 if tag == INPUT_MODE_TAG
@@ -278,28 +274,10 @@ impl Controller {
         let Some(server) = Server::get() else {
             return false;
         };
-        if press.is_automatic && matches!(input, Input::Eisu | Input::Kana) {
-            // 押し続けたキーを、2 回押したと判断しない。
-            return true;
-        }
-        let time = press.time;
-        trace(&format!("{input:?} {press:?} {:?} {:?} latin {}", self.ivars().last_mode_key.get(), self.session(&server).borrow().last_commit(), self.ivars().is_latin.get()));
         let ivars = self.ivars();
-        let last_mode_key = ivars.last_mode_key.take();
-        let is_repeated =
-            |key| last_mode_key.is_some_and(|press| press.is_repeated(key, time, double_press()));
+        let last_kana_press = ivars.last_kana_press.take();
         match input {
             Input::Eisu => {
-                if is_repeated(ModeKey::Eisu) {
-                    self.replace_with_latin(&server, client);
-                    return true;
-                }
-                // 1 回目で確定した場合に限り、2 回目で英字に変える。英数入力への切り替えを
-                // 確実にするために繰り返して押した時に、確定済みの文字列を変えない。
-                let has_input = !self.session(&server).borrow().is_idle();
-                ivars
-                    .last_mode_key
-                    .set(has_input.then_some(ModeKeyPress::new(ModeKey::Eisu, time)));
                 self.commit(Some(client.object()));
                 if !ivars.is_latin.replace(true) {
                     client.select_mode(ROMAN_MODE);
@@ -309,13 +287,14 @@ impl Controller {
             Input::Kana => {
                 if ivars.is_latin.replace(false) {
                     client.select_mode(JAPANESE_MODE);
-                } else if is_repeated(ModeKey::Kana) {
+                } else if press.is_automatic {
+                    // 押し続けたキーを、2 回押したと判断しない。
+                    ivars.last_kana_press.set(last_kana_press);
+                } else if last_kana_press.is_some_and(|last| press.time - last <= double_press()) {
                     let undo = KeyEvent::new(Key::Backspace).with_control();
                     self.handle_key(&server, undo, client);
                 } else {
-                    ivars
-                        .last_mode_key
-                        .set(Some(ModeKeyPress::new(ModeKey::Kana, time)));
+                    ivars.last_kana_press.set(Some(press.time));
                     self.handle_key(&server, KeyEvent::new(Key::Kana), client);
                 }
                 true
@@ -379,18 +358,6 @@ impl Controller {
         true
     }
 
-    /// 直前に確定した文字列を、入力したキーの列に置き換える。
-    fn replace_with_latin(&self, server: &Rc<Server>, client: &Client) {
-        let Some(range) = self.last_commit_range(server, client) else {
-            return;
-        };
-        let latin = self.session(server).borrow_mut().revert_to_latin();
-        if let Some(latin) = latin {
-            server.save_history_later();
-            client.insert(&latin, range);
-        }
-    }
-
     /// 直前に確定した文字列が挿入位置の直前にある場合に、入力先での範囲を返す。パスワードの
     /// 入力中は、入力先の文字列を読み取らず、`None` を返す。
     fn last_commit_range(&self, server: &Server, client: &Client) -> Option<NSRange> {
@@ -399,9 +366,7 @@ impl Controller {
         }
         // 入力先を呼び出している間は、変換の状態を借用しない。
         let text = self.session(server).borrow().last_commit()?.to_owned();
-        let range = client.range_before_cursor(&text);
-        trace(&format!("range {text} {range:?} {:?}", client.text_before_cursor()));
-        range
+        client.range_before_cursor(&text)
     }
 
     /// 確定した文字列と、未確定の文字列を入力先に渡す。
@@ -476,14 +441,6 @@ struct Press {
 }
 
 /// 2 回続けて押したと判断する間隔(秒)を返す。システム設定の、ダブルクリックの間隔に従う。
-pub(super) fn trace(text: &str) {
-    use std::io::Write as _;
-    let time = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/kasane-trace.txt") {
-        drop(writeln!(file, "{time:.3} {text}"));
-    }
-}
-
 fn double_press() -> f64 {
     NSEvent::doubleClickInterval()
 }

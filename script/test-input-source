@@ -210,26 +210,26 @@ capture candidates-bottom
 echo "== 確定した文字列の変更"
 open_document revert.txt
 select_kasane TextEdit
-"$tool" type kisha
+"$tool" type nihongo
 "$tool" key "$return_key"
-expect "確定する" "[!き]*" "$tool" text TextEdit
+expect "確定する" 日本語 "$tool" text TextEdit
 "$tool" key "control+$delete_key"
-expect "⌃⌫ で読みに戻す" きしゃ "$tool" text TextEdit
+expect "⌃⌫ で読みに戻す" にほんご "$tool" text TextEdit
 capture reverted
 "$tool" key "$space_key" "$return_key"
-expect "変換し直す" "[!き]*" "$tool" text TextEdit
+expect "変換し直す" 日本語 "$tool" text TextEdit
 "$tool" key "$kana_key" "$kana_key"
-expect "かなキーを 2 回押して読みに戻す" きしゃ "$tool" text TextEdit
+expect "かなキーを 2 回押して読みに戻す" にほんご "$tool" text TextEdit
 "$tool" key "$space_key" "$return_key"
-expect "もう一度変換し直す" "[!き]*" "$tool" text TextEdit
+expect "もう一度変換し直す" 日本語 "$tool" text TextEdit
 "$tool" key "control+shift+$r_key"
 expect "⌃⇧R で候補の一覧を開く" 1 "$tool" panels Kasane
 capture reconversion
 "$tool" key "$return_key" "$return_key"
-expect "変換し直した後に改行する" "[!き]*⏎" "$tool" text TextEdit
+expect "変換し直した後に改行する" 日本語⏎ "$tool" text TextEdit
 "$tool" type google
 "$tool" key "$eisu_key" "$eisu_key"
-expect "英数キーを 2 回押して英字に変える" "*⏎google" "$tool" text TextEdit
+expect "英数キーを 2 回押して英字に変える" 日本語⏎google "$tool" text TextEdit
 expect "英数入力に切り替える" "*.Roman" "$tool" current
 
 echo "== 縦書き"

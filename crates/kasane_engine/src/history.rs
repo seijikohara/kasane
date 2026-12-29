@@ -57,18 +57,12 @@ pub(crate) struct Analysis {
 /// 学習した 1 件の変換。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
-    /// 読み。
-    pub reading: String,
-    /// 確定した表記。
-    pub surface: String,
-    /// 確定した回数。
-    pub count: u32,
-    /// 最後に確定した時刻(UNIX 時間の秒)。
-    pub last_used: u64,
-    /// ユーザーが候補から選んだかどうか。
-    pub is_selected: bool,
-    /// 複数の文節を含む文かどうか。
-    pub is_phrase: bool,
+    reading: String,
+    surface: String,
+    count: u32,
+    last_used: u64,
+    is_selected: bool,
+    is_phrase: bool,
     /// 接続の情報。辞書の更新で変わるため、保存しない。最初に変換で使う時に求める。
     #[serde(skip)]
     analysis: OnceLock<Analysis>,
@@ -96,6 +90,12 @@ pub(crate) struct Observation<'a> {
 }
 
 impl History {
+    /// 記録のない学習履歴を作る。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// 保存した内容を読む。各行は 1 件の JSON である。読み取れない行と、変換に使えない記録を
     /// 無視する。
     #[must_use]
@@ -161,9 +161,10 @@ impl History {
         removed
     }
 
-    /// 削除した記録を元に戻す。同じ読みと表記の記録がある場合は、変更しない。
+    /// 削除した記録を元に戻す。同じ読みと表記の記録がある場合と、変換に使えない記録を渡した
+    /// 場合は、変更しない。
     pub fn restore(&mut self, entry: HistoryEntry) {
-        if self.find_mut(&entry.reading, &entry.surface).is_some() {
+        if !entry.is_usable() || self.find_mut(&entry.reading, &entry.surface).is_some() {
             return;
         }
         let key = (entry.reading.clone(), entry.surface.clone());
@@ -336,6 +337,42 @@ impl History {
 }
 
 impl HistoryEntry {
+    /// 読みを返す。
+    #[must_use]
+    pub fn reading(&self) -> &str {
+        &self.reading
+    }
+
+    /// 確定した表記を返す。
+    #[must_use]
+    pub fn surface(&self) -> &str {
+        &self.surface
+    }
+
+    /// 確定した回数を返す。
+    #[must_use]
+    pub const fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// 最後に確定した時刻(UNIX 時間の秒)を返す。
+    #[must_use]
+    pub const fn last_used(&self) -> u64 {
+        self.last_used
+    }
+
+    /// ユーザーが候補から選んだかどうかを返す。
+    #[must_use]
+    pub const fn is_selected(&self) -> bool {
+        self.is_selected
+    }
+
+    /// 複数の文節を含む文かどうかを返す。
+    #[must_use]
+    pub const fn is_phrase(&self) -> bool {
+        self.is_phrase
+    }
+
     /// 変換に使えるかどうかを返す。空の表記を使うと、入力した文字列が消える。
     fn is_usable(&self) -> bool {
         [&self.reading, &self.surface]
@@ -397,6 +434,17 @@ mod tests {
         let [lecture, park] =
             ["講演", "公園"].map(|surface| cost(&history, "こうえん", surface, NOW + 1));
         assert!(park < lecture);
+    }
+
+    #[test]
+    fn does_not_restore_an_unusable_entry() {
+        let entry: HistoryEntry = serde_json::from_str(
+            r#"{"reading":"あい","surface":"","count":1,"last_used":0,"is_selected":true,"is_phrase":false}"#,
+        )
+        .unwrap();
+        let mut history = History::new();
+        history.restore(entry);
+        assert!(history.is_empty());
     }
 
     #[test]

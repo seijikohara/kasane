@@ -60,7 +60,7 @@ const MIN_REMAINING_SEGMENTS: usize = 2;
 const MAX_CONTEXT_LENGTH: usize = 40;
 
 /// 先頭の文節を自動で確定するまでの、表記が変わらない回数。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoCommit {
     /// 自動で確定しない。
@@ -83,7 +83,7 @@ impl AutoCommit {
 }
 
 /// 入力の設定。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// 入力の途中で変換結果を表示する。
@@ -115,7 +115,7 @@ impl Default for Settings {
 }
 
 /// キーの種類。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     /// 文字を入力するキー。
     Character(char),
@@ -154,7 +154,7 @@ pub enum Key {
 }
 
 /// キー入力。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyEvent {
     /// キー。
     pub key: Key,
@@ -198,7 +198,7 @@ impl KeyEvent {
 }
 
 /// キー入力の結果。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[must_use]
 pub struct Outcome {
     /// IME がキーを処理したかどうか。`false` の場合は、アプリがキーを処理する。
@@ -224,7 +224,7 @@ impl Outcome {
 }
 
 /// 未確定の文字列の一部。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Clause {
     /// 表示する文字列。
     pub text: String,
@@ -233,7 +233,7 @@ pub struct Clause {
 }
 
 /// 候補ウィンドウの内容。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Panel {
     /// 文節の候補。
     Candidates {
@@ -254,7 +254,7 @@ pub enum Panel {
 }
 
 /// 画面の表示。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct View {
     /// 未確定の文字列。
     pub clauses: Vec<Clause>,
@@ -286,7 +286,7 @@ impl Revision {
 }
 
 /// 時間のかかる変換の依頼。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Job {
     /// 依頼の番号。
     pub revision: Revision,
@@ -297,7 +297,7 @@ pub struct Job {
 }
 
 /// 変換を待つ理由。待てる時間が異なる。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Purpose {
     /// 入力の途中の表示。
     LiveConversion,
@@ -315,7 +315,7 @@ pub trait Backend {
 }
 
 /// 言語モデルを使わないことを表す。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DictionaryOnly;
 
 impl Backend for DictionaryOnly {

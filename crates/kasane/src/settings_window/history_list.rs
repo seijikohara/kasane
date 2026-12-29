@@ -92,11 +92,11 @@ impl HistoryList {
         let query = self.search.read(cx).text();
         self.visible = history
             .iter()
-            .filter(|entry| entry.reading.contains(query) || entry.surface.contains(query))
+            .filter(|entry| entry.reading().contains(query) || entry.surface().contains(query))
             .cloned()
             .collect();
         self.visible
-            .sort_by_key(|entry| std::cmp::Reverse(entry.last_used));
+            .sort_by_key(|entry| std::cmp::Reverse(entry.last_used()));
         self.list.limit(self.visible.len());
         cx.notify();
     }
@@ -117,14 +117,15 @@ impl HistoryList {
     }
 
     fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(HistoryEntry {
-            reading, surface, ..
-        }) = self.visible.get(index).cloned()
-        else {
+        let Some(entry) = self.visible.get(index).cloned() else {
             return;
         };
+        let surface = entry.surface();
         let mut removed = None;
-        if !self.change(|history| removed = history.remove(&reading, &surface), cx) {
+        if !self.change(
+            |history| removed = history.remove(entry.reading(), surface),
+            cx,
+        ) {
             return;
         }
         if let Some(entry) = removed {
@@ -181,7 +182,7 @@ impl HistoryList {
                 removal
                     .entries
                     .iter()
-                    .filter_map(|entry| history.remove(&entry.reading, &entry.surface)),
+                    .filter_map(|entry| history.remove(entry.reading(), entry.surface())),
             );
         };
         if self.change(remove, cx) {
@@ -255,15 +256,15 @@ impl HistoryList {
         let row = Row {
             index,
             count: self.visible.len(),
-            leading: entry.reading.clone().into(),
-            text: entry.surface.clone().into(),
-            note: format!("{} 回", entry.count).into(),
+            leading: entry.reading().to_owned().into(),
+            text: entry.surface().to_owned().into(),
+            note: format!("{} 回", entry.count()).into(),
         };
         let buttons = |tint| {
             vec![
                 Button::icon_only(
                     ("remove", index),
-                    format!("「{}」を削除", entry.surface),
+                    format!("「{}」を削除", entry.surface()),
                     Icon::Trash,
                 )
                 .in_list(tint)
@@ -399,10 +400,7 @@ mod tests {
     }
 
     fn surfaces(list: &HistoryList) -> Vec<&str> {
-        list.visible
-            .iter()
-            .map(|entry| entry.surface.as_str())
-            .collect()
+        list.visible.iter().map(HistoryEntry::surface).collect()
     }
 
     #[gpui::test]

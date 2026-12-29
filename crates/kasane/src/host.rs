@@ -58,8 +58,9 @@ impl Resources {
     fn dictionary(&self) -> Result<Dictionary> {
         let path = self.directory.join(DICTIONARY_FILE);
         let file = File::open(&path).with_context(|| format!("{} を開けない", path.display()))?;
-        // SAFETY: アプリのバンドルの中のファイルであり、実行中に書き換えられない。更新は、
-        // バンドルの全体を新しいファイルに置き換えて行う。
+        // SAFETY: 実行中に、ファイルの内容は書き換えられない。アプリの更新は、バンドルの全体を
+        // 新しいファイルに置き換える。開発中に使う辞書も、`kasane_dictionary_builder` が別の
+        // 名前で書き、同じ名前の新しいファイルに置き換える。
         let bytes = unsafe { Mmap::map(&file) }?;
         Dictionary::new(bytes).context("辞書を読み取れない")
     }
@@ -282,6 +283,7 @@ mod tests {
     use kasane_engine::{
         converter::Segment,
         dictionary::builder::DictionaryBuilder,
+        history::HistoryEntry,
         session::{Key, KeyEvent},
     };
 
@@ -338,7 +340,7 @@ mod tests {
             .unwrap();
         save();
         let history = storage.history().unwrap();
-        let mut surfaces: Vec<&str> = history.iter().map(|entry| entry.surface.as_str()).collect();
+        let mut surfaces: Vec<&str> = history.iter().map(HistoryEntry::surface).collect();
         surfaces.sort_unstable();
         assert_eq!(surfaces, ["襲", "設計"]);
     }

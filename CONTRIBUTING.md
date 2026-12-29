@@ -111,10 +111,11 @@ Rust のコードは、次の公式の指針に従う。
 | --- | --- |
 | [Rust Style Guide](https://doc.rust-lang.org/style-guide/) | `cargo fmt` |
 | [Clippy](https://doc.rust-lang.org/clippy/) の `all` と `pedantic` | `cargo clippy` |
-| [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) | レビュー |
+| [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) | レビューと `cargo doc` |
 
 変換エンジンの公開するモジュールには、使い方の例を付ける。例は `cargo test` がテストとして実行する。
 番号のように、整数で表す値には専用の型を作る。
+値の条件を保つ型は、フィールドを公開しない。添字の範囲外で panic する公開関数は、条件を `# Panics` に書く。
 
 Clippy の `nursery` は開発中の lint であるため、有効な lint だけを `Cargo.toml` で選ぶ。
 `redundant_pub_crate` は、rustc の `unreachable_pub` と逆の書き方を求めるため、使わない。

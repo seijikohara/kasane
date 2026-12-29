@@ -515,8 +515,14 @@ mod tests {
     }
 
     fn candidates(count: usize, selected: usize) -> Panel {
-        let candidate =
-            |index| Candidate::new(format!("候補{index}"), (index == 1).then_some("ひらがな"));
+        let candidate = |index| {
+            let candidate = Candidate::new(format!("候補{index}"));
+            if index == 1 {
+                candidate.with_note("ひらがな")
+            } else {
+                candidate
+            }
+        };
         Panel::Candidates {
             items: (0..count).map(candidate).collect(),
             selected,
@@ -567,7 +573,7 @@ mod tests {
             };
             Panel::Candidates {
                 items: (0..12)
-                    .map(|index| Candidate::new(surface(index), None))
+                    .map(|index| Candidate::new(surface(index)))
                     .collect(),
                 selected,
                 offset: 0,
@@ -590,7 +596,7 @@ mod tests {
             cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
         view.update_in(cx, |view, window, cx| {
             let panel = Panel::Candidates {
-                items: vec![Candidate::new("亜", None); 1_000],
+                items: vec![Candidate::new("亜"); 1_000],
                 selected: 0,
                 offset: 0,
             };

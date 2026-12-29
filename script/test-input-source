@@ -282,6 +282,49 @@ echo "== Google Chrome"
     >"$output/chrome.log" 2>&1 &
 type_in_browser "Google Chrome"
 
+echo "== 英数のモードの追加"
+echo "=== mark roman" >>/tmp/kasane-trace.txt
+open "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+sleep 4
+"$tool" click "$settings" "Edit…" || true
+sleep 2
+"$tool" click "$settings" Add || true
+sleep 1
+"$tool" click "$settings" "Use keyword to filter input sources" || true
+"$tool" type english || true
+sleep 2
+capture roman-search
+"$tool" dump "$settings" >"$output/elements-roman.txt" || true
+"$tool" click "$settings" English -1 || true
+sleep 1
+"$tool" click "$settings" "Romaji (Kasane)" || true
+sleep 1
+capture roman-source
+"$tool" click "$settings" Add -1 || true
+sleep 2
+capture roman-added
+"$tool" click "$settings" Done || true
+echo "追加した入力ソース: $("$tool" added "$identifier" | tr '\n' ' ')"
+osascript -e "quit app \"$settings\"" || true
+open_document roman.txt
+select_kasane TextEdit
+"$tool" type google
+"$tool" key "$eisu_key" "$eisu_key"
+sleep 2
+echo "英数のモードを追加し、英数キーを 2 回押した結果: $("$tool" text TextEdit) $("$tool" current)"
+"$tool" type abc
+sleep 1
+echo "続けて abc を入力した結果: $("$tool" text TextEdit)"
+"$tool" key "$kana_key"
+sleep 1
+"$tool" type nihongo
+"$tool" key "$eisu_key"
+"$tool" type abc
+sleep 1
+echo "かなに戻し、nihongo、英数、abc を入力した結果: $("$tool" text TextEdit) $("$tool" current)"
+capture roman
+"$tool" key "$kana_key"
+
 echo "== ターミナル"
 printf '#!/bin/bash\ncat >"%s"\n' "$output/terminal.txt" >"$output/terminal.command"
 chmod +x "$output/terminal.command"

@@ -18,9 +18,9 @@ use objc2_input_method_kit::IMKInputController;
 const MAX_CONTEXT_LENGTH: usize = 40;
 
 /// 変換した文字列の強調の種類。Carbon の `kTSMHiliteConvertedText` に対応する。
-const CONVERTED_STYLE: isize = 2;
+const CONVERTED_STYLE: isize = 4;
 /// 変換の対象の文節の強調の種類。Carbon の `kTSMHiliteSelectedConvertedText` に対応する。
-const SELECTED_STYLE: isize = 4;
+const SELECTED_STYLE: isize = 5;
 
 /// 置き換える範囲を指定しないことを表す。
 const ANYWHERE: NSRange = NSRange {

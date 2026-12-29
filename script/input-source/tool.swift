@@ -155,7 +155,7 @@ let letters: [CGKeyCode] = [
 /// Fn の修飾が次のキーに残り、「e」が絵文字の画面を開く Fn+E になる。
 let keyboard = CGEventSource(stateID: .privateState)
 
-let modifiers: [String: CGEventFlags] = ["control": .maskControl, "shift": .maskShift]
+let modifiers: [String: CGEventFlags] = ["control": .maskControl, "shift": .maskShift, "fn": .maskSecondaryFn]
 
 func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
     for isDown in [true, false] {

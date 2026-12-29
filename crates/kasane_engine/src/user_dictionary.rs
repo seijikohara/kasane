@@ -446,6 +446,11 @@ impl Difference {
             added: only_in(after, before),
         }
     }
+
+    /// 変更の後にだけある単語の、変更の後の位置を、小さい順に返す。
+    pub fn added_positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.added.iter().map(|&(index, _)| index)
+    }
 }
 
 impl Extend<UserWord> for UserDictionary {

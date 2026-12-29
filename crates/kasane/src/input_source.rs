@@ -9,8 +9,9 @@
 use std::{ffi::c_void, marker::PhantomData, path::Path, ptr::NonNull};
 
 use anyhow::{Context as _, Result, ensure};
+use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
-use objc2_foundation::MainThreadMarker;
+use objc2_foundation::{MainThreadMarker, NSOperatingSystemVersion, NSProcessInfo, ns_string};
 
 use crate::bundle;
 
@@ -25,6 +26,13 @@ pub const KEYBOARD_SETTINGS: &str =
 
 /// macOS が入力メソッドを探すディレクトリ。ホームディレクトリの下と、ルートの下にある。
 const INSTALLATION_DIRECTORY: &str = "Library/Input Methods";
+
+/// 入力ソースへの追加で、許可を求めない最初の版。
+const FIRST_VERSION_WITHOUT_PERMISSION: NSOperatingSystemVersion = NSOperatingSystemVersion {
+    majorVersion: 27,
+    minorVersion: 0,
+    patchVersion: 0,
+};
 
 /// Text Input Source Services が成功を表す値。
 const NO_ERROR: i32 = 0;
@@ -141,6 +149,34 @@ pub fn is_added(main_thread: MainThreadMarker) -> bool {
             InputSources::of_bundle(&identifier.to_string(), Scope::Enabled, main_thread)
         })
         .is_some_and(|sources| sources.iter().next().is_some())
+}
+
+/// 入力ソースへの追加の許可を求めるシステム設定を、手前に表示する。
+///
+/// 許可を求める画面は、後から開いたウィンドウの後ろに隠れるためである。表示した場合は `true` を
+/// 返す。許可を求めない版の macOS と、システム設定が起動していない場合は `false` を返す。
+#[must_use]
+pub fn show_permission_request(main_thread: MainThreadMarker) -> bool {
+    if !asks_for_permission() {
+        return false;
+    }
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!(
+        "com.apple.systempreferences"
+    ))
+    .iter()
+    .find(|settings| settings.isFinishedLaunching())
+    .is_some_and(|settings| {
+        NSApplication::sharedApplication(main_thread).yieldActivationToApplication(&settings);
+        settings.activateFromApplication_options(
+            &NSRunningApplication::currentApplication(),
+            NSApplicationActivationOptions::empty(),
+        )
+    })
+}
+
+/// 入力ソースへの追加で、macOS が利用者に許可を求めるかどうかを返す。
+fn asks_for_permission() -> bool {
+    !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(FIRST_VERSION_WITHOUT_PERMISSION)
 }
 
 /// アプリを macOS に登録し、入力ソースへの追加を要求する。

@@ -608,10 +608,6 @@ impl Converter {
     }
 
     /// 1 件の学習を削除する。学習していなかった場合は `false` を返す。
-    #[expect(
-        clippy::must_use_candidate,
-        reason = "学習していたかどうかを、呼び出し元が使わない場合がある"
-    )]
     pub fn forget(&self, reading: &str, surface: &str) -> bool {
         let is_removed = write(&self.history).remove(reading, surface).is_some();
         if is_removed {

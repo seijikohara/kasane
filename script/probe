@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+#
+# Kasane を入力ソースに追加し、実際のアプリに入力する。
+#
+#   script/test-input-source <Kasane.app> <記録のディレクトリ>
+#
+# 利用者と同じ手順で、アプリを設置し、システム設定で入力ソースに追加する。各段階の画面を
+# 記録のディレクトリに保存する。システム設定の画面は、英語の表示を前提とする。
+#
+# キーボードの設定を変え、画面を操作する。使い捨ての環境だけで実行する。GitHub Actions の
+# runner は、画面の操作を許可している。
+set -euo pipefail
+
+if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+    echo "error: 利用者の設定を変えるため、GitHub Actions の runner だけで実行する。" >&2
+    exit 1
+fi
+
+readonly app="$1"
+mkdir -p "$2"
+output="$(cd "$2" && pwd)"
+readonly output
+readonly identifier="io.github.seijikohara.inputmethod.Kasane"
+readonly installed="$HOME/Library/Input Methods/Kasane.app"
+readonly settings="System Settings"
+readonly kasane_settings="Kasane の設定"
+readonly guide="入力ソースに Kasane を追加する"
+readonly sentence="kyouhaiitenkidesu"
+readonly converted="今日はいい天気です"
+
+# キーコード
+readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125
+
+cd "$(dirname "$0")/.."
+tool="$(mktemp -d)/tool"
+readonly tool
+swiftc -O -o "$tool" script/input-source/tool.swift
+
+step=0
+# 画面の記録は、合否の判定に使わない。macOS 27 の runner では、一時的に失敗することがある。
+capture() {
+    local file
+    step=$((step + 1))
+    file="$output/$(printf '%02d' "$step")-$1.png"
+    for _ in {1..3}; do
+        if screencapture -x "$file"; then
+            return
+        fi
+        sleep 2
+    done
+    echo "::warning::画面を記録できない: $1"
+}
+
+# 最後まで実行した場合だけ、成功とする。macOS の bash 3.2 は、未定義の変数で停止した時に
+# 終了コード 0 を返す。
+is_complete=false
+on_exit() {
+    if [[ "$is_complete" != true ]]; then
+        capture failure
+        for name in "$settings" "$kasane_settings"; do
+            "$tool" dump "$name" >"$output/elements-${name// /-}.txt" || true
+        done
+        exit 1
+    fi
+}
+trap on_exit EXIT
+
+# expect <確かめる内容> <期待する値のパターン> <コマンド>
+#
+# コマンドの出力がパターンに一致するまで、最大 15 秒待つ。
+expect() {
+    local description="$1" pattern="$2" actual=""
+    shift 2
+    for _ in {1..30}; do
+        actual="$("$@" 2>/dev/null || true)"
+        # shellcheck disable=SC2053 # パターンとして比較する。
+        if [[ "$actual" == $pattern ]]; then
+            echo "ok: $description: $actual"
+            return
+        fi
+        sleep 0.5
+    done
+    echo "::error::$description: 期待は「${pattern}」、実際は「${actual}」" >&2
+    return 1
+}
+
+select_kasane() {
+    "$tool" activate "$1"
+    "$tool" choose "Hiragana (Kasane)"
+    expect "$1 で Kasane を選ぶ" "$identifier.Japanese" "$tool" current
+}
+
+sw_vers
+
+echo "== 設置"
+# TextEdit は、英字の入力を自動で大文字にする。
+defaults write -g NSAutomaticCapitalizationEnabled -bool false
+mkdir -p "$HOME/Library/Input Methods"
+ditto "$app" "$installed"
+# ダウンロードしたアプリの実行を、利用者が許可した状態に近づける。許可の画面は、試験から操作
+# できない。Kasane.app だけを許可した時に、中にある設定画面も起動することを確かめる。
+xattr -w -r com.apple.quarantine "0181;$(printf '%x' "$(date +%s)");test;$(uuidgen)" \
+    "$installed/Contents/Helpers/KasaneSettings.app"
+open "$installed"
+expect "最初の起動で、追加の手順を表示する" yes "$tool" shows "$kasane_settings" "$guide"
+expect "追加の前は、入力ソースにない" "" "$tool" added "$identifier"
+capture guide
+
+echo "== 入力ソースへの追加"
+sleep 5
+capture keyboard-settings
+if [[ "$("$tool" shows "$settings" Allow)" == yes ]]; then
+    echo "システム設定が許可を求めた。"
+    "$tool" click "$settings" Allow
+else
+    echo "システム設定が許可を求めないため、一覧から追加する。"
+    "$tool" click "$kasane_settings" "キーボードの設定を開く"
+    "$tool" click "$settings" "Edit…"
+    sleep 2
+    "$tool" click "$settings" Add
+    "$tool" click "$settings" "Use keyword to filter input sources"
+    "$tool" type japanese
+    sleep 2
+    "$tool" click "$settings" Japanese -1
+    sleep 1
+    "$tool" click "$settings" "Hiragana (Kasane)"
+    sleep 1
+    capture source
+    "$tool" click "$settings" Add -1
+    sleep 2
+    capture added
+    "$tool" click "$settings" Done
+fi
+expect "入力ソースに追加する" "*$identifier.Japanese*" "$tool" added "$identifier"
+expect "追加の手順を消す" no "$tool" shows "$kasane_settings" "$guide"
+osascript -e "quit app \"$settings\""
+capture guide-closed
+
+
+set +e
+look() { echo "--- $*"; "$@" 2>&1 | head -60; }
+type_line() { "$tool" type kawanihashiwokakeru; sleep 1; "$tool" key "$space_key"; sleep 1; }
+
+echo "== 候補の操作(アクセシビリティ、ホイール、クリック)"
+touch "$output/document.txt"; open -a TextEdit "$output/document.txt"; sleep 3
+select_kasane TextEdit
+type_line
+look "$tool" place Kasane TextEdit
+look "$tool" dump Kasane
+look "$tool" scroll Kasane -3
+capture wheel-down
+look "$tool" dump Kasane
+look "$tool" press Kasane 前のページ
+capture ax-previous
+look "$tool" press Kasane 皮に
+sleep 1; capture ax-press
+look "$tool" text TextEdit; look "$tool" panels Kasane
+"$tool" key "$return_key"; "$tool" key "$return_key"; sleep 1
+
+echo "== 画面の下端"
+for _ in {1..40}; do "$tool" key "$return_key"; done
+type_line
+look "$tool" place Kasane TextEdit; capture bottom
+"$tool" key "$return_key"; sleep 1
+
+echo "== 縦書き"
+touch "$output/vertical.txt"; open -a TextEdit "$output/vertical.txt"; sleep 3
+look "$tool" item TextEdit "Make Layout Vertical"; sleep 1
+look "$tool" title TextEdit
+select_kasane TextEdit
+type_line
+look "$tool" place Kasane TextEdit; capture vertical
+"$tool" key "$return_key"; sleep 1; look "$tool" text TextEdit
+
+echo "== フルスクリーン"
+touch "$output/full.txt"; open -a TextEdit "$output/full.txt"; sleep 3
+look "$tool" fullscreen TextEdit; sleep 4
+"$tool" key "$kana_key"; sleep 1; look "$tool" current
+type_line
+look "$tool" place Kasane TextEdit; look "$tool" panels Kasane; capture fullscreen
+"$tool" key "$return_key"; sleep 1; look "$tool" text TextEdit
+osascript -e 'tell application "System Events" to keystroke "f" using {control down, command down}'; sleep 4
+
+echo "== Safari の画面"
+cat >"$output/page.html" <<'HTML'
+<!doctype html>
+<meta charset="utf-8">
+<title>ready</title>
+<textarea autofocus rows="8" cols="60">before</textarea>
+<p>visible text</p>
+HTML
+open -a Safari "$output/page.html"; sleep 6
+capture safari-before-input
+look "$tool" dump Safari
+sleep 5; capture safari-later
+"$tool" item Safari "Reload Page"; sleep 4; capture safari-reload
+
+echo "== VoiceOver"
+touch "$output/voice.txt"; open -a TextEdit "$output/voice.txt"; sleep 3
+/System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
+sleep 8; capture voiceover-start
+"$tool" key 9; sleep 4; capture voiceover-started
+select_kasane TextEdit
+type_line; sleep 2; capture voiceover-candidates
+"$tool" key "$down_key"; sleep 2; capture voiceover-next
+"$tool" key "$down_key"; sleep 2; capture voiceover-next
+"$tool" key "$return_key"; sleep 2; capture voiceover-committed
+pkill -x VoiceOver
+is_complete=true

@@ -1,0 +1,70 @@
+name: Try
+on:
+  push:
+    branches: [test/more-app-situations]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: Probe on macOS ${{ matrix.macos }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - macos: 15
+            image: macos-15
+          - macos: 26
+            image: macos-26
+          - macos: 27
+            image: xcode-27
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 公開したアプリを取得する
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p target/app
+          gh release download v2026.12.29-3 --repo "$GITHUB_REPOSITORY" --dir target/app
+          ditto -x -k target/app/Kasane-arm64.zip target/app
+      - timeout-minutes: 12
+        run: script/probe target/app/Kasane.app target/input-source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: probe-macos-${{ matrix.macos }}
+          path: target/input-source
+          retention-days: 3
+  homebrew:
+    name: Install with Homebrew
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -x
+          brew install --cask seijikohara/tap/kasane
+          brew list --cask --versions kasane
+          app="$HOME/Library/Input Methods/Kasane.app"
+          ls -ld "$app"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' -c 'Print CFBundleVersion' "$app/Contents/Info.plist"
+          codesign --verify --deep --strict "$app"
+          xattr -p com.apple.quarantine "$app"
+          mkdir -p shots
+          open "$app"; echo "open=$?"
+          sleep 8
+          screencapture -x shots/first-start.png
+          pgrep -fl Kasane || true
+          open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"
+          sleep 8
+          screencapture -x shots/privacy.png
+          brew uninstall --cask --zap kasane
+          ls -ld "$app" || echo removed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: homebrew
+          path: shots
+          retention-days: 3

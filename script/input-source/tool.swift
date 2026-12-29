@@ -12,6 +12,11 @@
 //   text <アプリ>                   複数行の入力欄の内容を表示する。改行を「⏎」で表す
 //   title <アプリ>                  ウィンドウの題名を表示する
 //   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
+//   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
+//   item <アプリ> <項目>            メニューバーのメニューの項目を選ぶ
+//   press <アプリ> <文字列>         VoiceOver と同じ「押す」の操作を、要素に送る
+//   scroll <アプリ> <行数>          ウィンドウの上で、マウスのホイールを回す。正は上を表す
+//   fullscreen <アプリ>             ウィンドウをフルスクリーンにする
 //   type <英小文字>                 キーを順に押す
 //   key <キーコード>                キーを 1 回押す
 //   dump <アプリ>                   すべての要素を表示する。テストの失敗の調査に使う
@@ -101,6 +106,41 @@ func activate(_ name: String) {
     let element = AXUIElementCreateApplication(application.processIdentifier)
     AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     usleep(interval)
+}
+
+/// アプリがメニューより手前に表示しているウィンドウの範囲を返す。
+func panels(of name: String) -> [CGRect] {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+    return windows.filter {
+        $0[kCGWindowOwnerName as String] as? String == name
+            && $0[kCGWindowLayer as String] as? Int ?? 0 > 0
+    }.compactMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
+}
+
+/// 複数行の入力欄の、最後の行の先頭の文字の範囲を返す。
+func lastLine(of name: String) -> CGRect? {
+    guard let area = elements(of: name).first(where: { role($0.element) == kAXTextAreaRole })?.element,
+        let text = attribute(area, kAXValueAttribute) as? String
+    else { return nil }
+    let start = (text as NSString).range(of: "\n", options: .backwards)
+    var range = CFRange(location: start.location == NSNotFound ? 0 : start.location + 1, length: 1)
+    var value: CFTypeRef?
+    AXUIElementCopyParameterizedAttributeValue(
+        area, kAXBoundsForRangeParameterizedAttribute as CFString,
+        AXValueCreate(.cfRange, &range)!, &value)
+    guard let value else { return nil }
+    var bounds = CGRect.zero
+    AXValueGetValue(value as! AXValue, .cgRect, &bounds)
+    return bounds
+}
+
+/// メニューバーのメニューの項目を、深さによらず探す。
+func menuItem(_ title: String, in element: AXUIElement) -> AXUIElement? {
+    for child in attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+        if role(child) == kAXMenuItemRole, labels(child).contains(title) { return child }
+        if let found = menuItem(title, in: child) { return found }
+    }
+    return nil
 }
 
 // MARK: - キーとマウス
@@ -203,12 +243,60 @@ case "title":
     let window = elements(of: argument(1)).first { role($0.element) == kAXWindowRole }
     print(window.flatMap { attribute($0.element, kAXTitleAttribute) as? String } ?? "")
 case "panels":
-    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
-    let panels = windows.filter {
-        $0[kCGWindowOwnerName as String] as? String == argument(1)
-            && $0[kCGWindowLayer as String] as? Int ?? 0 > 0
+    print(panels(of: argument(1)).count)
+case "place":
+    guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
+    guard let line = lastLine(of: argument(2)) else { fail("行の位置を取得できない") }
+    let screens = NSScreen.screens.map { screen in
+        // 画面の座標は、主画面の左上を原点とする。
+        CGRect(
+            x: screen.frame.minX, y: NSScreen.screens[0].frame.maxY - screen.frame.maxY,
+            width: screen.frame.width, height: screen.frame.height)
     }
-    print(panels.count)
+    FileHandle.standardError.write(Data("ウィンドウ \(panel)、行 \(line)、画面 \(screens)\n".utf8))
+    if !screens.contains(where: { $0.contains(panel) }) {
+        print("outside")
+    } else if panel.intersects(line) {
+        print("over")
+    } else if panel.minY >= line.maxY {
+        print("below")
+    } else if panel.maxY <= line.minY {
+        print("above")
+    } else {
+        print(panel.maxX <= line.minX ? "left" : "right")
+    }
+case "item":
+    guard let application = application(argument(1)),
+        let bar = attribute(
+            AXUIElementCreateApplication(application.processIdentifier), kAXMenuBarAttribute),
+        let item = menuItem(argument(2), in: bar as! AXUIElement)
+    else { fail("メニューに「\(argument(2))」がない") }
+    guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
+        fail("「\(argument(2))」を選べない")
+    }
+case "press":
+    guard let element = matches(argument(1), argument(2)).first else {
+        fail("\(argument(1)) に「\(argument(2))」がない")
+    }
+    let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+    guard result == .success else { fail("「\(argument(2))」を押せない: \(result.rawValue)") }
+case "scroll":
+    guard let panel = panels(of: argument(1)).first, let lines = Int32(argument(2)) else {
+        fail("ウィンドウがない")
+    }
+    let point = CGPoint(x: panel.midX, y: panel.midY)
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
+        .post(tap: .cghidEventTap)
+    usleep(keyInterval)
+    let event = CGEvent(
+        scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)
+    event?.location = point
+    event?.post(tap: .cghidEventTap)
+    usleep(interval)
+case "fullscreen":
+    guard let window = elements(of: argument(1)).first(where: { role($0.element) == kAXWindowRole }),
+        AXUIElementSetAttributeValue(window.element, "AXFullScreen" as CFString, kCFBooleanTrue) == .success
+    else { fail("フルスクリーンにできない") }
 case "type":
     for scalar in argument(1).unicodeScalars {
         press(letters[Int(scalar.value - UnicodeScalar("a").value)])

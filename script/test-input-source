@@ -29,7 +29,7 @@ readonly sentence="kyouhaiitenkidesu"
 readonly converted="今日はいい天気です"
 
 # キーコード
-readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125
+readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15
 
 cd "$(dirname "$0")/.."
 tool="$(mktemp -d)/tool"
@@ -111,6 +111,7 @@ sleep 5
 capture keyboard-settings
 if [[ "$("$tool" shows "$settings" Allow)" == yes ]]; then
     echo "システム設定が許可を求めた。"
+    expect "許可の画面を、手前に表示する" "$settings" "$tool" front
     "$tool" click "$settings" Allow
 else
     echo "システム設定が許可を求めないため、一覧から追加する。"
@@ -196,13 +197,39 @@ capture candidates-next-page
 expect "支援技術の「押す」で前のページに戻る" yes "$tool" shows Kasane 川に
 "$tool" press Kasane 川に
 expect "支援技術の「押す」で候補を選ぶ" 川に橋をかける "$tool" text TextEdit
-expect "候補を選ぶと一覧を消す" 0 "$tool" panels Kasane
+expect "候補を選んだ後に、次の文節の候補を表示する" 1 "$tool" panels Kasane
 # 行を画面の下端まで送る。
 "$tool" key "$return_key"
+expect "確定すると一覧を消す" 0 "$tool" panels Kasane
 for _ in {1..40}; do "$tool" key "$return_key"; done
 show_candidates "画面の下端" above
 capture candidates-bottom
 "$tool" key "$return_key"
+
+echo "== 確定した文字列の変更"
+open_document revert.txt
+select_kasane TextEdit
+"$tool" type kisha
+"$tool" key "$return_key"
+expect "確定する" "[!き]*" "$tool" text TextEdit
+"$tool" key "control+$delete_key"
+expect "⌃⌫ で読みに戻す" きしゃ "$tool" text TextEdit
+capture reverted
+"$tool" key "$space_key" "$return_key"
+expect "変換し直す" "[!き]*" "$tool" text TextEdit
+"$tool" key "$kana_key" "$kana_key"
+expect "かなキーを 2 回押して読みに戻す" きしゃ "$tool" text TextEdit
+"$tool" key "$space_key" "$return_key"
+expect "もう一度変換し直す" "[!き]*" "$tool" text TextEdit
+"$tool" key "control+shift+$r_key"
+expect "⌃⇧R で候補の一覧を開く" 1 "$tool" panels Kasane
+capture reconversion
+"$tool" key "$return_key" "$return_key"
+expect "変換し直した後に改行する" "[!き]*⏎" "$tool" text TextEdit
+"$tool" type google
+"$tool" key "$eisu_key" "$eisu_key"
+expect "英数キーを 2 回押して英字に変える" "*⏎google" "$tool" text TextEdit
+expect "英数入力に切り替える" "*.Roman" "$tool" current
 
 echo "== 縦書き"
 open_document vertical.txt
@@ -239,6 +266,10 @@ type_in_browser() {
     "$tool" key "$return_key"
     expect "$1 で確定する" "*\[$converted\]*" "$tool" title "$1"
     expect "$1 で候補の一覧を消す" 0 "$tool" panels Kasane
+    "$tool" key "control+$delete_key"
+    expect "$1 で、確定した文字列を読みに戻す" "*\[きょうはいいてんきです\]*" "$tool" title "$1"
+    "$tool" key "$space_key" "$return_key"
+    expect "$1 で変換し直す" "*\[$converted\]*" "$tool" title "$1"
 }
 
 echo "== Safari"

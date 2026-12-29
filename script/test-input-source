@@ -187,6 +187,7 @@ echo "== 候補の一覧の操作と位置"
 open_document candidates.txt
 select_kasane TextEdit
 show_candidates "横書き" below
+expect "候補の一覧を、ウィンドウとして支援技術に公開する" 1 "$tool" windows Kasane
 expect "最初のページに候補がある" yes "$tool" shows Kasane 川に
 "$tool" scroll Kasane -3
 expect "ホイールで次のページに移る" no "$tool" shows Kasane 川に
@@ -294,6 +295,28 @@ sleep 2
 "$tool" type nihongo
 expect "起動し直した後に変換する" 日本語 "$tool" text TextEdit
 capture restarted
+
+echo "== VoiceOver"
+open_document voiceover.txt
+/System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
+# 最初の起動では、案内を閉じるまで読み上げを始めない。
+expect "VoiceOver の案内を表示する" yes "$tool" shows "VoiceOver Quickstart" "Use VoiceOver"
+"$tool" click "VoiceOver Quickstart" "Use VoiceOver"
+expect "VoiceOver が読み上げの字幕を表示する" "[1-9]*" "$tool" panels VoiceOver
+sleep 5
+capture voiceover
+select_kasane TextEdit
+show_candidates "VoiceOver の起動中" below
+"$tool" key "$down_key"
+sleep 2
+capture voiceover-candidates
+expect "VoiceOver の起動中に、候補の一覧を表示し続ける" 1 "$tool" panels Kasane
+# 公開すると、VoiceOver のカーソルが入力中の文から一覧に移る。
+expect "VoiceOver の起動中に、候補の一覧をウィンドウとして公開しない" 0 "$tool" windows Kasane
+"$tool" key "$return_key"
+expect "VoiceOver の起動中に確定する" "?に橋を*ける" "$tool" text TextEdit
+pkill -x VoiceOver
+expect "VoiceOver を終了する" "" pgrep -x VoiceOver
 
 # フルスクリーンのウィンドウは別の操作スペースに移るため、最後に試す。
 echo "== フルスクリーン"

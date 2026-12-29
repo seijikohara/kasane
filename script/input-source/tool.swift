@@ -12,6 +12,7 @@
 //   text <アプリ>                   複数行の入力欄の内容を表示する。改行を「⏎」で表す
 //   title <アプリ>                  ウィンドウの題名を表示する
 //   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
+//   windows <アプリ>                支援技術に公開するウィンドウの数を表示する
 //   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
 //   item <アプリ> <項目>            メニューバーのメニューの項目を選ぶ
 //   press <アプリ> <文字列>         VoiceOver と同じ「押す」の操作を、要素に送る
@@ -244,6 +245,8 @@ case "title":
     print(window.flatMap { attribute($0.element, kAXTitleAttribute) as? String } ?? "")
 case "panels":
     print(panels(of: argument(1)).count)
+case "windows":
+    print(elements(of: argument(1)).filter { role($0.element) == kAXWindowRole }.count)
 case "place":
     guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
     guard let line = lastLine(of: argument(2)) else { fail("行の位置を取得できない") }

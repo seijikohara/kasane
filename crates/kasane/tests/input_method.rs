@@ -204,9 +204,27 @@ impl Field {
 
     /// キー入力を送り、処理されたかどうかを返す。
     async fn press(&mut self, code: u16, text: &str, flags: NSEventModifierFlags) -> bool {
+        self.send(code, text, flags, false).await
+    }
+
+    /// キーを押し続けた時の、自動の反復を送る。
+    async fn hold_key(&mut self, code: u16) {
+        for _ in 0..3 {
+            let flags = NSEventModifierFlags::empty();
+            assert!(self.send(code, "", flags, true).await);
+        }
+    }
+
+    async fn send(
+        &mut self,
+        code: u16,
+        text: &str,
+        flags: NSEventModifierFlags,
+        is_automatic: bool,
+    ) -> bool {
         let text = NSString::from_str(text);
         let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown, NSPoint::ZERO, flags, self.start.elapsed().as_secs_f64(), 0, None, &text, &text, false, code,
+            NSEventType::KeyDown, NSPoint::ZERO, flags, self.start.elapsed().as_secs_f64(), 0, None, &text, &text, is_automatic, code,
         ).unwrap();
         let start = Instant::now();
         // SAFETY: `IMKServerInput` のメソッドであり、引数と戻り値の型が一致する。
@@ -363,7 +381,11 @@ async fn reverts_a_committed_text(cx: &AsyncApp) {
     field.press_key(ENTER).await;
     assert_eq!(field.text(), "今日きしゃ");
 
-    // かなキーを 2 回押しても、同じ結果になる。
+    // かなキーを 2 回押しても、同じ結果になる。押し続けた場合は、2 回と数えない。
+    field.press_key(KANA).await;
+    field.hold_key(KANA).await;
+    assert_eq!(field.marked(), "");
+    field.wait(SETTLE_TIME * 2).await;
     field.press_key(KANA).await;
     assert_eq!(field.marked(), "");
     field.press_key(KANA).await;
@@ -391,6 +413,7 @@ async fn converts_to_latin_letters(cx: &AsyncApp) {
     let mut field = Field::new(cx);
     field.type_text("google").await;
     field.press_key(EISU).await;
+    field.hold_key(EISU).await;
     assert_ne!(field.text(), "google");
     field.press_key(EISU).await;
     assert_eq!(field.text(), "google");

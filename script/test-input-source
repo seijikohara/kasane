@@ -197,7 +197,8 @@ capture candidates-next-page
 expect "支援技術の「押す」で前のページに戻る" yes "$tool" shows Kasane 川に
 "$tool" press Kasane 川に
 expect "支援技術の「押す」で候補を選ぶ" 川に橋をかける "$tool" text TextEdit
-expect "候補を選んだ後に、次の文節の候補を表示する" 1 "$tool" panels Kasane
+expect "候補を選んだ後に、次の文節の候補を表示する" yes "$tool" shows Kasane 橋を
+expect "選び終えた文節の候補を消す" no "$tool" shows Kasane 川に
 # 行を画面の下端まで送る。
 "$tool" key "$return_key"
 expect "確定すると一覧を消す" 0 "$tool" panels Kasane
@@ -295,6 +296,17 @@ capture terminal
 "$tool" key "$return_key"
 "$tool" key "$return_key"
 expect "ターミナルに入力する" 日本語 cat "$output/terminal.txt"
+"$tool" type nihongo
+"$tool" key "$return_key" "control+$delete_key"
+sleep 1
+capture terminal-reverted
+"$tool" key "$return_key" "$return_key"
+sleep 1
+echo "ターミナルで ⌃⌫ を押した結果: $(tr '\n' '|' <"$output/terminal.txt")"
+"$tool" type google
+"$tool" key "$eisu_key" "$eisu_key" "$return_key" "$kana_key"
+sleep 1
+echo "ターミナルで英数キーを 2 回押した結果: $(tr '\n' '|' <"$output/terminal.txt")"
 
 echo "== 設定画面"
 settings_process() { pgrep -x kasane-settings; }

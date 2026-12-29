@@ -98,7 +98,10 @@ define_class!(
                 event.r#type() == NSEventType::KeyDown
                     && self.handle_input(
                         keys::interpret(event),
-                        event.timestamp(),
+                        Press {
+                            time: event.timestamp(),
+                            is_automatic: event.isARepeat(),
+                        },
                         &Client::new(client.retain()),
                     )
             })
@@ -267,11 +270,15 @@ impl Controller {
         }
     }
 
-    /// `time` は、macOS がキー入力に付ける時刻(秒)である。
-    fn handle_input(&self, input: Input, time: f64, client: &Client) -> bool {
+    fn handle_input(&self, input: Input, press: Press, client: &Client) -> bool {
         let Some(server) = Server::get() else {
             return false;
         };
+        if press.is_automatic && matches!(input, Input::Eisu | Input::Kana) {
+            // 押し続けたキーを、2 回押したと判断しない。
+            return true;
+        }
+        let time = press.time;
         let ivars = self.ivars();
         let last_mode_key = ivars.last_mode_key.take();
         let is_repeated =
@@ -335,9 +342,7 @@ impl Controller {
                 session.set_settings(server.host.input_settings(is_secure));
                 session.set_left_context(&context);
             }
-            if let Some(reversion) = Reversion::from_event(event)
-                && !is_secure
-            {
+            if let Some(reversion) = Reversion::from_event(event) {
                 return self.revert(server, reversion, client);
             }
         }
@@ -354,7 +359,7 @@ impl Controller {
 
     /// 直前に確定した文字列を、未確定の状態に戻す。挿入位置の直前に確定した文字列がない場合は、
     /// 何もせずに `false` を返す。
-    fn revert(&self, server: &Server, reversion: Reversion, client: &Client) -> bool {
+    fn revert(&self, server: &Rc<Server>, reversion: Reversion, client: &Client) -> bool {
         let session = self.session(server);
         let Some(range) = self.last_commit_range(server, client) else {
             return false;
@@ -362,26 +367,31 @@ impl Controller {
         if !session.borrow_mut().revert(reversion) {
             return false;
         }
+        // 確定で行った学習も取り消している。
+        server.save_history_later();
         let view = session.borrow().view();
         self.display(server, client, &view, range);
         true
     }
 
     /// 直前に確定した文字列を、入力したキーの列に置き換える。
-    fn replace_with_latin(&self, server: &Server, client: &Client) {
-        let session = self.session(server);
+    fn replace_with_latin(&self, server: &Rc<Server>, client: &Client) {
         let Some(range) = self.last_commit_range(server, client) else {
             return;
         };
-        let latin = session.borrow().last_commit_in_latin();
+        let latin = self.session(server).borrow_mut().revert_to_latin();
         if let Some(latin) = latin {
-            session.borrow_mut().forget_commit();
+            server.save_history_later();
             client.insert(&latin, range);
         }
     }
 
-    /// 直前に確定した文字列が挿入位置の直前にある場合に、入力先での範囲を返す。
+    /// 直前に確定した文字列が挿入位置の直前にある場合に、入力先での範囲を返す。パスワードの
+    /// 入力中は、入力先の文字列を読み取らず、`None` を返す。
     fn last_commit_range(&self, server: &Server, client: &Client) -> Option<NSRange> {
+        if input_source::is_secure_input(self.mtm()) {
+            return None;
+        }
         // 入力先を呼び出している間は、変換の状態を借用しない。
         let text = self.session(server).borrow().last_commit()?.to_owned();
         client.range_before_cursor(&text)
@@ -393,6 +403,9 @@ impl Controller {
         if !committed.is_empty() {
             ivars.is_marked.set(false);
             client.insert(committed, ANYWHERE);
+            if input_source::is_secure_input(self.mtm()) {
+                self.session(server).borrow_mut().forget_commit();
+            }
         }
         // 確定のほかに、候補の一覧からの削除も履歴を変える。
         server.save_history_later();
@@ -444,6 +457,15 @@ impl Controller {
             None => server.hide_panel(),
         }
     }
+}
+
+/// macOS がキー入力に付ける情報。
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    /// 押した時刻(秒)。
+    time: f64,
+    /// キーを押し続けた時の、自動の反復かどうか。
+    is_automatic: bool,
 }
 
 /// 2 回続けて押したと判断する間隔(秒)を返す。システム設定の、ダブルクリックの間隔に従う。

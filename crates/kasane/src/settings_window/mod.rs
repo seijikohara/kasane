@@ -20,6 +20,7 @@ use kasane_engine::{
     composition::{Punctuation, Width},
     session::AutoCommit,
 };
+use objc2_app_kit::NSApplication;
 use objc2_foundation::MainThreadMarker;
 use serde::{Deserialize, Serialize};
 
@@ -196,15 +197,18 @@ pub fn run() -> anyhow::Result<()> {
 
 /// システム設定が許可を求める場合に、設定画面より手前に表示する。
 ///
-/// システム設定の起動は、設定画面を開いた後に終わることがある。
+/// システム設定の起動と、設定画面を手前に表示する処理は、どちらが先に終わるかが決まっていない。
+/// 設定画面が手前にある間は、依頼を繰り返す。
 fn show_permission_request(main_thread: MainThreadMarker, cx: &App) {
     cx.spawn(async move |cx| {
+        let app = NSApplication::sharedApplication(main_thread);
+        let mut is_requested = false;
         for _ in 0..PERMISSION_CHECKS {
-            if input_source::is_added(main_thread)
-                || input_source::show_permission_request(main_thread)
-            {
+            let is_active = app.isActive();
+            if input_source::is_added(main_thread) || (is_requested && !is_active) {
                 break;
             }
+            is_requested |= is_active && input_source::show_permission_request(main_thread);
             cx.background_executor()
                 .timer(PERMISSION_CHECK_INTERVAL)
                 .await;

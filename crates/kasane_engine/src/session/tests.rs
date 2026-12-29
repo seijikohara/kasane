@@ -225,7 +225,6 @@ fn returns_a_committed_text_to_the_reading() {
     type_text(&mut session, "kyouhahare");
     press(&mut session, Key::Enter);
     assert_eq!(session.last_commit(), Some("今日は晴れ"));
-    assert_eq!(session.last_commit_in_latin().unwrap(), "kyouhahare");
 
     assert!(session.revert(Reversion::Reading));
     assert_eq!(session.view().text(), "きょうははれ");
@@ -234,6 +233,50 @@ fn returns_a_committed_text_to_the_reading() {
     // 戻した後は、通常の入力と同じ操作で変換できる。
     press(&mut session, Key::Space);
     assert_eq!(press(&mut session, Key::Enter), "今日は晴れ");
+}
+
+#[test]
+fn takes_back_the_learning_of_a_reverted_text() {
+    let mut session = session();
+    let surfaces = |session: &Session<DictionaryOnly>| {
+        let mut surfaces: Vec<String> = session
+            .converter
+            .history()
+            .iter()
+            .map(|entry| entry.surface().to_owned())
+            .collect();
+        surfaces.sort();
+        surfaces
+    };
+    // 誤った候補を選んで確定し、読みに戻す。
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Space);
+    assert_eq!(press(&mut session, Key::Enter), "感じ");
+    assert_eq!(surfaces(&session), ["感じ"]);
+    assert!(session.revert(Reversion::Reading));
+    assert!(surfaces(&session).is_empty());
+    press(&mut session, Key::Escape);
+
+    type_text(&mut session, "google");
+    let committed = session.commit();
+    assert_ne!(committed, "google");
+    assert!(!surfaces(&session).is_empty());
+    assert_eq!(session.revert_to_latin().unwrap(), "google");
+    assert!(surfaces(&session).is_empty());
+    assert_eq!(session.revert_to_latin(), None);
+}
+
+#[test]
+fn removes_a_long_reverted_text_from_the_context() {
+    let mut session = session();
+    let reading = "kyouhahare".repeat(MAX_CONTEXT_LENGTH / 5 + 1);
+    type_text(&mut session, &reading);
+    let committed = session.commit();
+    assert!(committed.chars().count() > MAX_CONTEXT_LENGTH);
+    assert!(!session.left_context.is_empty());
+    assert!(session.revert(Reversion::Reading));
+    assert_eq!(session.left_context, "");
 }
 
 #[test]

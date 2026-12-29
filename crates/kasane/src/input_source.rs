@@ -151,10 +151,11 @@ pub fn is_added(main_thread: MainThreadMarker) -> bool {
         .is_some_and(|sources| sources.iter().next().is_some())
 }
 
-/// 入力ソースへの追加の許可を求めるシステム設定を、手前に表示する。
+/// 入力ソースへの追加の許可を求めるシステム設定を、手前に表示するように依頼する。
 ///
-/// 許可を求める画面は、後から開いたウィンドウの後ろに隠れるためである。表示した場合は `true` を
-/// 返す。許可を求めない版の macOS と、システム設定が起動していない場合は `false` を返す。
+/// 許可を求める画面は、後から開いたウィンドウの後ろに隠れるためである。macOS が依頼を受け付けた
+/// 場合は `true` を返す。許可を求めない版の macOS と、システム設定が起動していない場合は
+/// `false` を返す。
 #[must_use]
 pub fn show_permission_request(main_thread: MainThreadMarker) -> bool {
     if !asks_for_permission() {

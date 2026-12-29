@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     composition::{Composition, TextStyle, Width},
     converter::{Candidate, Conversion, Converter, Request, Segment, Suggestion},
+    history::Learned,
     kana, rewriter,
 };
 
@@ -391,6 +392,8 @@ struct Selection {
 struct Commit {
     text: String,
     composition: Composition,
+    /// 確定で行った学習。古いものから順に並べる。
+    learned: Vec<Learned>,
 }
 
 /// 入力の途中の変換結果。
@@ -645,12 +648,15 @@ impl<B: Backend> Session<B> {
             .iter()
             .map(|segment| segment.surface.as_str())
             .collect();
-        if self.settings.learning {
-            self.learn(&segments);
-        }
+        let learned = if self.settings.learning {
+            self.learn(&segments)
+        } else {
+            Vec::new()
+        };
         self.last_commit = Some(Commit {
             text: text.clone(),
             composition: std::mem::take(&mut self.composition),
+            learned,
         });
         self.reset();
         self.extend_left_context(&text);
@@ -669,22 +675,46 @@ impl<B: Backend> Session<B> {
             .map(|commit| commit.text.as_str())
     }
 
-    /// 直前に確定した入力の、キーの列を返す。値がない条件は [`Self::last_commit`] と同じ
-    /// である。
-    #[must_use]
-    pub fn last_commit_in_latin(&self) -> Option<String> {
-        self.last_commit
-            .as_ref()
-            .filter(|_| self.is_idle())
-            .map(|commit| commit.composition.spelling())
-    }
-
-    /// 直前に確定した文字列を忘れる。
+    /// 直前に確定した文字列を忘れる。確定で行った学習は残す。
     pub fn forget_commit(&mut self) {
         self.last_commit = None;
     }
 
+    /// 直前の確定を取り消し、入力したキーの列を返す。値がない条件は [`Self::last_commit`] と
+    /// 同じである。
+    ///
+    /// 呼び出し元は、[`Self::last_commit`] の文字列を、戻り値で置き換える。
+    pub fn revert_to_latin(&mut self) -> Option<String> {
+        self.take_commit()
+            .map(|commit| commit.composition.spelling())
+    }
+
+    /// 直前の確定を取り消す。確定で行った学習も取り消す。
+    fn take_commit(&mut self) -> Option<Commit> {
+        if !self.is_idle() {
+            return None;
+        }
+        let commit = self.last_commit.take()?;
+        for learned in commit.learned.iter().rev() {
+            self.converter.unlearn(learned);
+        }
+        // 文脈には、最後の数十文字だけを残している。
+        let context = self
+            .left_context
+            .strip_suffix(&commit.text)
+            .unwrap_or_else(|| {
+                if commit.text.ends_with(&self.left_context) {
+                    ""
+                } else {
+                    &self.left_context
+                }
+            });
+        self.left_context.truncate(context.len());
+        Some(commit)
+    }
+
     /// 直前に確定した文字列を、未確定の状態に戻す。戻す文字列がない場合は `false` を返す。
+    /// 確定で行った学習も取り消す。
     ///
     /// 呼び出し元は、[`Self::last_commit`] の文字列を、[`Self::view`] の表示で置き換える。
     ///
@@ -713,15 +743,9 @@ impl<B: Backend> Session<B> {
     /// # }
     /// ```
     pub fn revert(&mut self, reversion: Reversion) -> bool {
-        if !self.is_idle() {
-            return false;
-        }
-        let Some(commit) = self.last_commit.take() else {
+        let Some(commit) = self.take_commit() else {
             return false;
         };
-        if let Some(context) = self.left_context.strip_suffix(&commit.text) {
-            self.left_context.truncate(context.len());
-        }
         self.composition = commit.composition;
         self.composition.move_to_end();
         self.composition.end_latin();
@@ -741,15 +765,16 @@ impl<B: Backend> Session<B> {
     }
 
     /// 確定した文節を学習する。ユーザーが学習を削除した表記は、選び直した場合だけ学習する。
-    fn learn(&self, segments: &[Segment]) {
+    fn learn(&self, segments: &[Segment]) -> Vec<Learned> {
         let is_forgotten = |segment: &Segment| matches!(&self.phase, Phase::Converting(selection) if selection.is_forgotten(segment));
         if !segments.iter().any(is_forgotten) {
-            self.converter.learn(segments);
-            return;
+            return vec![self.converter.learn(segments)];
         }
-        for segment in segments.iter().filter(|segment| !is_forgotten(segment)) {
-            self.converter.learn(std::slice::from_ref(segment));
-        }
+        segments
+            .iter()
+            .filter(|segment| !is_forgotten(segment))
+            .map(|segment| self.converter.learn(std::slice::from_ref(segment)))
+            .collect()
     }
 
     /// 未確定の文字列を破棄する。

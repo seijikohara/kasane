@@ -135,11 +135,14 @@ pub enum WordError {
     /// 読みがない。
     #[error("読みを入力する必要がある")]
     MissingReading,
+    /// 読みに漢字が含まれる。キーで入力した読みと一致しない。
+    #[error("読みには、漢字を使えない。ひらがなで入力する必要がある")]
+    Kanji,
     /// 表記がない。
-    #[error("表記を入力する必要がある")]
+    #[error("単語を入力する必要がある")]
     MissingSurface,
     /// タブまたは改行が含まれる。
-    #[error("読みと表記には、タブと改行を使えない")]
+    #[error("読みと単語には、タブと改行を使えない")]
     ControlCharacter,
 }
 
@@ -148,8 +151,16 @@ impl UserWord {
     ///
     /// # Errors
     ///
-    /// 読みまたは表記が空の場合と、制御文字を含む場合にエラーを返す。
+    /// 読みまたは表記が空の場合、読みが漢字を含む場合、制御文字を含む場合にエラーを返す。
     pub fn new(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
+        if reading.chars().any(kana::is_kanji) {
+            return Err(WordError::Kanji);
+        }
+        Self::with_any_reading(reading, surface, class)
+    }
+
+    /// 読みの文字の種類を調べずに、単語を作る。
+    fn with_any_reading(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
         let reading = kana::to_hiragana(reading.trim());
         let surface = surface.trim().to_owned();
         if reading.is_empty() {
@@ -198,6 +209,27 @@ impl UserDictionary {
         indices.push(self.words.len());
         self.max_reading_length = self.max_reading_length.max(word.reading.chars().count());
         self.words.push(word);
+        true
+    }
+
+    /// 読みと表記が一致する単語を、同じ位置で `word` に置き換える。一致する単語がない場合は
+    /// 追加する。
+    ///
+    /// 別の単語が `word` と同じ読みと表記を持つ場合は、変更せずに `false` を返す。
+    pub fn replace(&mut self, reading: &str, surface: &str, word: UserWord) -> bool {
+        let is_target = |word: &UserWord| word.reading == reading && word.surface == surface;
+        let is_duplicate = self.words.iter().any(|other| {
+            !is_target(other) && other.reading == word.reading && other.surface == word.surface
+        });
+        if is_duplicate {
+            return false;
+        }
+        let mut words = std::mem::take(&mut self.words);
+        match words.iter_mut().find(|word| is_target(word)) {
+            Some(target) => *target = word,
+            None => words.push(word),
+        }
+        *self = words.into_iter().collect();
         true
     }
 
@@ -290,7 +322,8 @@ impl FromStr for UserDictionary {
                     .next()
                     .map_or_else(WordClass::default, WordClass::from_label);
                 let comment = fields.next().unwrap_or_default().to_owned();
-                let word = UserWord::new(reading, surface, class).ok()?;
+                // 登録済みの単語を失わないように、変換に使えない読みの単語も残す。
+                let word = UserWord::with_any_reading(reading, surface, class).ok()?;
                 Some(UserWord { comment, ..word })
             })
             .collect())
@@ -334,5 +367,43 @@ mod tests {
         assert_eq!(new(" ", "重"), Err(WordError::MissingReading));
         assert_eq!(new("かさね", ""), Err(WordError::MissingSurface));
         assert_eq!(new("か\tね", "重"), Err(WordError::ControlCharacter));
+    }
+
+    #[test]
+    fn rejects_a_reading_that_cannot_be_typed() {
+        for reading in ["重ね", "佐々木", "〆切", "𠮷だ"] {
+            let word = UserWord::new(reading, "重", WordClass::Noun);
+            assert_eq!(word, Err(WordError::Kanji), "{reading}");
+        }
+        assert!(UserWord::new("えーぴーあい2ごう", "API 2 号", WordClass::Noun).is_ok());
+    }
+
+    #[test]
+    fn keeps_a_registered_word_with_a_wrong_reading() {
+        let text = "重ね\t襲\t名詞\t\n";
+        let dictionary: UserDictionary = text.parse().unwrap();
+        assert_eq!(dictionary.to_string(), text);
+    }
+
+    #[test]
+    fn replaces_a_word_in_the_same_position() {
+        let word = |reading, surface| UserWord::new(reading, surface, WordClass::Noun).unwrap();
+        let mut dictionary = UserDictionary::from_iter([
+            word("あい", "藍"),
+            word("かさね", "重"),
+            word("そら", "空"),
+        ]);
+        assert!(dictionary.replace("あい", "藍", word("あいいろ", "藍色")));
+        assert_eq!(dictionary.words()[0], word("あいいろ", "藍色"));
+        assert_eq!(dictionary.max_reading_length(), 4);
+
+        // 別の単語と同じ読みと表記には変えない。
+        assert!(!dictionary.replace("かさね", "重", word("そら", "空")));
+        assert_eq!(dictionary.words()[1], word("かさね", "重"));
+
+        // 読みと表記を変えずに、品詞だけを変えられる。
+        let name = UserWord::new("そら", "空", WordClass::GivenName).unwrap();
+        assert!(dictionary.replace("そら", "空", name.clone()));
+        assert_eq!(dictionary.words()[2], name);
     }
 }

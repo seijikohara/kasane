@@ -6,23 +6,27 @@
 
 mod actions;
 mod history_list;
+mod notice;
 mod word_list;
 
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, Pixels, Render, Role, ScrollHandle,
-    SharedString, Size, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point,
-    prelude::*, px, relative, size, text,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, KeyDownEvent, Pixels, Render, Role,
+    ScrollHandle, SharedString, Size, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    img, point, prelude::*, px, relative, size, text,
 };
 use kasane_engine::{
     composition::{Punctuation, Width},
     session::AutoCommit,
 };
 use objc2_foundation::MainThreadMarker;
+use serde::{Deserialize, Serialize};
 
 use self::{
-    actions::{CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, WINDOW_CONTEXT},
+    actions::{
+        CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, ShowAbout, WINDOW_CONTEXT,
+    },
     history_list::HistoryList,
     word_list::WordList,
 };
@@ -30,10 +34,14 @@ use crate::{
     VERSION, accessibility,
     assets::{APP_ICON, Assets, Icon},
     bundle, input_source,
-    storage::{Preferences, Storage},
+    storage::{CandidateSize, Preferences, Storage},
     theme::{self, ActiveTheme as _, Theme},
-    ui::components::{
-        Button, caption, card, control, divider, icon, radio_group, setting_row, switch,
+    ui::{
+        components::{
+            Button, Choice, caption, card, divider, icon, index_for_key, pointer_control,
+            radio_group, setting_row, switch,
+        },
+        text_input::{Redo, Undo},
     },
 };
 
@@ -65,7 +73,8 @@ const INPUT_SOURCE_STEPS: [&str; 3] = [
 ];
 
 /// 設定の分類。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Section {
     /// 入力の操作
     #[default]
@@ -145,9 +154,19 @@ pub fn run() -> anyhow::Result<()> {
             };
             let window = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
-                    let mut this = SettingsWindow::new(storage, Section::default(), window, cx);
-                    if input_source::is_installed() {
-                        this.guide_until_added(move || input_source::is_added(main_thread), cx);
+                    let is_added = move || input_source::is_added(main_thread);
+                    let needs_guide = input_source::is_installed() && !is_added();
+                    // 追加の手順は、最初の分類に表示する。
+                    let section = if needs_guide {
+                        Section::default()
+                    } else {
+                        storage
+                            .preferences()
+                            .map_or_else(|_| Section::default(), |preferences| preferences.section)
+                    };
+                    let mut this = SettingsWindow::new(storage, section, window, cx);
+                    if needs_guide {
+                        this.guide_until_added(is_added, cx);
                     }
                     this
                 })
@@ -187,7 +206,10 @@ pub struct SettingsWindow {
     shows_input_source_guide: bool,
     /// 保存の失敗の説明。
     error: Option<SharedString>,
+    /// 入力メソッドが、言語モデルを読み込めなかったかどうか。
+    has_model_error: bool,
     focus_handle: FocusHandle,
+    sidebar_focus: FocusHandle,
     scroll: ScrollHandle,
 }
 
@@ -213,21 +235,25 @@ impl SettingsWindow {
         // 入力メニューと入力の操作は、ファイルを変更する。
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                theme::refresh(window.appearance(), cx);
                 this.reload(cx);
             }
         })
         .detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        window.set_window_title(section.title());
         let mut this = Self {
             preferences: Preferences::default(),
-            words: cx.new(|cx| WordList::new(storage.clone(), cx)),
+            words: cx.new(|cx| WordList::new(storage.clone(), window, cx)),
             history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
             storage,
             section,
             shows_input_source_guide: false,
             error: None,
+            has_model_error: false,
             focus_handle,
+            sidebar_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
         };
         this.reload(cx);
@@ -274,6 +300,7 @@ impl SettingsWindow {
             }
             Err(error) => self.error = Some(format!("設定を読み取れない: {error}").into()),
         }
+        self.has_model_error = self.storage.has_model_error();
         self.history.update(cx, HistoryList::reload);
         cx.notify();
     }
@@ -287,6 +314,70 @@ impl SettingsWindow {
             Err(error) => self.error = Some(format!("設定を保存できない: {error}").into()),
         }
         cx.notify();
+    }
+
+    /// 分類を表示し、次に開く時のために記録する。
+    fn select(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if section == self.section {
+            return;
+        }
+        self.section = section;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        window.set_window_title(section.title());
+        // 記録の失敗は、設定に影響しない。
+        if let Err(error) = self
+            .storage
+            .change_preferences(|preferences| preferences.section = section)
+        {
+            log::warn!("表示した分類を保存できない: {error}");
+        }
+        cx.notify();
+    }
+
+    fn on_sidebar_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = Section::ALL
+            .iter()
+            .position(|&section| section == self.section);
+        let next = index_for_key(&event.keystroke, selected, Section::ALL.len());
+        if let Some(&section) = next.and_then(|index| Section::ALL.get(index)) {
+            self.select(section, window, cx);
+        }
+    }
+
+    /// 表示している一覧に、取り消せる変更とやり直せる変更があるかどうかを返す。
+    fn can_undo_and_redo(&self, cx: &App) -> (bool, bool) {
+        match self.section {
+            Section::Words => {
+                let words = self.words.read(cx);
+                (words.can_undo(), words.can_redo())
+            }
+            Section::History => {
+                let history = self.history.read(cx);
+                (history.can_undo(), history.can_redo())
+            }
+            _ => (false, false),
+        }
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        match self.section {
+            Section::Words => self.words.update(cx, WordList::undo),
+            Section::History => self.history.update(cx, HistoryList::undo),
+            _ => {}
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        match self.section {
+            Section::Words => self.words.update(cx, WordList::redo),
+            Section::History => self.history.update(cx, HistoryList::redo),
+            _ => {}
+        }
     }
 
     /// 設定の値を変える処理を作る。
@@ -303,9 +394,15 @@ impl SettingsWindow {
         }
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
-        let (selection, hover) = (theme.control, theme.hover);
+        let (hover, focus_ring) = (theme.hover, theme.focus_ring);
+        // macOS の一覧と同じく、キーボードの操作の対象である時だけ、選択を強調する。
+        let (selection, selected_text, selected_icon) = if self.sidebar_focus.is_focused(window) {
+            (theme.accent, theme.on_accent, theme.on_accent)
+        } else {
+            (theme.selection, theme.text, theme.text)
+        };
         div()
             .flex_none()
             .w(SIDEBAR_WIDTH)
@@ -320,12 +417,18 @@ impl SettingsWindow {
                     .id("sections")
                     .role(Role::TabList)
                     .aria_label("設定の分類")
+                    .track_focus(&self.sidebar_focus)
+                    .on_key_down(cx.listener(Self::on_sidebar_key))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |style| style.border_color(focus_ring))
                     .flex()
                     .flex_col()
                     .gap_0p5()
                     .children(Section::ALL.map(|section| {
                         let is_selected = section == self.section;
-                        control(section.title(), Role::Tab, section.title(), theme)
+                        pointer_control(section.title(), Role::Tab, section.title())
                             .aria_selected(is_selected)
                             .flex()
                             .items_center()
@@ -336,19 +439,19 @@ impl SettingsWindow {
                             .map(|this| {
                                 if is_selected {
                                     this.bg(selection)
+                                        .text_color(selected_text)
+                                        .aria_active_descendant()
                                 } else {
                                     this.hover(move |style| style.bg(hover))
                                 }
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.section = section;
-                                this.scroll.set_offset(point(px(0.), px(0.)));
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select(section, window, cx);
                             }))
                             .child(icon(
                                 section.icon(),
                                 if is_selected {
-                                    theme.focus_ring
+                                    selected_icon
                                 } else {
                                     theme.text_muted
                                 },
@@ -404,7 +507,7 @@ impl SettingsWindow {
         card(theme)
             .child(setting_row(
                 "ライブ変換",
-                "入力の途中で、変換の結果を表示する。スペースキーを押さずに変換できる。",
+                "入力の途中で、スペースキーを押さずに変換する。",
                 switch(
                     "ライブ変換",
                     input.live_conversion,
@@ -419,15 +522,22 @@ impl SettingsWindow {
             .child(
                 setting_row(
                     "自動確定",
-                    "ライブ変換の表記が変わらなくなった文節を、文の先頭から確定する。",
+                    if input.live_conversion {
+                        "変わらなくなった文節を、文の先頭から確定する。"
+                    } else {
+                        "ライブ変換がオンの時に使える。"
+                    },
                     radio_group(
-                        "自動確定",
-                        &[AutoCommit::Off, AutoCommit::Late, AutoCommit::Early],
-                        input.auto_commit,
-                        |value| match value {
-                            AutoCommit::Off => "オフ",
-                            AutoCommit::Late => "遅め",
-                            AutoCommit::Early => "早め",
+                        Choice {
+                            label: "自動確定",
+                            options: &[AutoCommit::Off, AutoCommit::Late, AutoCommit::Early],
+                            selected: input.auto_commit,
+                            option_label: |value| match value {
+                                AutoCommit::Off => "オフ",
+                                AutoCommit::Late => "遅め",
+                                AutoCommit::Early => "早め",
+                            },
+                            is_enabled: input.live_conversion,
                         },
                         theme,
                         Self::setter(cx, |preferences, value| {
@@ -452,6 +562,33 @@ impl SettingsWindow {
                 ),
                 theme,
             ))
+            .child(divider(theme))
+            .child(setting_row(
+                "候補の文字の大きさ",
+                "候補と予測の一覧に使う。",
+                radio_group(
+                    Choice {
+                        label: "候補の文字の大きさ",
+                        options: &[
+                            CandidateSize::Small,
+                            CandidateSize::Medium,
+                            CandidateSize::Large,
+                        ],
+                        selected: self.preferences.candidate_size,
+                        option_label: |value| match value {
+                            CandidateSize::Small => "小",
+                            CandidateSize::Medium => "中",
+                            CandidateSize::Large => "大",
+                        },
+                        is_enabled: true,
+                    },
+                    theme,
+                    Self::setter(cx, |preferences, value| {
+                        preferences.candidate_size = value;
+                    }),
+                ),
+                theme,
+            ))
     }
 
     fn language_model(&self, cx: &Context<Self>) -> Div {
@@ -461,6 +598,18 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .gap_3()
+            .when(preferences.language_model && self.has_model_error, |this| {
+                this.child(
+                    card(theme)
+                        .border_color(theme.critical)
+                        .px_4()
+                        .py_3()
+                        .child(text!(
+                            "言語モデルを読み込めないため、辞書だけで変換している。\
+                         Kasane をもう一度インストールする。"
+                        )),
+                )
+            })
             .child(
                 card(theme)
                     .child(setting_row(
@@ -501,12 +650,15 @@ impl SettingsWindow {
         let style = self.preferences.input.text_style;
         let width = |label, value, set: fn(&mut Preferences, Width)| {
             radio_group(
-                label,
-                &[Width::Half, Width::Full],
-                value,
-                |value| match value {
-                    Width::Half => "半角",
-                    Width::Full => "全角",
+                Choice {
+                    label,
+                    options: &[Width::Half, Width::Full],
+                    selected: value,
+                    option_label: |value| match value {
+                        Width::Half => "半角",
+                        Width::Full => "全角",
+                    },
+                    is_enabled: true,
                 },
                 theme,
                 Self::setter(cx, set),
@@ -517,19 +669,22 @@ impl SettingsWindow {
                 "句読点",
                 "「,」と「.」のキーで入力する記号。",
                 radio_group(
-                    "句読点",
-                    &[
-                        Punctuation::ToutenKuten,
-                        Punctuation::CommaPeriod,
-                        Punctuation::CommaKuten,
-                        Punctuation::ToutenPeriod,
-                    ],
-                    style.punctuation,
-                    |value| match value {
-                        Punctuation::ToutenKuten => "、。",
-                        Punctuation::CommaPeriod => "，．",
-                        Punctuation::CommaKuten => "，。",
-                        Punctuation::ToutenPeriod => "、．",
+                    Choice {
+                        label: "句読点",
+                        options: &[
+                            Punctuation::ToutenKuten,
+                            Punctuation::CommaPeriod,
+                            Punctuation::CommaKuten,
+                            Punctuation::ToutenPeriod,
+                        ],
+                        selected: style.punctuation,
+                        option_label: |value| match value {
+                            Punctuation::ToutenKuten => "、。",
+                            Punctuation::CommaPeriod => "，．",
+                            Punctuation::CommaKuten => "，。",
+                            Punctuation::ToutenPeriod => "、．",
+                        },
+                        is_enabled: true,
                     },
                     theme,
                     Self::setter(cx, |preferences, value| {
@@ -632,8 +787,9 @@ impl SettingsWindow {
 }
 
 impl Render for SettingsWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let (can_undo, can_redo) = self.can_undo_and_redo(cx);
         let content = match self.section {
             Section::General => self.general(cx).into_any_element(),
             Section::LanguageModel => self.language_model(cx).into_any_element(),
@@ -651,13 +807,19 @@ impl Render for SettingsWindow {
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
+                this.select(Section::About, window, cx);
+            }))
+            // 取り消せない時は処理を登録しない。メニューの項目が無効になる。
+            .when(can_undo, |this| this.on_action(cx.listener(Self::undo)))
+            .when(can_redo, |this| this.on_action(cx.listener(Self::redo)))
             .flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.text)
             .text_size(px(13.))
             .line_height(relative(1.45))
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(
                 div()
                     .flex()
@@ -730,16 +892,55 @@ mod tests {
     fn saves_a_changed_setting(cx: &mut TestAppContext) {
         let (_directory, storage, _window, cx) = open(Section::General, cx);
         assert!(storage.preferences().unwrap().input.live_conversion);
-        // 6 つの分類の次に、最初のスイッチがある。
-        for _ in 0..=Section::ALL.len() {
-            cx.simulate_keystrokes("tab");
-        }
-        cx.simulate_keystrokes("space");
+        // 分類の一覧の次に、最初のスイッチがある。
+        cx.simulate_keystrokes("tab tab space");
         // クリックは、キーを離した時に成立する。
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("space").unwrap(),
         });
         assert!(!storage.preferences().unwrap().input.live_conversion);
+
+        // ライブ変換がオフの時は、自動確定を飛ばし、入力予測に移る。
+        cx.simulate_keystrokes("tab tab right");
+        let preferences = storage.preferences().unwrap();
+        assert_eq!(preferences.input.auto_commit, AutoCommit::Off);
+        assert_eq!(preferences.candidate_size, CandidateSize::Large);
+    }
+
+    #[gpui::test]
+    fn opens_the_last_section_again(cx: &mut TestAppContext) {
+        let (_directory, storage, window, cx) = open(Section::General, cx);
+        cx.simulate_keystrokes("tab down down down");
+        window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
+        assert_eq!(storage.preferences().unwrap().section, Section::Words);
+        assert_eq!(cx.window_title().as_deref(), Some("ユーザー辞書"));
+        cx.dispatch_action(ShowAbout);
+        window.read_with(cx, |window, _| assert_eq!(window.section, Section::About));
+    }
+
+    #[gpui::test]
+    fn undoes_changes_from_the_menu(cx: &mut TestAppContext) {
+        let (_directory, storage, window, cx) = open(Section::Words, cx);
+        let words = || storage.user_dictionary().unwrap().words().len();
+        let is_available = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.is_action_available(&Undo, cx))
+        };
+        assert!(!is_available(cx));
+        // 分類の一覧の次に、読みと単語の入力欄がある。
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_input("そら");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("空");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(words(), 1);
+        assert!(is_available(cx));
+        cx.dispatch_action(Undo);
+        assert_eq!(words(), 0);
+        assert!(!is_available(cx));
+        cx.simulate_keystrokes("shift-cmd-z");
+        assert_eq!(words(), 1);
+        window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
     }
 
     #[gpui::test]

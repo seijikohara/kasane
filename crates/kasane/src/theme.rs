@@ -69,7 +69,7 @@ impl Theme {
 
     /// 面と部品の境界と、補足の文字を見分けやすくする。
     #[must_use]
-    pub fn with_increased_contrast(self) -> Self {
+    pub const fn with_increased_contrast(self) -> Self {
         Self {
             border: self.control_border,
             control_border: self.text,
@@ -144,17 +144,13 @@ impl ActiveTheme for App {
 /// ウィンドウの最上位のビューが呼び出す。
 pub fn follow_appearance<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Subscription {
     cx.observe_window_appearance(window, |_, window, cx| {
-        apply(window.appearance(), cx);
+        refresh(window.appearance(), cx);
     })
 }
 
 /// 現在の macOS の設定を、配色に反映する。GPUI は、「コントラストを上げる」の変更を
 /// 通知しない。
-pub fn refresh(cx: &mut App) {
-    apply(cx.window_appearance(), cx);
-}
-
-fn apply(appearance: WindowAppearance, cx: &mut App) {
+pub fn refresh(appearance: WindowAppearance, cx: &mut App) {
     let theme = Theme::for_appearance(appearance, accessibility::increases_contrast());
     if *cx.theme() != theme {
         cx.set_global(theme);
@@ -221,6 +217,7 @@ mod tests {
                 (theme.text_muted, theme.sidebar),
                 (theme.text, theme.control),
                 (theme.text, theme.selection),
+                (theme.on_accent_muted, theme.accent),
                 (theme.on_accent, theme.accent),
                 (theme.on_accent_muted, theme.accent),
                 (theme.critical, theme.surface),

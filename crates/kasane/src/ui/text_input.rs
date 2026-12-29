@@ -22,6 +22,8 @@ use crate::{
 
 const KEY_CONTEXT: &str = "TextInput";
 const CARET_WIDTH: Pixels = px(1.5);
+/// 取り消せる変更の数の上限。
+const MAX_UNDO_STEPS: usize = 100;
 
 actions!(
     text_input,
@@ -50,6 +52,12 @@ actions!(
         Cut,
         /// 選択範囲をコピーする。
         Copy,
+        /// 直前の変更を取り消す。
+        Undo,
+        /// 取り消した変更をやり直す。
+        Redo,
+        /// 入力を終える。
+        Submit,
     ]
 );
 
@@ -71,12 +79,27 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, context),
         KeyBinding::new("cmd-x", Cut, context),
         KeyBinding::new("cmd-c", Copy, context),
+        KeyBinding::new("enter", Submit, context),
+        // 入力欄に取り消す変更がない場合は、画面が処理する。
+        KeyBinding::new("cmd-z", Undo, None),
+        KeyBinding::new("shift-cmd-z", Redo, None),
     ]);
 }
 
 /// 文字列の変更を通知する。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextChanged;
+
+/// Return キーを押して、入力を終えたことを通知する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSubmitted;
+
+/// 変更の前後の内容。
+#[derive(Clone, Debug)]
+struct Snapshot {
+    content: SharedString,
+    selected_range: Range<usize>,
+}
 
 /// 入力欄の状態。
 #[derive(Debug)]
@@ -94,9 +117,14 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// 続けて入力した文字列の末尾。続く入力を、1 回の変更として取り消す。
+    typing_end: Option<usize>,
 }
 
 impl EventEmitter<TextChanged> for TextInput {}
+impl EventEmitter<TextSubmitted> for TextInput {}
 
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -123,6 +151,9 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing_end: None,
         }
     }
 
@@ -141,16 +172,77 @@ impl TextInput {
         &self.content
     }
 
+    /// 文字列を置き換える。置き換える前の内容には戻せない。
+    pub fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
+        self.replace(0..self.content.len(), text, window, cx);
+        self.undo.clear();
+        self.redo.clear();
+        self.typing_end = None;
+    }
+
     /// 文字列を消去する。
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
         self.replace(0..self.content.len(), "", window, cx);
+        self.marked_range = None;
     }
 
     /// すべての文字を選択する。
     pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx);
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_none()
+            && let Some(snapshot) = self.undo.pop()
+        {
+            let current = self.restore(snapshot, window, cx);
+            self.redo.push(current);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_none()
+            && let Some(snapshot) = self.redo.pop()
+        {
+            let current = self.restore(snapshot, window, cx);
+            self.undo.push(current);
+        }
+    }
+
+    /// 内容を戻し、戻す前の内容を返す。
+    fn restore(&mut self, snapshot: Snapshot, window: &Window, cx: &mut Context<Self>) -> Snapshot {
+        let current = self.snapshot();
+        self.content = snapshot.content;
+        self.selected_range = snapshot.selected_range;
+        self.selection_reversed = false;
+        self.typing_end = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(TextChanged);
+        cx.notify();
+        current
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            content: self.content.clone(),
+            selected_range: self.selected_range.clone(),
+        }
+    }
+
+    /// 変更の前の内容を記録する。未確定の間の変更と、続けて入力した文字は、1 回の変更として
+    /// 扱う。
+    fn record(&mut self, range: &Range<usize>) {
+        let is_typing = range.is_empty() && self.typing_end == Some(range.start);
+        if self.marked_range.is_some() || is_typing {
+            return;
+        }
+        self.undo.push(self.snapshot());
+        if self.undo.len() > MAX_UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
@@ -344,10 +436,15 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         let has_changed = self.content[range.clone()] != *new_text;
+        self.record(&range);
         let mut content = self.content.to_string();
         content.replace_range(range.clone(), new_text);
         self.content = content.into();
         let end = range.start + new_text.len();
+        self.typing_end = (range.is_empty() && !new_text.is_empty()).then_some(end);
+        // 入力を取り消して元に戻った場合は、変更として残さない。
+        self.undo
+            .pop_if(|snapshot| snapshot.content == self.content);
         self.selected_range = end..end;
         self.selection_reversed = false;
         window.notify_text_input_changed(&self.focus_handle);
@@ -419,8 +516,8 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         let range = self.replaced_range(range_utf16);
-        self.marked_range = None;
         self.replace(range, new_text, window, cx);
+        self.marked_range = None;
     }
 
     fn replace_and_mark_text_in_range(
@@ -484,6 +581,7 @@ impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, focus_ring) = (theme.text_muted, theme.focus_ring);
+        let is_composing = self.marked_range.is_some();
         div()
             .id("text-input")
             .role(if self.icon.is_some() {
@@ -515,6 +613,14 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(TextSubmitted)))
+            // 取り消す変更がない場合は、画面の操作の取り消しに任せる。
+            .when(is_composing || !self.undo.is_empty(), |this| {
+                this.on_action(cx.listener(Self::undo))
+            })
+            .when(is_composing || !self.redo.is_empty(), |this| {
+                this.on_action(cx.listener(Self::redo))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -528,7 +634,7 @@ impl Render for TextInput {
             .rounded(px(6.))
             .bg(theme.control)
             .border_1()
-            .border_color(gpui::transparent_black())
+            .border_color(theme.control_border)
             .focus(move |style| style.border_color(focus_ring))
             .children(self.icon.map(|name| icon(name, muted)))
             .child(
@@ -730,6 +836,48 @@ mod tests {
         cx.simulate_input("rustc");
         cx.simulate_keystrokes("cmd-a cmd-x cmd-v cmd-v");
         input.read_with(cx, |input, _| assert_eq!(input.text(), "rustcrustc"));
+    }
+
+    #[gpui::test]
+    fn undoes_and_redoes_changes(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx);
+        let text =
+            |cx: &mut VisualTestContext| input.read_with(cx, |input, _| input.text().to_owned());
+        cx.simulate_input("safari");
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("x");
+        assert_eq!(text(cx), "safarx");
+        // 続けて入力した文字は、まとめて取り消す。
+        for expected in ["safar", "safari", "", ""] {
+            cx.simulate_keystrokes("cmd-z");
+            assert_eq!(text(cx), expected);
+        }
+        cx.simulate_keystrokes("shift-cmd-z shift-cmd-z");
+        assert_eq!(text(cx), "safar");
+        cx.simulate_input("y");
+        cx.simulate_keystrokes("shift-cmd-z");
+        assert_eq!(text(cx), "safary");
+    }
+
+    #[gpui::test]
+    fn undoes_a_composition_at_once(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx);
+        input.update_in(cx, |input, window, cx| {
+            for text in ["に", "にほ", "にほん"] {
+                input.replace_and_mark_text_in_range(None, text, None, window, cx);
+            }
+            input.undo(&Undo, window, cx);
+            assert_eq!(input.text(), "にほん");
+            input.replace_text_in_range(None, "日本", window, cx);
+            input.undo(&Undo, window, cx);
+            assert_eq!(input.text(), "");
+
+            input.replace_and_mark_text_in_range(None, "か", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "", None, window, cx);
+            assert!(input.undo.is_empty());
+            input.set_text("重", window, cx);
+            assert!(input.undo.is_empty());
+        });
     }
 
     #[gpui::test]

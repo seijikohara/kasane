@@ -100,10 +100,18 @@ impl Host {
     ) -> Result<Self> {
         let converter = Arc::new(Converter::new(resources.dictionary()?));
         let model = resources.directory.join(MODEL_FILE);
+        let status = storage.clone();
         let worker = Worker::spawn(
             converter.clone(),
             LIMITS,
-            Box::new(move || Ok(Box::new(Zenz::load(&model)?))),
+            Box::new(move || {
+                let loaded = Zenz::load(&model);
+                let error = loaded.as_ref().err().map(ToString::to_string);
+                if let Err(error) = status.set_model_error(error.as_deref()) {
+                    log::warn!("言語モデルの状態を保存できない: {error}");
+                }
+                Ok(Box::new(loaded?))
+            }),
             on_complete,
         )?;
         let host = Self {
@@ -262,9 +270,37 @@ impl HistorySave {
 
 #[cfg(test)]
 mod tests {
-    use kasane_engine::{converter::Segment, dictionary::builder::DictionaryBuilder};
+    use std::{fs, thread, time::Instant};
+
+    use kasane_engine::{
+        converter::Segment,
+        dictionary::builder::DictionaryBuilder,
+        session::{Key, KeyEvent},
+    };
 
     use super::*;
+
+    #[test]
+    fn records_that_the_model_is_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let dictionary = DictionaryBuilder::new(1).build().unwrap();
+        fs::write(directory.path().join(DICTIONARY_FILE), dictionary).unwrap();
+        let resources = Resources {
+            directory: directory.path().to_owned(),
+        };
+        let storage = Storage::new(directory.path().join("Kasane"));
+        let host = Host::new(&resources, storage.clone(), |_| {}).unwrap();
+        let (_, mut session) = host.session();
+        for key in "kasane".chars() {
+            let _ = session.handle(KeyEvent::new(Key::Character(key)));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !storage.has_model_error() {
+            assert!(Instant::now() < deadline, "失敗を記録しない");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!host.is_model_ready());
+    }
 
     #[test]
     fn keeps_changes_of_both_processes() {
@@ -289,7 +325,7 @@ mod tests {
         // 入力メソッドの学習を保存する前に、設定画面が別の記録を削除する。
         learn("せっけい", "設計");
         storage
-            .change_history(|history| history.remove("あい", "藍"))
+            .change_history(|history| drop(history.remove("あい", "藍")))
             .unwrap();
         save();
         let history = storage.history().unwrap();

@@ -145,19 +145,31 @@ impl History {
         self.entries.values().flatten()
     }
 
-    /// 1 件を削除する。
-    pub fn remove(&mut self, reading: &str, surface: &str) {
-        let Some(entries) = self.entries.get_mut(reading) else {
-            return;
-        };
-        let removed = entries.extract_if(.., |entry| entry.surface == surface);
-        if removed.last().is_some_and(|entry| entry.is_saved) {
+    /// 1 件を削除し、削除した記録を返す。
+    pub fn remove(&mut self, reading: &str, surface: &str) -> Option<HistoryEntry> {
+        let entries = self.entries.get_mut(reading)?;
+        let removed = entries
+            .extract_if(.., |entry| entry.surface == surface)
+            .last();
+        if removed.as_ref().is_some_and(|entry| entry.is_saved) {
             self.removed
                 .insert((reading.to_owned(), surface.to_owned()));
         }
         if entries.is_empty() {
             self.entries.remove(reading);
         }
+        removed
+    }
+
+    /// 削除した記録を元に戻す。同じ読みと表記の記録がある場合は、変更しない。
+    pub fn restore(&mut self, entry: HistoryEntry) {
+        if self.find_mut(&entry.reading, &entry.surface).is_some() {
+            return;
+        }
+        let key = (entry.reading.clone(), entry.surface.clone());
+        // 削除をファイルに書き込む前は、記録がファイルに残っている。
+        let is_saved = self.removed.remove(&key);
+        self.insert(HistoryEntry { is_saved, ..entry });
     }
 
     fn find_mut(&mut self, reading: &str, surface: &str) -> Option<&mut HistoryEntry> {
@@ -385,6 +397,23 @@ mod tests {
         let [lecture, park] =
             ["講演", "公園"].map(|surface| cost(&history, "こうえん", surface, NOW + 1));
         assert!(park < lecture);
+    }
+
+    #[test]
+    fn restores_a_removed_entry() {
+        let mut saved = History::default();
+        saved.observe(&observation("こうえん", "講演", true), NOW);
+        let text = saved.to_json_lines();
+        let mut history = History::from_json_lines(&text);
+        let entry = history.remove("こうえん", "講演").unwrap();
+        assert_eq!(history.remove("こうえん", "講演"), None);
+
+        history.restore(entry.clone());
+        history.restore(entry);
+        assert_eq!(history.to_json_lines(), text);
+        // 復元した記録は、ファイルの内容を統合しても消えない。
+        history.merge(History::from_json_lines(&text));
+        assert_eq!(history.len(), 1);
     }
 
     #[test]

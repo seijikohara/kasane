@@ -103,6 +103,29 @@ const HALF_WIDTH_KATAKANA: &[(char, &str)] = &[
     ('ポ', "ﾎﾟ"),
 ];
 
+/// 漢字かどうかを返す。「々」「〆」「〇」を含む。
+///
+/// ```
+/// use kasane_engine::kana::is_kanji;
+///
+/// assert!("重々".chars().all(is_kanji));
+/// assert!(!"かさねー2a".chars().any(is_kanji));
+/// ```
+#[must_use]
+pub const fn is_kanji(character: char) -> bool {
+    matches!(
+        character,
+        '々'..='〇'
+            // 拡張 A と、基本の範囲。
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            // 互換漢字。
+            | '\u{F900}'..='\u{FAFF}'
+            // 拡張 B 以降。
+            | '\u{20000}'..='\u{3FFFF}'
+    )
+}
+
 /// ひらがなをカタカナへ変換する。他の文字は変わらない。
 ///
 /// ```

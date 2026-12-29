@@ -134,6 +134,8 @@ impl Zenz {
     ///
     /// ファイルを読み込めない場合と、GPU を使えない場合にエラーを返す。
     pub fn load(path: &Path) -> Result<Self, ZenzError> {
+        // llama-cpp-2 は、デバッグビルドでファイルがない時に異常終了する。
+        std::fs::metadata(path).map_err(|error| ZenzError::Model(error.to_string()))?;
         let backend = backend()?;
         let mut parameters = pin!(
             LlamaModelParams::default()

@@ -114,7 +114,8 @@ impl PanelWindow {
     /// `line` の近くに内容を表示する。`level` は、入力先のウィンドウの重なりの順序である。
     pub(super) fn show(&self, panel: &Panel, size: CandidateSize, line: Line, level: isize) {
         if !self.window.isVisible() {
-            self.app.update(theme::refresh);
+            self.app
+                .update(|cx| theme::refresh(cx.window_appearance(), cx));
         }
         let Some(layout) = self.update(panel, size) else {
             return;

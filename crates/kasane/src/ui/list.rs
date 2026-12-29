@@ -1,0 +1,223 @@
+//! 行を選択できる一覧。
+//!
+//! 一覧の全体を、Tab キーで移る 1 つの部品として扱う。行は矢印キーで選ぶ。行の数だけ Tab
+//! キーを押す必要がなく、画面の外にある行にも届く。
+
+use gpui::{
+    AnyElement, Context, Div, ElementId, FocusHandle, Hsla, Keystroke, Pixels, Role,
+    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+};
+
+use crate::{
+    theme::Theme,
+    ui::components::{caption, card, index_for_key},
+};
+
+const ROW_HEIGHT: Pixels = px(34.);
+/// 左の列の幅。
+const LEADING_WIDTH: Pixels = px(170.);
+
+/// 一覧の状態。
+#[derive(Debug)]
+pub struct ListState {
+    /// 一覧の、キーボードの操作の対象。
+    pub focus_handle: FocusHandle,
+    /// スクロールの位置。
+    pub scroll: UniformListScrollHandle,
+    selected: Option<usize>,
+}
+
+/// 選択した行への操作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// 行を開く。
+    Open(usize),
+    /// 行を削除する。
+    Remove(usize),
+}
+
+impl ListState {
+    /// 行を選択していない状態を作る。
+    #[must_use]
+    pub fn new<T: 'static>(cx: &Context<T>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+            selected: None,
+        }
+    }
+
+    /// 選択した行の番号を返す。
+    #[must_use]
+    pub const fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// 行を選択し、画面に表示する。
+    pub fn select(&mut self, index: Option<usize>) {
+        self.selected = index;
+        if let Some(index) = index {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// 行の数が変わった後に、選択を行の範囲に収める。
+    pub fn limit(&mut self, count: usize) {
+        self.selected = self
+            .selected
+            .and_then(|index| Some(index.min(count.checked_sub(1)?)));
+    }
+
+    /// 選択を移すキーを処理する。行への操作を表すキーでは、操作を返す。
+    pub fn handle_key(&mut self, keystroke: &Keystroke, count: usize) -> Option<Command> {
+        if let Some(index) = index_for_key(keystroke, self.selected, count) {
+            self.select(Some(index));
+            return None;
+        }
+        let index = self.selected.filter(|&index| index < count)?;
+        if keystroke.modifiers.modified() {
+            return None;
+        }
+        match keystroke.key.as_str() {
+            "enter" => Some(Command::Open(index)),
+            "backspace" | "delete" => Some(Command::Remove(index)),
+            _ => None,
+        }
+    }
+
+    /// 一覧の枠を作る。
+    #[must_use]
+    pub fn frame(&self, label: &'static str, theme: &Theme) -> Stateful<Div> {
+        let focus_ring = theme.focus_ring;
+        card(theme)
+            .id(label)
+            .role(Role::ListBox)
+            .aria_label(label)
+            .track_focus(&self.focus_handle)
+            .focus_visible(move |style| style.border_color(focus_ring))
+            .flex_1()
+            .min_h_0()
+            .p_1()
+            .overflow_hidden()
+    }
+}
+
+/// 一覧の行。
+#[derive(Debug)]
+pub struct Row {
+    /// 行の番号。
+    pub index: usize,
+    /// 行の総数。
+    pub count: usize,
+    /// 左の列の文字列。
+    pub leading: SharedString,
+    /// 主な文字列。
+    pub text: SharedString,
+    /// 右の列の補足。
+    pub note: SharedString,
+}
+
+impl Row {
+    /// 行を作る。`buttons` は、アイコンの色を受け取り、右端のボタンを返す。
+    pub fn render(
+        self,
+        list: &ListState,
+        window: &Window,
+        theme: &Theme,
+        buttons: impl FnOnce(Option<Hsla>) -> Vec<AnyElement>,
+    ) -> Stateful<Div> {
+        let is_selected = list.selected == Some(self.index);
+        // macOS の一覧と同じく、キーボードの操作の対象である時だけ、選択を強調する。
+        let is_emphasized = is_selected && list.focus_handle.is_focused(window);
+        let (text, muted) = if is_emphasized {
+            (theme.on_accent, theme.on_accent_muted)
+        } else if is_selected {
+            (theme.text, theme.text)
+        } else {
+            (theme.text, theme.text_muted)
+        };
+        let label = format!("{}、{}、{}", self.leading, self.text, self.note);
+        div()
+            .id(ElementId::from(("row", self.index)))
+            .role(Role::ListBoxOption)
+            .aria_label(label)
+            .aria_selected(is_selected)
+            .aria_position_in_set(self.index + 1)
+            .aria_size_of_set(self.count)
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .h(ROW_HEIGHT)
+            .pl_3()
+            .pr_1()
+            .rounded(px(6.))
+            .text_color(text)
+            .map(|this| {
+                if is_emphasized {
+                    this.aria_active_descendant().bg(theme.accent)
+                } else if is_selected {
+                    this.aria_active_descendant().bg(theme.selection)
+                } else {
+                    let hover = theme.hover;
+                    this.hover(move |style| style.bg(hover))
+                }
+            })
+            .child(
+                div()
+                    .w(LEADING_WIDTH)
+                    .flex_none()
+                    .truncate()
+                    .text_color(muted)
+                    .child(self.leading),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(self.text))
+            .child(caption(theme).text_color(muted).child(self.note))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .children(buttons(is_emphasized.then_some(theme.on_accent))),
+            )
+    }
+}
+
+/// 一覧に行がない時の説明を作る。
+#[must_use]
+pub fn empty_message(text: &'static str, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .text_color(theme.text_muted)
+        .child(gpui::text!(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn keys_select_and_operate_rows(cx: &mut TestAppContext) {
+        let list = cx.new(|cx| ListState::new(cx));
+        list.update(cx, |list, _| {
+            let mut press = |key: &'static str| {
+                let command = list.handle_key(&Keystroke::parse(key).unwrap(), 3);
+                (list.selected(), command)
+            };
+            assert_eq!(press("backspace"), (None, None));
+            assert_eq!(press("down"), (Some(0), None));
+            assert_eq!(press("down"), (Some(1), None));
+            assert_eq!(press("enter"), (Some(1), Some(Command::Open(1))));
+            assert_eq!(press("backspace"), (Some(1), Some(Command::Remove(1))));
+            assert_eq!(press("end"), (Some(2), None));
+            list.limit(2);
+            assert_eq!(list.selected(), Some(1));
+            list.limit(0);
+            assert_eq!(list.selected(), None);
+        });
+    }
+}

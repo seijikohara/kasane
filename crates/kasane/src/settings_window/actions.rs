@@ -2,6 +2,7 @@
 
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
+use super::word_list::FORM_CONTEXT;
 use crate::ui::text_input;
 
 /// 設定画面のキーの割り当てが有効な範囲。
@@ -10,6 +11,8 @@ pub(super) const WINDOW_CONTEXT: &str = "Settings";
 actions!(
     settings,
     [
+        /// アプリの版とライセンスを表示する。
+        ShowAbout,
         /// アプリを終了する。
         Quit,
         /// アプリのウィンドウを隠す。
@@ -26,6 +29,8 @@ actions!(
         FocusNextControl,
         /// 前の部品を、キーボードの操作の対象にする。
         FocusPreviousControl,
+        /// 単語の編集をやめる。
+        Cancel,
     ]
 );
 
@@ -47,9 +52,12 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, window),
         KeyBinding::new("tab", FocusNextControl, window),
         KeyBinding::new("shift-tab", FocusPreviousControl, window),
+        KeyBinding::new("escape", Cancel, Some(FORM_CONTEXT)),
     ]);
     cx.set_menus([
         Menu::new("Kasane").items([
+            MenuItem::action("Kasane について", ShowAbout),
+            MenuItem::separator(),
             MenuItem::os_submenu("サービス", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Kasane を隠す", Hide),
@@ -59,6 +67,9 @@ pub(super) fn init(cx: &mut App) {
             MenuItem::action("設定画面を終了", Quit),
         ]),
         Menu::new("編集").items([
+            MenuItem::os_action("取り消す", text_input::Undo, OsAction::Undo),
+            MenuItem::os_action("やり直す", text_input::Redo, OsAction::Redo),
+            MenuItem::separator(),
             MenuItem::os_action("カット", text_input::Cut, OsAction::Cut),
             MenuItem::os_action("コピー", text_input::Copy, OsAction::Copy),
             MenuItem::os_action("ペースト", text_input::Paste, OsAction::Paste),

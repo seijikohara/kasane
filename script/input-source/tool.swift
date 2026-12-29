@@ -151,13 +151,15 @@ let letters: [CGKeyCode] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ]
 
-/// 直前に押したキーの修飾を引き継がない、イベントの発生元。システムの状態を使うと、矢印キーの
-/// Fn の修飾が次のキーに残り、「e」が絵文字の画面を開く Fn+E になる。
-let keyboard = CGEventSource(stateID: .privateState)
-
 let modifiers: [String: CGEventFlags] = ["control": .maskControl, "shift": .maskShift]
 
+/// キーを押して離す。
+///
+/// イベントの発生元は、直前に送ったキーの修飾を次のキーに引き継ぐ。矢印キーの Fn が残ると「e」が
+/// 絵文字の画面を開く Fn+E になり、⌃⌫ の Control が残ると F10 が ⌃F10 になる。修飾を残さない
+/// ため、システムの状態と分けた発生元をキーごとに作る。
 func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
+    let keyboard = CGEventSource(stateID: .privateState)
     for isDown in [true, false] {
         let event = CGEvent(keyboardEventSource: keyboard, virtualKey: code, keyDown: isDown)
         if !flags.isEmpty { event?.flags = flags }

@@ -29,7 +29,7 @@ readonly sentence="kyouhaiitenkidesu"
 readonly converted="今日はいい天気です"
 
 # キーコード
-readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 f10_key=109
+readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 f10_key=109 quote_key=39
 
 cd "$(dirname "$0")/.."
 tool="$(mktemp -d)/tool"
@@ -229,7 +229,11 @@ capture reconversion
 expect "変換し直した後に改行する" 日本語⏎ "$tool" text TextEdit
 "$tool" type google
 "$tool" key "$return_key" "control+$delete_key" "$f10_key"
-expect "読みに戻してから英字に変える" 日本語⏎google "$tool" text TextEdit
+expect "読みに戻してから F10 で英字に変える" 日本語⏎google "$tool" text TextEdit
+"$tool" key "$return_key" "control+$delete_key"
+expect "英字を読みに戻す" 日本語⏎ごおｇぇ "$tool" text TextEdit
+"$tool" key "control+$quote_key"
+expect "読みに戻してから ⌃' で英字に変える" 日本語⏎google "$tool" text TextEdit
 "$tool" key "$return_key"
 
 echo "== 縦書き"

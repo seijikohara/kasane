@@ -76,7 +76,7 @@ fn translate(raw: RawKey<'_>) -> Input {
 }
 
 /// 文字を入力しないキーを返す。
-fn special_key(code: u16) -> Option<Key> {
+const fn special_key(code: u16) -> Option<Key> {
     Some(match code {
         0x24 | 0x4C => Key::Enter,
         0x30 => Key::Tab,

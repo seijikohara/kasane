@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, reason = "失敗した時にテストを終える")]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
@@ -23,8 +23,8 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
 use objc2_foundation::{
-    MainThreadMarker, NSAttributedString, NSDictionary, NSNotFound, NSObject, NSPoint, NSRange,
-    NSRect, NSSize, NSString,
+    MainThreadMarker, NSAttributedString, NSDictionary, NSNotFound, NSNumber, NSObject, NSPoint,
+    NSRange, NSRect, NSSize, NSString, ns_string,
 };
 
 /// 人が続けて入力する間隔。
@@ -42,7 +42,11 @@ const INPUT_MODE_TAG: isize = 0x696D_696D;
 struct TextField {
     text: RefCell<String>,
     marked: RefCell<String>,
+    /// 未確定の文字列の、文節ごとの下線の太さ。
+    underlines: RefCell<Vec<(String, isize)>>,
     mode: RefCell<String>,
+    /// 縦書きの入力欄かどうか。
+    is_vertical: Cell<bool>,
 }
 
 define_class!(
@@ -62,6 +66,7 @@ define_class!(
         #[unsafe(method(setMarkedText:selectionRange:replacementRange:))]
         fn set_marked_text(&self, text: &NSAttributedString, _cursor: NSRange, _range: NSRange) {
             *self.ivars().marked.borrow_mut() = text.string().to_string();
+            *self.ivars().underlines.borrow_mut() = underlines(text);
         }
 
         #[unsafe(method(selectedRange))]
@@ -86,15 +91,21 @@ define_class!(
         }
 
         #[unsafe(method_id(attributesForCharacterIndex:lineHeightRectangle:))]
-        fn attributes(&self, index: usize, rect: *mut NSRect) -> Retained<NSDictionary> {
+        fn attributes(&self, index: usize, rect: *mut NSRect) -> Retained<NSDictionary<NSString, NSNumber>> {
+            let is_vertical = self.ivars().is_vertical.get();
+            let distance = 16. * index as f64;
             // SAFETY: 呼び出し側は、有効なポインタを渡す。
             unsafe {
-                *rect = NSRect::new(
-                    NSPoint::new(200. + 16. * index as f64, 500.),
-                    NSSize::new(1., 20.),
-                );
+                *rect = if is_vertical {
+                    NSRect::new(NSPoint::new(600., 500. - distance), NSSize::new(20., 1.))
+                } else {
+                    NSRect::new(NSPoint::new(200. + distance, 500.), NSSize::new(1., 20.))
+                };
             }
-            NSDictionary::new()
+            NSDictionary::from_retained_objects(
+                &[ns_string!("IMKTextOrientation")],
+                &[NSNumber::new_bool(!is_vertical)],
+            )
         }
 
         #[unsafe(method(windowLevel))]
@@ -123,6 +134,24 @@ impl Client {
     fn length(&self) -> usize {
         self.ivars().text.borrow().encode_utf16().count()
     }
+}
+
+/// 文節ごとの文字列と、下線の太さを返す。
+fn underlines(text: &NSAttributedString) -> Vec<(String, isize)> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < text.length() {
+        let mut range = NSRange::new(0, 0);
+        // SAFETY: 位置は文字列の中にある。`range` は、呼び出しの間、有効である。
+        let attributes = unsafe { text.attributesAtIndex_effectiveRange(start, &raw mut range) };
+        let style = attributes
+            .objectForKey(ns_string!("NSUnderline"))
+            .and_then(|style| style.downcast::<NSNumber>().ok())
+            .map_or(0, |style| style.as_isize());
+        runs.push((text.string().substringWithRange(range).to_string(), style));
+        start = range.location + range.length;
+    }
+    runs
 }
 
 /// 1 つの入力欄。
@@ -203,6 +232,7 @@ impl Field {
 const SPACE: u16 = 0x31;
 const ENTER: u16 = 0x24;
 const ESCAPE: u16 = 0x35;
+const RIGHT: u16 = 0x7C;
 const EISU: u16 = 0x66;
 const KANA: u16 = 0x68;
 
@@ -247,6 +277,48 @@ async fn shows_candidates(cx: &AsyncApp) -> Vec<Duration> {
     field.commit();
     assert!(panel().is_none(), "確定した後の候補ウィンドウ");
     field.responses
+}
+
+/// 縦書きの入力欄では、行の左に候補を表示する。
+async fn shows_candidates_beside_a_vertical_line(cx: &AsyncApp) {
+    let mut field = Field::new(cx);
+    field.client.ivars().is_vertical.set(true);
+    field.type_text("kisha").await;
+    field.type_text("  ").await;
+    let frame = panel().expect("候補ウィンドウがない").frame();
+    assert!(
+        frame.origin.x + frame.size.width <= 600.,
+        "行を隠す: {frame:?}"
+    );
+    field.commit();
+}
+
+/// 変換の対象の文節だけを、太い下線で示す。
+async fn underlines_the_focused_segment(cx: &AsyncApp) {
+    const THIN: isize = 1;
+    const THICK: isize = 2;
+    let mut field = Field::new(cx);
+    field.type_text("kyouhatennkigaii").await;
+    field.wait(SETTLE_TIME).await;
+    let styles = |field: &Field| -> Vec<isize> {
+        let runs = field.client.ivars().underlines.borrow();
+        runs.iter().map(|&(_, style)| style).collect()
+    };
+    assert!(
+        styles(&field).iter().all(|&style| style == THIN),
+        "入力中の下線"
+    );
+
+    field.press_key(SPACE).await;
+    let first = styles(&field);
+    assert!(first.len() > 1, "文節が 1 つしかない");
+    assert_eq!(first[0], THICK);
+    assert!(first[1..].iter().all(|&style| style == THIN));
+
+    field.press_key(RIGHT).await;
+    let second = styles(&field);
+    assert_eq!(second[..2], [THIN, THICK]);
+    field.commit();
 }
 
 async fn switches_modes(cx: &AsyncApp) {
@@ -302,6 +374,8 @@ fn main() {
 
             let mut responses = converts_while_typing(cx).await;
             responses.extend(shows_candidates(cx).await);
+            underlines_the_focused_segment(cx).await;
+            shows_candidates_beside_a_vertical_line(cx).await;
             switches_modes(cx).await;
             report(responses);
             cx.update(|cx| cx.quit());

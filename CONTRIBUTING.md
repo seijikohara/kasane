@@ -113,10 +113,11 @@ Rust のコードは、次の公式の指針に従う。
 | [Clippy](https://doc.rust-lang.org/clippy/) の `all` と `pedantic` | `cargo clippy` |
 | [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) | レビュー |
 
-crate を crates.io に公開しないため、API Guidelines の次の項目には従わない。
+変換エンジンの公開するモジュールには、使い方の例を付ける。例は `cargo test` がテストとして実行する。
+番号のように、整数で表す値には専用の型を作る。
 
-- すべての公開の項目に例を付ける(C-EXAMPLE)。例は、crate の文書と、使い方を名前から判断できない関数に付ける。
-- 品詞の番号と依頼の番号に、専用の型を使う(C-NEWTYPE)。
+Clippy の `nursery` は開発中の lint であるため、有効な lint だけを `Cargo.toml` で選ぶ。
+`redundant_pub_crate` は、rustc の `unreachable_pub` と逆の書き方を求めるため、使わない。
 
 `unsafe` は、macOS の API を呼び出す `crates/kasane` だけで使う。ほかの crate は `#![forbid(unsafe_code)]` を指定する。
 入力メソッドが異常終了すると、入力中の文字列が失われる。キー入力、設定、辞書、学習履歴の内容によらず、panic しないコードを書く。

@@ -20,6 +20,7 @@ use objc2_input_method_kit::IMKServer;
 
 use self::{controller::Controller, panel_window::PanelWindow, server::Server};
 use crate::{
+    accessibility,
     host::{Host, Resources},
     input_source,
     storage::Storage,
@@ -89,14 +90,18 @@ fn start(
     on_ready: impl FnOnce(&mut AsyncApp) + 'static,
     cx: &mut App,
 ) {
-    cx.set_global(Theme::for_appearance(cx.window_appearance()));
+    cx.set_global(Theme::for_appearance(
+        cx.window_appearance(),
+        accessibility::increases_contrast(),
+    ));
     Server::install(host, cx.to_async());
 
     cx.spawn(async move |cx| {
-        // クリックの処理は、アプリの状態の更新の中で呼び出される。候補の選択を、更新の後に
+        // マウスの操作の処理は、アプリの状態の更新の中で呼び出される。候補の選択を、更新の後に
         // 行う。
-        let panel = PanelWindow::open(cx.clone(), |index, cx| {
-            cx.spawn(async move |_| controller::choose(index)).detach();
+        let panel = PanelWindow::open(cx.clone(), |action, cx| {
+            cx.spawn(async move |_| controller::perform(action))
+                .detach();
         })
         .await;
         match panel {

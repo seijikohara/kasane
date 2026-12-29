@@ -14,7 +14,7 @@ use kasane_engine::{
     converter::{Converter, Effort},
     dictionary::Dictionary,
     session::{Session, Settings},
-    worker::{Completion, Limits, ModelBackend, Worker},
+    worker::{BackendId, Completion, Limits, ModelBackend, Worker},
 };
 use kasane_neural::Zenz;
 use memmap2::Mmap;
@@ -65,6 +65,13 @@ impl Resources {
     }
 }
 
+/// 言語モデルの状態を、設定画面のために記録する。
+fn record_model_error(storage: &Storage, error: Option<&str>) {
+    if let Err(error) = storage.set_model_error(error) {
+        log::warn!("言語モデルの状態を保存できない: {error}");
+    }
+}
+
 /// 読み込んだ、または書き込んだファイルの時刻。
 #[derive(Debug, Default)]
 struct Synced {
@@ -100,10 +107,18 @@ impl Host {
     ) -> Result<Self> {
         let converter = Arc::new(Converter::new(resources.dictionary()?));
         let model = resources.directory.join(MODEL_FILE);
+        // 前回の失敗は、アプリの更新で直っていることがある。
+        record_model_error(&storage, None);
+        let status = storage.clone();
         let worker = Worker::spawn(
             converter.clone(),
             LIMITS,
-            Box::new(move || Ok(Box::new(Zenz::load(&model)?))),
+            Box::new(move || {
+                let loaded = Zenz::load(&model);
+                let error = loaded.as_ref().err().map(ToString::to_string);
+                record_model_error(&status, error.as_deref());
+                Ok(Box::new(loaded?))
+            }),
             on_complete,
         )?;
         let host = Self {
@@ -129,7 +144,7 @@ impl Host {
     }
 
     /// 1 つの入力欄の状態を作る。
-    pub fn session(&self) -> (u64, Session<ModelBackend>) {
+    pub fn session(&self) -> (BackendId, Session<ModelBackend>) {
         let backend = self.worker.backend();
         let id = backend.id();
         let settings = self.preferences.borrow().input;
@@ -262,9 +277,39 @@ impl HistorySave {
 
 #[cfg(test)]
 mod tests {
-    use kasane_engine::{converter::Segment, dictionary::builder::DictionaryBuilder};
+    use std::{fs, thread, time::Instant};
+
+    use kasane_engine::{
+        converter::Segment,
+        dictionary::builder::DictionaryBuilder,
+        session::{Key, KeyEvent},
+    };
 
     use super::*;
+
+    #[test]
+    fn records_that_the_model_is_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let dictionary = DictionaryBuilder::new(1).build().unwrap();
+        fs::write(directory.path().join(DICTIONARY_FILE), dictionary).unwrap();
+        let resources = Resources {
+            directory: directory.path().to_owned(),
+        };
+        let storage = Storage::new(directory.path().join("Kasane"));
+        storage.set_model_error(Some("前回の失敗")).unwrap();
+        let host = Host::new(&resources, storage.clone(), |_| {}).unwrap();
+        assert!(!storage.has_model_error());
+        let (_, mut session) = host.session();
+        for key in "kasane".chars() {
+            let _ = session.handle(KeyEvent::new(Key::Character(key)));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !storage.has_model_error() {
+            assert!(Instant::now() < deadline, "失敗を記録しない");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!host.is_model_ready());
+    }
 
     #[test]
     fn keeps_changes_of_both_processes() {
@@ -289,7 +334,7 @@ mod tests {
         // 入力メソッドの学習を保存する前に、設定画面が別の記録を削除する。
         learn("せっけい", "設計");
         storage
-            .change_history(|history| history.remove("あい", "藍"))
+            .change_history(|history| drop(history.remove("あい", "藍")))
             .unwrap();
         save();
         let history = storage.history().unwrap();

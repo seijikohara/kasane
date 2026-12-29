@@ -2,8 +2,22 @@
 //!
 //! [`Composition`] は、入力したキーと、対応するかなの両方を保持する。両方を保持する
 //! ため、入力の後からでも英字表記へ変換できる。
+//!
+//! ```
+//! use kasane_engine::composition::{Composition, TextStyle};
+//!
+//! let mut composition = Composition::new();
+//! for key in "kasane".chars() {
+//!     composition.insert(key);
+//! }
+//! assert_eq!(composition.text(TextStyle::default()), "かさね");
+//! assert_eq!(composition.spelling(), "kasane");
+//!
+//! composition.delete_backward();
+//! assert_eq!(composition.text(TextStyle::default()), "かさ");
+//! ```
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,14 +39,14 @@ pub enum Punctuation {
 }
 
 impl Punctuation {
-    fn comma(self) -> char {
+    const fn comma(self) -> char {
         match self {
             Self::ToutenKuten | Self::ToutenPeriod => '、',
             Self::CommaPeriod | Self::CommaKuten => '，',
         }
     }
 
-    fn period(self) -> char {
+    const fn period(self) -> char {
         match self {
             Self::ToutenKuten | Self::CommaKuten => '。',
             Self::CommaPeriod | Self::ToutenPeriod => '．',
@@ -97,11 +111,12 @@ impl TextStyle {
     }
 }
 
+/// 全角形のブロックと ASCII の符号位置の差。
+const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
+
 /// ASCII の図形文字と円記号を全角へ変換する。他の文字は変わらない。
 #[must_use]
 pub fn full_width(character: char) -> char {
-    /// 全角形のブロックと ASCII の符号位置の差。
-    const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
     match character {
         ' ' => '\u{3000}',
         '¥' => '￥',
@@ -110,8 +125,38 @@ pub fn full_width(character: char) -> char {
     }
 }
 
+/// 全角形の記号、数字、英字を ASCII へ変換する。他の文字は変わらない。
+pub(crate) fn half_width(character: char) -> char {
+    match character {
+        '！'..='～' => {
+            char::from_u32(u32::from(character) - FULL_WIDTH_OFFSET).unwrap_or(character)
+        }
+        _ => character,
+    }
+}
+
+/// [`TextStyle`] による表記の違いを取り除く。文字数は変わらない。
+///
+/// 設定を変えた後の入力と、変える前に登録した読みを照合するために使う。
+pub(crate) fn without_style(text: &str) -> Cow<'_, str> {
+    let fold = |character| match character {
+        '、' => ',',
+        '。' => '.',
+        '〜' => '~',
+        '”' => '"',
+        '’' => '\'',
+        '¥' | '￥' => '\\',
+        _ => half_width(character),
+    };
+    if text.chars().all(|character| fold(character) == character) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().map(fold).collect())
+    }
+}
+
 /// 数字の間で区切りとして働く記号かどうかを返す。
-fn is_number_separator(character: char) -> bool {
+const fn is_number_separator(character: char) -> bool {
     matches!(character, ',' | '.' | '-' | '/' | ':')
 }
 
@@ -150,19 +195,19 @@ impl Composition {
 
     /// 入力した文字が 1 つもない場合に `true` を返す。
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.elements.is_empty() && self.pending.is_empty()
     }
 
     /// 挿入位置が末尾にある場合に `true` を返す。
     #[must_use]
-    pub fn is_cursor_at_end(&self) -> bool {
+    pub const fn is_cursor_at_end(&self) -> bool {
         self.cursor == self.elements.len()
     }
 
     /// 英字入力が続いている場合に `true` を返す。
     #[must_use]
-    pub fn is_latin(&self) -> bool {
+    pub const fn is_latin(&self) -> bool {
         self.is_latin
     }
 
@@ -187,7 +232,7 @@ impl Composition {
     }
 
     /// 英字入力を終える。次の小文字は、ローマ字として扱う。
-    pub fn end_latin(&mut self) {
+    pub const fn end_latin(&mut self) {
         self.is_latin = false;
     }
 
@@ -319,7 +364,7 @@ impl Composition {
 
     /// 読みの文字数を返す。かなに変換できていない綴りを含まない。
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.elements.len()
     }
 
@@ -342,7 +387,7 @@ impl Composition {
         self.end_latin_if_empty();
     }
 
-    fn end_latin_if_empty(&mut self) {
+    const fn end_latin_if_empty(&mut self) {
         if self.is_empty() {
             self.is_latin = false;
         }

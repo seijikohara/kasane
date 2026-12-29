@@ -12,7 +12,10 @@ use kasane_engine::session::Panel;
 use objc2_app_kit::NSEvent;
 use objc2_foundation::{MainThreadMarker, NSRect, NSSize};
 
-use super::{client::Client, panel_window::PanelWindow};
+use super::{
+    client::{Client, Line},
+    panel_window::PanelWindow,
+};
 use crate::host::{Host, SavedHistory};
 
 /// 確定してから学習履歴を保存するまでの時間。続けて確定した内容を、まとめて保存する。
@@ -70,10 +73,12 @@ impl Server {
             Panel::Suggestions { .. } => 0,
         };
         // 位置を返さないアプリでは、ポインタの近くに表示する。
-        let line = client
-            .line_rect(offset, main_thread)
-            .unwrap_or_else(|| NSRect::new(NSEvent::mouseLocation(), FALLBACK_LINE));
-        window.show(panel, line, client.window_level());
+        let line = client.line(offset, main_thread).unwrap_or_else(|| Line {
+            rect: NSRect::new(NSEvent::mouseLocation(), FALLBACK_LINE),
+            is_vertical: false,
+        });
+        let size = self.host.preferences().candidate_size;
+        window.show(panel, size, line, client.window_level());
     }
 
     pub(super) fn hide_panel(&self) {

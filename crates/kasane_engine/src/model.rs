@@ -2,6 +2,31 @@
 //!
 //! モデルの実装を [`LanguageModel`] の背後に置く。変換器はモデルの種類に依存せず、
 //! テストは推論を行わない実装を使う。
+//!
+//! ```
+//! use std::error::Error;
+//!
+//! use kasane_engine::model::{LanguageModel, Review, ReviewRequest};
+//!
+//! /// 「京」で始まる表記だけを受け入れるモデル。
+//! struct Capital;
+//!
+//! impl LanguageModel for Capital {
+//!     fn review(
+//!         &mut self,
+//!         request: ReviewRequest<'_>,
+//!     ) -> Result<Review, Box<dyn Error + Send + Sync>> {
+//!         Ok(if request.candidate.starts_with('京') {
+//!             Review::Accepted
+//!         } else {
+//!             Review::Revise {
+//!                 prefix: "京".to_owned(),
+//!                 is_complete: false,
+//!             }
+//!         })
+//!     }
+//! }
+//! ```
 
 use std::{error::Error, ops::Range};
 

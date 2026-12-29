@@ -21,6 +21,8 @@ use kasane_engine::{history::History, session::Settings, user_dictionary::UserDi
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::settings_window::Section;
+
 /// データを置くディレクトリの名前。
 const DIRECTORY_NAME: &str = "Kasane";
 /// 入力した内容を含むため、ディレクトリとファイルを本人だけが読める権限で作る。
@@ -40,16 +42,32 @@ pub enum Document {
     UserDictionary,
     /// 学習履歴
     History,
+    /// 言語モデルを読み込めない理由
+    ModelError,
 }
 
 impl Document {
-    fn file_name(self) -> &'static str {
+    const fn file_name(self) -> &'static str {
         match self {
             Self::Preferences => "preferences.json",
             Self::UserDictionary => "user_dictionary.tsv",
             Self::History => "history.jsonl",
+            Self::ModelError => "model_error.txt",
         }
     }
+}
+
+/// 候補ウィンドウの文字の大きさ。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateSize {
+    /// 小
+    Small,
+    /// 中
+    #[default]
+    Medium,
+    /// 大
+    Large,
 }
 
 /// アプリの設定。
@@ -63,6 +81,10 @@ pub struct Preferences {
     pub language_model: bool,
     /// 挿入位置の前の文字列を、変換の手がかりに使う。
     pub surrounding_text: bool,
+    /// 候補ウィンドウの文字の大きさ。
+    pub candidate_size: CandidateSize,
+    /// 設定画面で最後に表示した分類。
+    pub section: Section,
 }
 
 impl Default for Preferences {
@@ -71,6 +93,8 @@ impl Default for Preferences {
             input: Settings::default(),
             language_model: true,
             surrounding_text: true,
+            candidate_size: CandidateSize::default(),
+            section: Section::default(),
         }
     }
 }
@@ -120,7 +144,7 @@ impl Storage {
 
     /// 指定したディレクトリを使う。
     #[must_use]
-    pub fn new(directory: PathBuf) -> Self {
+    pub const fn new(directory: PathBuf) -> Self {
         Self { directory }
     }
 
@@ -212,6 +236,31 @@ impl Storage {
             |history| Ok(history.to_json_lines()),
             change,
         )
+    }
+
+    /// 言語モデルを読み込めない理由を記録する。`None` は、読み込みの成功を表す。
+    ///
+    /// 言語モデルは、入力メソッドのプロセスが読み込む。設定画面は、記録を使って失敗を
+    /// 表示する。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを書き込めない場合と、削除できない場合にエラーを返す。
+    pub fn set_model_error(&self, error: Option<&str>) -> io::Result<()> {
+        if let Some(error) = error {
+            let _lock = self.lock()?;
+            return self.write(Document::ModelError, error);
+        }
+        match fs::remove_file(self.file(Document::ModelError)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// 入力メソッドが、最後に言語モデルを読み込めなかった場合に `true` を返す。
+    #[must_use]
+    pub fn has_model_error(&self) -> bool {
+        self.file(Document::ModelError).exists()
     }
 
     /// ファイルを読み直して変更し、書き込む。別のプロセスの変更を待つ。
@@ -415,6 +464,17 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&storage.directory), DIRECTORY_MODE);
         assert_eq!(mode(&storage.file(Document::History)), FILE_MODE);
+    }
+
+    #[test]
+    fn records_the_failure_of_the_language_model() {
+        let (_directory, storage) = storage();
+        storage.set_model_error(None).unwrap();
+        assert!(!storage.has_model_error());
+        storage.set_model_error(Some("ファイルがない")).unwrap();
+        assert!(storage.has_model_error());
+        storage.set_model_error(None).unwrap();
+        assert!(!storage.has_model_error());
     }
 
     #[test]

@@ -1,4 +1,31 @@
 //! かな漢字変換。
+//!
+//! [`Converter::convert`] は、読みを文節に分けて変換する。[`Converter::learn`] に確定した文節を
+//! 渡すと、以後の変換に反映する。
+//!
+//! ```
+//! use kasane_engine::converter::{Converter, Request, Segment};
+//! # use kasane_engine::dictionary::{Dictionary, PosId, builder::DictionaryBuilder};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let noun = PosId::new(1);
+//! # let mut builder = DictionaryBuilder::new(2);
+//! # for (reading, cost, surface) in [("かんじ", 100, "漢字"), ("かんじ", 200, "感じ")] {
+//! #     builder.add_word(reading, noun, noun, cost, surface)?;
+//! # }
+//! # let dictionary = Dictionary::new(builder.build()?)?;
+//! let converter = Converter::new(dictionary);
+//! let request = Request {
+//!     reading: "かんじ",
+//!     ..Request::default()
+//! };
+//! assert_eq!(converter.convert(request).surface(), "漢字");
+//!
+//! converter.learn(&[Segment::chosen("かんじ", "感じ")]);
+//! assert_eq!(converter.convert(request).surface(), "感じ");
+//! # Ok(())
+//! # }
+//! ```
 
 use std::{
     collections::HashSet,
@@ -13,9 +40,7 @@ use jiff::civil::DateTime;
 use crate::{
     dictionary::{Dictionary, PosId},
     history::{Analysis, History, Observation},
-    lattice::{
-        BOUNDARY_POS, Constraint, ExtraWord, ExtraWords, Lattice, NoExtraWords, Path, Surroundings,
-    },
+    lattice::{Constraint, ExtraWord, ExtraWords, Lattice, NoExtraWords, Path, Surroundings},
     model::{LanguageModel, Review, ReviewRequest},
     rewriter::{self, Variant},
     user_dictionary::UserDictionary,
@@ -53,8 +78,8 @@ impl Segment {
         Self {
             surface: reading.clone(),
             reading,
-            left: BOUNDARY_POS,
-            right: BOUNDARY_POS,
+            left: PosId::BOUNDARY,
+            right: PosId::BOUNDARY,
             is_selected: false,
         }
     }
@@ -105,6 +130,17 @@ pub struct Candidate {
     /// 表記の種類。通常の候補では `None` である。
     pub note: Option<&'static str>,
     pos: Option<(PosId, PosId)>,
+}
+
+impl Candidate {
+    /// 品詞の情報を持たない候補を作る。
+    pub fn new(surface: impl Into<String>, note: Option<&'static str>) -> Self {
+        Self {
+            surface: surface.into(),
+            note,
+            pos: None,
+        }
+    }
 }
 
 /// 続きの予測。
@@ -339,15 +375,17 @@ impl Converter {
         let surroundings = Surroundings {
             before: index
                 .checked_sub(1)
-                .map_or(BOUNDARY_POS, |index| segments[index].right),
+                .map_or(PosId::BOUNDARY, |index| segments[index].right),
             after: segments
                 .get(index + 1)
-                .map_or(BOUNDARY_POS, |next| next.left),
+                .map_or(PosId::BOUNDARY, |next| next.left),
             continues: index > 0,
         };
-        let words = self.personal_words();
-        let paths = Lattice::new(&self.dictionary, &words, &segment.reading)
-            .best_paths(surroundings, MAX_CANDIDATE_PATHS);
+        let paths = {
+            let words = self.personal_words();
+            Lattice::new(&self.dictionary, &words, &segment.reading)
+                .best_paths(surroundings, MAX_CANDIDATE_PATHS)
+        };
 
         let mut list = CandidateList::default();
         list.add(Candidate {
@@ -396,8 +434,10 @@ impl Converter {
         let words = self.personal_words();
         let convert = |reading: &str, before: &[Segment]| {
             let surroundings = Surroundings {
-                before: before.last().map_or(BOUNDARY_POS, |segment| segment.right),
-                after: BOUNDARY_POS,
+                before: before
+                    .last()
+                    .map_or(PosId::BOUNDARY, |segment| segment.right),
+                after: PosId::BOUNDARY,
                 continues: !before.is_empty(),
             };
             Lattice::new(&self.dictionary, &words, reading)
@@ -574,11 +614,7 @@ impl CandidateList {
 
 impl From<Variant> for Candidate {
     fn from(variant: Variant) -> Self {
-        Self {
-            surface: variant.surface,
-            note: Some(variant.note),
-            pos: None,
-        }
+        Self::new(variant.surface, Some(variant.note))
     }
 }
 
@@ -595,7 +631,9 @@ fn candidate(path: &Path) -> Candidate {
 }
 
 fn whole_segment(path: &Path, reading: &str) -> Segment {
-    let (left, right) = candidate(path).pos.unwrap_or((BOUNDARY_POS, BOUNDARY_POS));
+    let (left, right) = candidate(path)
+        .pos
+        .unwrap_or((PosId::BOUNDARY, PosId::BOUNDARY));
     Segment {
         reading: reading.to_owned(),
         surface: path.surface(),

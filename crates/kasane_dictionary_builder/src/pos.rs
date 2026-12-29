@@ -24,13 +24,13 @@ impl PosList {
         Ok(Self(names))
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         self.0.len()
     }
 
     /// 品詞の番号と名前を返す。
     pub(crate) fn iter(&self) -> impl Iterator<Item = (PosId, &str)> {
-        (0..).zip(self.0.iter().map(String::as_str))
+        (0..).map(PosId::new).zip(self.0.iter().map(String::as_str))
     }
 
     /// 名前が `prefix` で始まる最初の品詞を返す。
@@ -116,7 +116,7 @@ impl BoundaryRules {
     pub(crate) fn is_boundary(&self, left: PosId, right: PosId) -> bool {
         self.0
             .iter()
-            .find(|rule| rule.left[usize::from(left)] && rule.right[usize::from(right)])
+            .find(|rule| rule.left[left.index()] && rule.right[right.index()])
             .is_none_or(|rule| rule.is_boundary)
     }
 }
@@ -176,10 +176,11 @@ mod tests {
         let list = PosList::parse(LIST).unwrap();
         let rules = "# 注釈\n^名詞,接尾 ^名詞,接尾 true\n* ^(助詞|名詞,接尾) false\n";
         let rules = BoundaryRules::parse(rules, &list).unwrap();
-        assert!(!rules.is_boundary(1, 2));
-        assert!(!rules.is_boundary(1, 3));
-        assert!(rules.is_boundary(3, 3));
-        assert!(rules.is_boundary(2, 1));
+        let is_boundary = |left, right| rules.is_boundary(PosId::new(left), PosId::new(right));
+        assert!(!is_boundary(1, 2));
+        assert!(!is_boundary(1, 3));
+        assert!(is_boundary(3, 3));
+        assert!(is_boundary(2, 1));
     }
 
     #[test]

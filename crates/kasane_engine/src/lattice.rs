@@ -14,9 +14,6 @@ use crate::{
     kana, numeral,
 };
 
-/// 文頭と文末を表す品詞。
-pub(crate) const BOUNDARY_POS: PosId = 0;
-
 /// 辞書にない 1 文字のコスト。辞書の単語を必ず優先する大きさである。
 const UNKNOWN_CHARACTER_COST: i32 = 30_000;
 /// 英字の連続のコスト。
@@ -136,8 +133,8 @@ pub(crate) struct Surroundings {
 impl Surroundings {
     /// 前後に単語がない、独立した文を表す。
     pub(crate) const SENTENCE: Self = Self {
-        before: BOUNDARY_POS,
-        after: BOUNDARY_POS,
+        before: PosId::BOUNDARY,
+        after: PosId::BOUNDARY,
         continues: false,
     };
 }
@@ -172,7 +169,7 @@ impl Constraint<'_> {
 
 /// 直前の文字と合わせて 1 つの文字に見える符号かどうかを返す。「1」と「1️⃣」のような、異なる
 /// 文字を区別するために使う。
-fn modifies_previous_character(character: char) -> bool {
+const fn modifies_previous_character(character: char) -> bool {
     matches!(
         character,
         '\u{200D}'
@@ -523,7 +520,7 @@ impl<'l, 'a> Search<'l, 'a> {
     /// 文末の単語に加えるコストを返す。
     fn end_cost(&self, right: PosId) -> i32 {
         let dictionary = self.lattice.dictionary;
-        let penalty = if self.surroundings.after == BOUNDARY_POS {
+        let penalty = if self.surroundings.after == PosId::BOUNDARY {
             dictionary.suffix_penalty(right)
         } else {
             0
@@ -605,12 +602,12 @@ impl<'l, 'a> Search<'l, 'a> {
 }
 
 impl Constraint<'_> {
-    fn is_trivial(self) -> bool {
+    const fn is_trivial(self) -> bool {
         self.prefix.is_empty() && !self.is_complete
     }
 }
 
-fn is_digit(character: char) -> bool {
+const fn is_digit(character: char) -> bool {
     matches!(character, '0'..='9' | '０'..='９')
 }
 
@@ -640,8 +637,8 @@ mod tests {
     use super::*;
     use crate::dictionary::{SpecialPos, builder::DictionaryBuilder};
 
-    const NOUN: PosId = 1;
-    const PARTICLE: PosId = 2;
+    const NOUN: PosId = PosId::new(1);
+    const PARTICLE: PosId = PosId::new(2);
 
     fn dictionary() -> Dictionary {
         let mut builder = DictionaryBuilder::new(3);

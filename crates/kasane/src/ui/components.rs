@@ -1,8 +1,9 @@
 //! 複数の画面が使う、状態を持たない部品。
 
 use gpui::{
-    App, BoxShadow, ClickEvent, Div, ElementId, Hsla, KeyDownEvent, Keystroke, MouseButton, Pixels,
-    Role, SharedString, Stateful, StyleRefinement, Toggled, Window, div, prelude::*, px, svg,
+    AnyView, App, AppContext as _, BoxShadow, ClickEvent, Context, Div, ElementId, Hsla,
+    KeyDownEvent, Keystroke, MouseButton, Pixels, Role, SharedString, Stateful, StyleRefinement,
+    Toggled, Window, div, prelude::*, px, svg,
 };
 
 use crate::{
@@ -22,6 +23,12 @@ const FOCUS_RING_WIDTH: Pixels = px(2.);
 const SWITCH_WIDTH: Pixels = px(34.);
 const SWITCH_HEIGHT: Pixels = px(20.);
 const SWITCH_INSET: Pixels = px(2.);
+
+/// 使えない部品の濃さ。
+const DISABLED_OPACITY: f32 = 0.5;
+
+/// 吹き出しの幅の上限。
+const MAX_TOOLTIP_WIDTH: Pixels = px(280.);
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -221,6 +228,7 @@ impl RenderOnce for Button {
         let hover = theme.hover;
         let is_tinted = self.tint.is_some();
         let label = self.label.clone();
+        let tooltip = (!self.shows_label).then(|| label.clone());
         let base = if self.is_in_list {
             pointer_control(self.id, Role::Button, label)
         } else {
@@ -247,6 +255,9 @@ impl RenderOnce for Button {
             .active(|style| style.opacity(0.7))
             .when_some(self.icon, |this, name| this.child(icon(name, text_color)))
             .when(self.shows_label, |this| this.child(self.label))
+            .when_some(tooltip, |this, text| {
+                this.tooltip(move |_, cx| Tooltip::view(text.clone(), cx))
+            })
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| {
                     // 1 回目のクリックで画面が変わると、2 回目は別の対象に届く。
@@ -255,6 +266,35 @@ impl RenderOnce for Button {
                     }
                 })
             })
+    }
+}
+
+/// ポインタを重ねた時に、アイコンだけのボタンの名前を表示する吹き出し。
+struct Tooltip {
+    text: SharedString,
+}
+
+impl Tooltip {
+    fn view(text: SharedString, cx: &mut App) -> AnyView {
+        cx.new(|_| Self { text }).into()
+    }
+}
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        caption(theme)
+            .max_w(MAX_TOOLTIP_WIDTH)
+            .px_2()
+            .py_1()
+            .rounded(CONTROL_RADIUS)
+            .bg(theme.floating)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .text_color(theme.text)
+            .truncate()
+            .child(self.text.clone())
     }
 }
 
@@ -294,7 +334,7 @@ pub fn switch(
                         .left(left)
                         .size(knob)
                         .rounded_full()
-                        .bg(theme.on_accent),
+                        .bg(theme.knob),
                 ),
         )
         .on_click(move |_, _, cx| on_change(!is_on, cx))
@@ -348,6 +388,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         .bg(theme.control)
         .border_1()
         .border_color(theme.outline)
+        .when(!is_enabled, |this| this.opacity(DISABLED_OPACITY))
         .when(is_enabled, |this| {
             let on_select = on_select.clone();
             this.tab_index(0)

@@ -20,6 +20,7 @@ use kasane_engine::{
     composition::{Punctuation, Width},
     session::AutoCommit,
 };
+use objc2_app_kit::NSApplication;
 use objc2_foundation::MainThreadMarker;
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +67,10 @@ const TITLE_BAR_HEIGHT: Pixels = px(52.);
 
 /// 入力ソースに追加されたかどうかを確かめる間隔。
 const INPUT_SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 許可を求めるシステム設定の起動を確かめる間隔と回数。
+const PERMISSION_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+const PERMISSION_CHECKS: usize = 40;
 
 /// 入力ソースに追加する手順。
 const INPUT_SOURCE_STEPS: [&str; 3] = [
@@ -154,10 +159,10 @@ pub fn run() -> anyhow::Result<()> {
                 }),
                 ..WindowOptions::default()
             };
+            let is_added = move || input_source::is_added(main_thread);
+            let needs_guide = input_source::is_installed() && !is_added();
             let window = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
-                    let is_added = move || input_source::is_added(main_thread);
-                    let needs_guide = input_source::is_installed() && !is_added();
                     // 追加の手順は、最初の分類に表示する。
                     let section = if needs_guide {
                         Section::default()
@@ -174,7 +179,12 @@ pub fn run() -> anyhow::Result<()> {
                 })
             });
             cx.spawn(async move |cx| match window.await {
-                Ok(_) => cx.update(|cx| cx.activate(true)),
+                Ok(_) => cx.update(|cx| {
+                    cx.activate(true);
+                    if needs_guide {
+                        show_permission_request(main_thread, cx);
+                    }
+                }),
                 Err(error) => {
                     log::error!("設定画面を開けない: {error:#}");
                     cx.update(|cx| cx.quit());
@@ -183,6 +193,28 @@ pub fn run() -> anyhow::Result<()> {
             .detach();
         });
     Ok(())
+}
+
+/// システム設定が許可を求める場合に、設定画面より手前に表示する。
+///
+/// システム設定の起動と、設定画面を手前に表示する処理は、どちらが先に終わるかが決まっていない。
+/// 設定画面が手前にある間は、依頼を繰り返す。
+fn show_permission_request(main_thread: MainThreadMarker, cx: &App) {
+    cx.spawn(async move |cx| {
+        let app = NSApplication::sharedApplication(main_thread);
+        let mut is_requested = false;
+        for _ in 0..PERMISSION_CHECKS {
+            let is_active = app.isActive();
+            if input_source::is_added(main_thread) || (is_requested && !is_active) {
+                break;
+            }
+            is_requested |= is_active && input_source::show_permission_request(main_thread);
+            cx.background_executor()
+                .timer(PERMISSION_CHECK_INTERVAL)
+                .await;
+        }
+    })
+    .detach();
 }
 
 /// 配色、キーの割り当て、メニューを登録する。
@@ -560,6 +592,7 @@ impl SettingsWindow {
             ))
             .child(divider(theme))
             .child(
+                // 使えない間も、説明が理由を示す。
                 setting_row(
                     "自動確定",
                     if input.live_conversion {
@@ -585,8 +618,7 @@ impl SettingsWindow {
                         }),
                     ),
                     theme,
-                )
-                .when(!input.live_conversion, |this| this.opacity(0.5)),
+                ),
             )
             .child(divider(theme))
             .child(setting_row(

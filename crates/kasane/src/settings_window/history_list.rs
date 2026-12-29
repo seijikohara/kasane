@@ -1,6 +1,6 @@
 //! 学習履歴の一覧。
 
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, KeyDownEvent, MouseButton, PromptButton,
@@ -163,6 +163,15 @@ impl HistoryList {
             }
         };
         if self.change(restore, cx) {
+            // 戻した記録のうち、最初の行を選択して表示する。
+            let restored: HashSet<_> = removal.entries.iter().map(identity).collect();
+            let row = self
+                .visible
+                .iter()
+                .position(|entry| restored.contains(&identity(entry)));
+            if row.is_some() {
+                self.list.select(row);
+            }
             let text = format!("{}の削除を取り消した。", removal.target);
             self.report(Kind::Info, text, cx);
             self.restored.push(removal);
@@ -202,7 +211,7 @@ impl HistoryList {
     fn confirm_removing_all(window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            "すべての学習履歴を削除する",
+            "すべての学習履歴を削除するか?",
             Some("設定画面を閉じるまでは、元に戻せる。"),
             // macOS は、先頭のボタンを Return キーで選ぶ。削除を先頭に置かない。
             &[
@@ -283,6 +292,11 @@ impl HistoryList {
             )
             .into_any_element()
     }
+}
+
+/// 記録を区別する、読みと表記を返す。
+fn identity(entry: &HistoryEntry) -> (&str, &str) {
+    (entry.reading(), entry.surface())
 }
 
 impl Render for HistoryList {
@@ -450,8 +464,14 @@ mod tests {
         list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["愛"]));
         assert_eq!(storage.history().unwrap().len(), 1);
 
-        list.update(cx, HistoryList::undo);
-        list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["藍", "愛"]));
+        list.update(cx, |list, cx| {
+            list.list.select(None);
+            list.undo(cx);
+        });
+        list.read_with(cx, |list, _| {
+            assert_eq!(surfaces(list), ["藍", "愛"]);
+            assert_eq!(list.list.selected(), Some(0), "戻した記録を選択する");
+        });
         list.update(cx, HistoryList::redo);
         list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["愛"]));
 

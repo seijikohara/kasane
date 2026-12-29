@@ -1,6 +1,6 @@
 //! ユーザー辞書の編集。
 
-use std::{fs, io, ops::Range, path::Path};
+use std::{collections::HashSet, fs, io, ops::Range, path::Path};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
@@ -206,10 +206,11 @@ impl WordList {
             return;
         };
         let revert = |dictionary: &mut UserDictionary| dictionary.revert(&step.difference);
-        if self.save(revert, cx).is_none() {
+        let Some(difference) = self.save(revert, cx) else {
             self.undo.push(step);
             return;
-        }
+        };
+        self.select_added_word(&difference);
         self.leave_missing_word(window, cx);
         self.report(
             Kind::Info,
@@ -225,10 +226,11 @@ impl WordList {
             return;
         };
         let apply = |dictionary: &mut UserDictionary| dictionary.apply(&step.difference);
-        if self.save(apply, cx).is_none() {
+        let Some(difference) = self.save(apply, cx) else {
             self.redo.push(step);
             return;
-        }
+        };
+        self.select_added_word(&difference);
         self.leave_missing_word(window, cx);
         self.report(
             Kind::Info,
@@ -236,6 +238,15 @@ impl WordList {
             cx,
         );
         self.undo.push(step);
+    }
+
+    /// 一覧に戻った単語のうち、最初の行を選択して表示する。
+    fn select_added_word(&mut self, difference: &Difference) {
+        let added: HashSet<usize> = difference.added_positions().collect();
+        let row = self.visible.iter().position(|index| added.contains(index));
+        if row.is_some() {
+            self.list.select(row);
+        }
     }
 
     /// 編集している単語が辞書にない場合に、編集を終える。
@@ -742,6 +753,9 @@ mod tests {
                 }
             });
             assert_eq!(words(&storage), expected);
+            // 戻した単語を選択する。
+            let selected = list.read_with(cx, |list, _| list.list.selected());
+            assert_eq!(selected, (expected == 1).then_some(0));
         }
         list.read_with(cx, |list, _| assert!(!list.can_undo()));
     }

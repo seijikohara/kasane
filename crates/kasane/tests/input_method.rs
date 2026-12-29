@@ -58,13 +58,15 @@ define_class!(
 
     impl Client {
         #[unsafe(method(insertText:replacementRange:))]
-        fn insert_text(&self, text: &NSString, _range: NSRange) {
+        fn insert_text(&self, text: &NSString, range: NSRange) {
+            self.remove(range);
             self.ivars().marked.borrow_mut().clear();
             self.ivars().text.borrow_mut().push_str(&text.to_string());
         }
 
         #[unsafe(method(setMarkedText:selectionRange:replacementRange:))]
-        fn set_marked_text(&self, text: &NSAttributedString, _cursor: NSRange, _range: NSRange) {
+        fn set_marked_text(&self, text: &NSAttributedString, _cursor: NSRange, range: NSRange) {
+            self.remove(range);
             *self.ivars().marked.borrow_mut() = text.string().to_string();
             *self.ivars().underlines.borrow_mut() = underlines(text);
         }
@@ -130,6 +132,17 @@ impl Client {
         unsafe { msg_send![super(this), init] }
     }
 
+    /// 確定した文字列の、末尾の範囲を取り除く。
+    fn remove(&self, range: NSRange) {
+        if range.location == NSNotFound.cast_unsigned() {
+            return;
+        }
+        assert_eq!(range.location + range.length, self.length());
+        let mut text = self.ivars().text.borrow_mut();
+        let rest: Vec<u16> = text.encode_utf16().take(range.location).collect();
+        *text = String::from_utf16(&rest).unwrap();
+    }
+
     /// 確定した文字列の長さ(UTF-16)を返す。
     fn length(&self) -> usize {
         self.ivars().text.borrow().encode_utf16().count()
@@ -159,6 +172,8 @@ struct Field {
     controller: Retained<AnyObject>,
     client: Retained<Client>,
     cx: AsyncApp,
+    /// 入力を始めた時刻。
+    start: Instant,
     responses: Vec<Duration>,
 }
 
@@ -178,6 +193,7 @@ impl Field {
             controller,
             client,
             cx: cx.clone(),
+            start: Instant::now(),
             responses: Vec::new(),
         }
     }
@@ -188,9 +204,27 @@ impl Field {
 
     /// キー入力を送り、処理されたかどうかを返す。
     async fn press(&mut self, code: u16, text: &str, flags: NSEventModifierFlags) -> bool {
+        self.send(code, text, flags, false).await
+    }
+
+    /// キーを押し続けた時の、自動の反復を送る。
+    async fn hold_key(&mut self, code: u16) {
+        for _ in 0..3 {
+            let flags = NSEventModifierFlags::empty();
+            assert!(self.send(code, "", flags, true).await);
+        }
+    }
+
+    async fn send(
+        &mut self,
+        code: u16,
+        text: &str,
+        flags: NSEventModifierFlags,
+        is_automatic: bool,
+    ) -> bool {
         let text = NSString::from_str(text);
         let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown, NSPoint::ZERO, flags, 0., 0, None, &text, &text, false, code,
+            NSEventType::KeyDown, NSPoint::ZERO, flags, self.start.elapsed().as_secs_f64(), 0, None, &text, &text, is_automatic, code,
         ).unwrap();
         let start = Instant::now();
         // SAFETY: `IMKServerInput` のメソッドであり、引数と戻り値の型が一致する。
@@ -233,6 +267,7 @@ const SPACE: u16 = 0x31;
 const ENTER: u16 = 0x24;
 const ESCAPE: u16 = 0x35;
 const RIGHT: u16 = 0x7C;
+const BACKSPACE: u16 = 0x33;
 const EISU: u16 = 0x66;
 const KANA: u16 = 0x68;
 
@@ -327,6 +362,52 @@ async fn underlines_the_focused_segment(cx: &AsyncApp) {
     field.commit();
 }
 
+/// 確定した文字列を、未確定の状態に戻す。
+async fn reverts_a_committed_text(cx: &AsyncApp) {
+    const CONTROL: NSEventModifierFlags = NSEventModifierFlags::Control;
+    let mut field = Field::new(cx);
+    field.type_text("kyou").await;
+    field.press_key(ENTER).await;
+    field.type_text("kisha").await;
+    field.press_key(ENTER).await;
+    let committed = field.text();
+    assert!(committed.starts_with("今日"));
+
+    assert!(field.press(BACKSPACE, "", CONTROL).await);
+    assert_eq!(
+        (field.text().as_str(), field.marked().as_str()),
+        ("今日", "きしゃ")
+    );
+    field.press_key(ENTER).await;
+    assert_eq!(field.text(), "今日きしゃ");
+
+    // かなキーを 2 回押しても、同じ結果になる。押し続けた場合は、2 回と数えない。
+    field.press_key(KANA).await;
+    field.hold_key(KANA).await;
+    assert_eq!(field.marked(), "");
+    field.wait(SETTLE_TIME * 2).await;
+    field.press_key(KANA).await;
+    assert_eq!(field.marked(), "");
+    field.press_key(KANA).await;
+    assert_eq!(
+        (field.text().as_str(), field.marked().as_str()),
+        ("今日", "きしゃ")
+    );
+    field.press_key(ENTER).await;
+
+    let shift_control = CONTROL | NSEventModifierFlags::Shift;
+    assert!(field.press(0x0F, "R", shift_control).await);
+    assert_eq!(field.text(), "今日");
+    assert!(panel().is_some(), "候補の一覧を開く");
+    field.press_key(ENTER).await;
+
+    // 挿入位置の前の文字列が変わった後は、入力先がキーを処理する。
+    field.client.ivars().text.borrow_mut().push('!');
+    let text = field.text();
+    assert!(!field.press(BACKSPACE, "", CONTROL).await);
+    assert_eq!((field.text(), field.marked()), (text, String::new()));
+}
+
 async fn switches_modes(cx: &AsyncApp) {
     let mut field = Field::new(cx);
     field.type_text("ka").await;
@@ -382,6 +463,7 @@ fn main() {
             responses.extend(shows_candidates(cx).await);
             underlines_the_focused_segment(cx).await;
             shows_candidates_beside_a_vertical_line(cx).await;
+            reverts_a_committed_text(cx).await;
             switches_modes(cx).await;
             report(responses);
             cx.update(|cx| cx.quit());

@@ -39,7 +39,7 @@ use jiff::civil::DateTime;
 
 use crate::{
     dictionary::{Dictionary, PosId},
-    history::{Analysis, History, Observation},
+    history::{Analysis, History, Learned, Observation},
     lattice::{Constraint, ExtraWord, ExtraWords, Lattice, NoExtraWords, Path, Surroundings},
     model::{LanguageModel, Review, ReviewRequest},
     rewriter::{self, Variant},
@@ -575,42 +575,67 @@ impl Converter {
         suggestions
     }
 
-    /// 確定した変換を学習する。
-    pub fn learn(&self, segments: &[Segment]) {
+    /// 確定した変換を学習する。戻り値を [`Self::unlearn`] に渡すと、学習を取り消せる。
+    pub fn learn(&self, segments: &[Segment]) -> Learned {
         let now = unix_time();
         self.history_changes.fetch_add(1, Ordering::Relaxed);
+        let mut learned = Learned::default();
         let mut history = write(&self.history);
+        let mut observe = |observation: &Observation<'_>| {
+            learned.remember(&history, observation.reading);
+            history.observe(observation, now);
+        };
         for segment in segments {
-            history.observe(
-                &Observation {
-                    reading: &segment.reading,
-                    surface: &segment.surface,
-                    is_selected: segment.is_selected,
-                    is_phrase: false,
-                },
-                now,
-            );
+            observe(&Observation {
+                reading: &segment.reading,
+                surface: &segment.surface,
+                is_selected: segment.is_selected,
+                is_phrase: false,
+            });
         }
         if segments.len() > 1 {
             let join = |field: fn(&Segment) -> &str| segments.iter().map(field).collect::<String>();
-            let reading = join(|segment| &segment.reading);
-            let surface = join(|segment| &segment.surface);
-            history.observe(
-                &Observation {
-                    reading: &reading,
-                    surface: &surface,
-                    is_selected: segments.iter().any(|segment| segment.is_selected),
-                    is_phrase: true,
-                },
-                now,
-            );
+            observe(&Observation {
+                reading: &join(|segment| &segment.reading),
+                surface: &join(|segment| &segment.surface),
+                is_selected: segments.iter().any(|segment| segment.is_selected),
+                is_phrase: true,
+            });
         }
+        drop(history);
+        learned
     }
 
-    /// 1 件の学習を削除する。
-    pub fn forget(&self, reading: &str, surface: &str) {
+    /// 学習を取り消す。続けて行った学習は、新しいものから順に取り消す。
+    ///
+    /// ```
+    /// # use kasane_engine::{
+    /// #     converter::{Converter, Segment},
+    /// #     dictionary::{Dictionary, builder::DictionaryBuilder},
+    /// # };
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let dictionary = Dictionary::new(DictionaryBuilder::new(1).build()?)?;
+    /// # let converter = Converter::new(dictionary);
+    /// let learned = converter.learn(&[Segment::chosen("かんじ", "感じ")]);
+    /// assert_eq!(converter.history().len(), 1);
+    ///
+    /// converter.unlearn(&learned);
+    /// assert!(converter.history().is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn unlearn(&self, learned: &Learned) {
         self.history_changes.fetch_add(1, Ordering::Relaxed);
-        write(&self.history).remove(reading, surface);
+        write(&self.history).unlearn(learned);
+    }
+
+    /// 1 件の学習を削除する。学習していなかった場合は `false` を返す。
+    pub fn forget(&self, reading: &str, surface: &str) -> bool {
+        let is_removed = write(&self.history).remove(reading, surface).is_some();
+        if is_removed {
+            self.history_changes.fetch_add(1, Ordering::Relaxed);
+        }
+        is_removed
     }
 
     /// 文節の先頭になる単語の添字を返す。最初の単語を除く。

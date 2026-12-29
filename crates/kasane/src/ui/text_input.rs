@@ -95,6 +95,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-alt-right", SelectWordRight, context),
         KeyBinding::new("shift-cmd-left", SelectHome, context),
         KeyBinding::new("shift-cmd-right", SelectEnd, context),
+        KeyBinding::new("shift-up", SelectHome, context),
+        KeyBinding::new("shift-down", SelectEnd, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
         KeyBinding::new("alt-backspace", DeleteWord, context),
         KeyBinding::new("cmd-backspace", DeleteToStart, context),
         KeyBinding::new("home", Home, context),
@@ -1008,6 +1012,7 @@ mod tests {
         assert_eq!(press("shift-alt-left z"), "z ");
         assert_eq!(press("down a cmd-left right cmd-backspace"), " a");
         assert_eq!(press("up shift-cmd-right b"), "b");
+        assert_eq!(press("shift-up c"), "c");
     }
 
     #[gpui::test]

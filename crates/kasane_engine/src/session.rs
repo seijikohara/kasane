@@ -1011,17 +1011,22 @@ impl<B: Backend> Session<B> {
 
     fn composing_view(&self) -> View {
         let style = self.settings.text_style;
-        let (text, cursor) = if let Some(suggestion) = self.selected_suggestion() {
-            (suggestion.surface.clone(), None)
-        } else if self.shows_live_conversion() {
-            let surface = self.live.conversion.surface();
-            (surface + self.composition.pending(), None)
-        } else {
-            (
-                self.composition.text(style),
-                Some(self.composition.cursor()),
-            )
-        };
+        let converted = self
+            .selected_suggestion()
+            .map(|suggestion| suggestion.surface.clone())
+            .or_else(|| {
+                self.shows_live_conversion()
+                    .then(|| self.live.conversion.surface() + self.composition.pending())
+            });
+        let (text, cursor) = converted.map_or_else(
+            || {
+                (
+                    self.composition.text(style),
+                    Some(self.composition.cursor()),
+                )
+            },
+            |text| (text, None),
+        );
         let cursor = cursor.map_or_else(
             || utf16_length(&text),
             |cursor| text.chars().take(cursor).map(char::len_utf16).sum(),

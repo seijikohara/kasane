@@ -193,7 +193,10 @@ mod tests {
                 ((channel + 0.055) / 1.055).powf(2.4)
             }
         });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
+        [(0.2126, r), (0.7152, g), (0.0722, b)]
+            .map(|(weight, channel): (f32, f32)| weight * channel)
+            .iter()
+            .sum()
     }
 
     fn contrast(a: Hsla, b: Hsla) -> f32 {

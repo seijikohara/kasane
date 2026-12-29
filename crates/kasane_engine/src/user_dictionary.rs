@@ -509,6 +509,8 @@ impl FromStr for UserDictionary {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use super::*;
 
     #[test]
@@ -521,7 +523,7 @@ mod tests {
             );
         }
         let word = word.with_comment("青い").unwrap();
-        let dictionary: UserDictionary = [word.clone()].into_iter().collect();
+        let dictionary: UserDictionary = iter::once(word.clone()).collect();
         let read: UserDictionary = dictionary.to_string().parse().unwrap();
         assert_eq!(read.words(), [word]);
     }

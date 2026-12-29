@@ -4,15 +4,37 @@ on:
     branches: [test/more-app-situations]
 permissions:
   contents: read
-  actions: read
 jobs:
-  type:
-    name: Type in apps on ${{ matrix.image }}
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [macos-15, macos-26, xcode-27]
-    runs-on: ${{ matrix.image }}
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            assets/mozc
+            assets/zenz.gguf
+          key: assets-${{ hashFiles('script/assets.sha256') }}
+      - run: script/fetch-assets
+      - run: script/bundle
+      - run: ditto -c -k --keepParent target/bundle/Kasane.app Kasane-arm64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: Kasane-arm64.zip
+          retention-days: 3
+          compression-level: 0
+  probe:
+    name: Probe on macOS 26
+    needs: build
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,16 +44,12 @@ jobs:
         with:
           name: app
           path: target/app
-          run-id: 52463247984
-          github-token: ${{ github.token }}
       - run: ditto -x -k target/app/Kasane-arm64.zip target/app
-      - timeout-minutes: 14
-        run: script/test-input-source target/app/Kasane.app target/input-source
-      - if: failure()
-        run: swift script/windows.swift | grep -iv "com.apple.WebKit"
+      - timeout-minutes: 20
+        run: script/probe target/app/Kasane.app target/input-source
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: input-source-${{ matrix.image }}
+          name: probe-macos-26
           path: target/input-source
           retention-days: 3

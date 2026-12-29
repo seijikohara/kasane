@@ -145,8 +145,14 @@ impl PanelWindow {
         // VoiceOver のカーソルは、表示したウィンドウに移り、選択の変化に追従しない。隠すことで
         // 入力中の文に留め、選択の変化は `announce` で伝える。VoiceOver を使わない時は、
         // 音声コントロールのように、画面の部品を操作する支援技術のために公開する。
+        let variant = std::fs::read_to_string("/tmp/kasane-variant").unwrap_or_default();
+        let is_on = accessibility::is_voice_over_enabled();
+        let is_applied = is_on || variant.contains("always");
         self.window
-            .setAccessibilityHidden(accessibility::is_voice_over_enabled());
+            .setAccessibilityHidden(is_applied && variant.contains("hidden"));
+        self.window
+            .setAccessibilityElement(!(is_applied && variant.contains("element")));
+        let _ = std::fs::write("/tmp/kasane-voiceover", format!("{is_on}"));
         self.window.orderFrontRegardless();
         self.window.invalidateShadow();
         self.announce(panel);

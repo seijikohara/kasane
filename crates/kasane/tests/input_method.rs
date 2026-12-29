@@ -408,6 +408,43 @@ async fn reverts_a_committed_text(cx: &AsyncApp) {
     assert_eq!((field.text(), field.marked()), (text, String::new()));
 }
 
+/// ファンクションキーで、文字種を変える。
+async fn changes_the_character_form(cx: &AsyncApp) {
+    // F6 から F10 までのキーコードと、macOS が割り当てる私用領域の文字。
+    const KEYS: [(u16, &str, &str); 5] = [
+        (0x61, "\u{F709}", "かんじ"),
+        (0x62, "\u{F70A}", "カンジ"),
+        (0x64, "\u{F70B}", "ｶﾝｼﾞ"),
+        (0x65, "\u{F70C}", "ｋａｎｊｉ"),
+        (0x6D, "\u{F70D}", "kanji"),
+    ];
+    let mut field = Field::new(cx);
+    for (code, text, form) in KEYS {
+        field.type_text("kanji").await;
+        assert!(
+            field
+                .press(code, text, NSEventModifierFlags::Function)
+                .await
+        );
+        assert_eq!(field.marked(), form);
+        field.commit();
+        // 確定した後も、読みに戻すと変えられる。
+        assert!(
+            field
+                .press(BACKSPACE, "", NSEventModifierFlags::Control)
+                .await
+        );
+        assert_eq!(field.marked(), "かんじ");
+        assert!(
+            field
+                .press(code, text, NSEventModifierFlags::Function)
+                .await
+        );
+        assert_eq!(field.marked(), form);
+        field.commit();
+    }
+}
+
 async fn switches_modes(cx: &AsyncApp) {
     let mut field = Field::new(cx);
     field.type_text("ka").await;
@@ -464,6 +501,7 @@ fn main() {
             underlines_the_focused_segment(cx).await;
             shows_candidates_beside_a_vertical_line(cx).await;
             reverts_a_committed_text(cx).await;
+            changes_the_character_form(cx).await;
             switches_modes(cx).await;
             report(responses);
             cx.update(|cx| cx.quit());

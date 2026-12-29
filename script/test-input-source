@@ -297,10 +297,12 @@ capture restarted
 
 echo "== VoiceOver"
 open_document voiceover.txt
-# 最初の起動で表示する案内を省く。
-defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool true
 /System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
-expect "VoiceOver を起動する" "[1-9]*" "$tool" panels VoiceOver
+# 最初の起動では、案内を閉じるまで読み上げを始めない。
+expect "VoiceOver の案内を表示する" yes "$tool" shows "VoiceOver Quickstart" "Use VoiceOver"
+"$tool" press "VoiceOver Quickstart" "Use VoiceOver"
+# 読み上げの字幕を表示するプロセスである。
+expect "VoiceOver を起動する" "[1-9]*" "$tool" panels ScreenReaderUIServer
 sleep 5
 capture voiceover
 select_kasane TextEdit
@@ -308,7 +310,6 @@ show_candidates "VoiceOver の起動中" below
 "$tool" key "$down_key"
 sleep 2
 capture voiceover-candidates
-"$tool" dump VoiceOver >"$output/elements-voiceover.txt"
 expect "VoiceOver の起動中に、候補の一覧を表示し続ける" 1 "$tool" panels Kasane
 "$tool" key "$return_key"
 expect "VoiceOver の起動中に確定する" "?に橋を*ける" "$tool" text TextEdit

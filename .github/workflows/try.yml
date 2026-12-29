@@ -4,37 +4,34 @@ on:
     branches: [test/more-app-situations]
 permissions:
   contents: read
+  actions: read
 jobs:
-  homebrew:
-    name: Install with Homebrew
-    runs-on: macos-26
-    timeout-minutes: 10
+  type:
+    name: Type in apps on ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - timeout-minutes: 7
-        run: |
-          set -x
-          mkdir -p shots
-          swiftc -O -o tool script/input-source/tool.swift
-          brew install --cask seijikohara/tap/kasane
-          app="$HOME/Library/Input Methods/Kasane.app"
-          open "$app" &
-          sleep 10; screencapture -x shots/1-blocked.png
-          ./tool dump CoreServicesUIAgent || true
-          ./tool click CoreServicesUIAgent Done || true
-          sleep 3; screencapture -x shots/2-closed.png
-          open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"
-          sleep 10; screencapture -x shots/3-privacy.png
-          ./tool dump "System Settings" | grep -i "kasane\|open anyway" || true
-          osascript -e 'quit app "System Settings"' || true
-          brew uninstall --cask --zap kasane
-          ls -ld "$app" || echo removed
-          pgrep -fl Kasane || echo stopped
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: target/app
+          run-id: 52463247984
+          github-token: ${{ github.token }}
+      - run: ditto -x -k target/app/Kasane-arm64.zip target/app
+      - timeout-minutes: 14
+        run: script/test-input-source target/app/Kasane.app target/input-source
+      - if: failure()
+        run: swift script/windows.swift | grep -iv "com.apple.WebKit"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: homebrew
-          path: shots
+          name: input-source-${{ matrix.image }}
+          path: target/input-source
           retention-days: 3

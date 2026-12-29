@@ -6,7 +6,7 @@
 //! Carbon の関数は、メインスレッドで呼び出す必要がある。公開する関数は、条件を満たす証拠と
 //! して [`MainThreadMarker`] を受け取る。
 
-use std::{ffi::c_void, path::Path, ptr::NonNull};
+use std::{ffi::c_void, marker::PhantomData, path::Path, ptr::NonNull};
 
 use anyhow::{Context as _, Result, ensure};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
@@ -29,8 +29,13 @@ const INSTALLATION_DIRECTORY: &str = "Library/Input Methods";
 /// Text Input Source Services が成功を表す値。
 const NO_ERROR: i32 = 0;
 
-/// 入力ソース。`TISInputSourceRef` に対応する。
-type InputSource = NonNull<c_void>;
+/// 入力ソース。一覧が有効な間だけ使える。
+#[derive(Clone, Copy)]
+struct InputSource<'a> {
+    /// `TISInputSourceRef` の値。
+    source: NonNull<c_void>,
+    sources: PhantomData<&'a InputSources>,
+}
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -42,8 +47,11 @@ unsafe extern "C" {
         properties: Option<&CFDictionary>,
         include_all_installed: u8,
     ) -> Option<NonNull<CFArray>>;
-    fn TISEnableInputSource(source: InputSource) -> i32;
-    fn TISGetInputSourceProperty(source: InputSource, key: &CFString) -> Option<NonNull<c_void>>;
+    fn TISEnableInputSource(source: NonNull<c_void>) -> i32;
+    fn TISGetInputSourceProperty(
+        source: NonNull<c_void>,
+        key: &CFString,
+    ) -> Option<NonNull<c_void>>;
     fn IsSecureEventInputEnabled() -> u8;
 }
 
@@ -83,25 +91,36 @@ impl InputSources {
         }
     }
 
-    fn iter(&self) -> impl Iterator<Item = InputSource> {
+    fn iter(&self) -> impl Iterator<Item = InputSource<'_>> {
         (0..self.0.count()).filter_map(|index| {
-            // SAFETY: 添字は一覧の範囲にある。要素は、一覧が有効な間、有効である。
+            // SAFETY: 添字は一覧の範囲にある。
             let source = unsafe { self.0.value_at_index(index) };
-            NonNull::new(source.cast_mut())
+            Some(InputSource {
+                source: NonNull::new(source.cast_mut())?,
+                sources: PhantomData,
+            })
         })
     }
 }
 
-/// 入力ソースの、有効かどうかのプロパティを返す。
-///
-/// macOS は、利用者が追加していない入力モードにも `true` を返す。追加済みかどうかの判定
-/// には、[`is_added`] を使う。
-fn is_marked_as_enabled(source: InputSource, _: MainThreadMarker) -> bool {
-    // SAFETY: メインスレッドで呼び出す。プロパティの値は CFBoolean である。入力ソースは有効
-    // である。
-    unsafe {
-        TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled)
-            .is_some_and(|value| value.cast::<CFBoolean>().as_ref().as_bool())
+impl InputSource<'_> {
+    /// 有効かどうかのプロパティを返す。
+    ///
+    /// macOS は、利用者が追加していない入力モードにも `true` を返す。追加済みかどうかの判定
+    /// には、[`is_added`] を使う。
+    fn is_marked_as_enabled(self, _: MainThreadMarker) -> bool {
+        // SAFETY: メインスレッドで呼び出す。入力ソースは、借用している一覧が保持する。
+        // プロパティの値は CFBoolean であり、入力ソースが有効な間、有効である。
+        unsafe {
+            TISGetInputSourceProperty(self.source, kTISPropertyInputSourceIsEnabled)
+                .is_some_and(|value| value.cast::<CFBoolean>().as_ref().as_bool())
+        }
+    }
+
+    /// 入力ソースへの追加を要求し、macOS が返す値を返す。
+    fn enable(self, _: MainThreadMarker) -> i32 {
+        // SAFETY: メインスレッドで呼び出す。入力ソースは、借用している一覧が保持する。
+        unsafe { TISEnableInputSource(self.source) }
     }
 }
 
@@ -150,9 +169,8 @@ pub fn register(main_thread: MainThreadMarker) -> Result<bool> {
     let mut count = 0;
     for source in sources.iter().flat_map(InputSources::iter) {
         count += 1;
-        if !is_marked_as_enabled(source, main_thread) {
-            // SAFETY: メインスレッドで呼び出す。入力ソースは、一覧が有効な間、有効である。
-            let status = unsafe { TISEnableInputSource(source) };
+        if !source.is_marked_as_enabled(main_thread) {
+            let status = source.enable(main_thread);
             ensure!(status == NO_ERROR, "追加に失敗した(エラー {status})");
         }
     }

@@ -129,7 +129,7 @@ enum SectionKind {
 const SECTION_COUNT: usize = SectionKind::SpecialPos as usize + 1;
 
 /// 辞書にない単語へ割り当てる品詞。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SpecialPos {
     /// 一般名詞。
     pub noun: PosId,
@@ -234,8 +234,8 @@ impl AsRef<[u8]> for Section {
     }
 }
 
-/// 辞書の中の単語。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 辞書の中の単語。検索した辞書だけで使う。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Word {
     /// 左文脈 ID。直前の単語との接続コストを決める。
     pub left: PosId,
@@ -248,14 +248,46 @@ pub struct Word {
 }
 
 /// 読みの索引の途中の位置。1 文字ずつ進めると、共通の接頭辞を持つ読みを列挙できる。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// 作成した辞書だけで使う。
+///
+/// # Examples
+///
+/// 文の先頭にあるすべての単語を、短い順に調べる。
+///
+/// ```
+/// # use kasane_engine::dictionary::{Dictionary, PosId, builder::DictionaryBuilder};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # let noun = PosId::new(1);
+/// # let mut builder = DictionaryBuilder::new(2);
+/// # builder.add_word("きょう", noun, noun, 100, "今日")?;
+/// # builder.add_word("きょうと", noun, noun, 200, "京都")?;
+/// # let dictionary = Dictionary::new(builder.build()?)?;
+/// let mut found = Vec::new();
+/// let mut reading = String::new();
+/// let mut cursor = dictionary.start();
+/// for character in "きょうとは".chars() {
+///     let Some(next) = dictionary.advance(cursor, character) else {
+///         break;
+///     };
+///     cursor = next;
+///     reading.push(character);
+///     for word in dictionary.words(cursor) {
+///         found.push(dictionary.surface(word, &reading).into_owned());
+///     }
+/// }
+/// assert_eq!(found, ["今日", "京都"]);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Cursor {
     node: CompiledAddr,
     output: u64,
 }
 
 /// 予測検索の結果。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Prediction {
     /// 全体の読み。
     pub reading: String,
@@ -290,6 +322,9 @@ impl fmt::Debug for Dictionary {
 
 impl Dictionary {
     /// バイト列を辞書として開く。
+    ///
+    /// 節の位置と長さだけを調べる。単語を 1 件ずつ調べると、辞書の全体をメモリに読み込むため
+    /// である。[`builder`] で作っていないバイト列では、後の検索と変換が panic することがある。
     ///
     /// # Errors
     ///
@@ -347,6 +382,10 @@ impl Dictionary {
     }
 
     /// 索引を 1 文字進める。続きの読みがない場合は `None` を返す。
+    ///
+    /// # Panics
+    ///
+    /// 別の辞書の位置を渡すと、panic することがある。
     #[must_use]
     pub fn advance(&self, cursor: Cursor, character: char) -> Option<Cursor> {
         let node = self.readings.node(cursor.node);
@@ -358,6 +397,10 @@ impl Dictionary {
     }
 
     /// 索引の位置で終わる読みを持つ単語を返す。
+    ///
+    /// # Panics
+    ///
+    /// 別の辞書の位置を渡すと、panic することがある。
     pub fn words(&self, cursor: Cursor) -> impl Iterator<Item = Word> {
         let node = self.readings.node(cursor.node);
         let range = if node.is_final() {
@@ -430,6 +473,10 @@ impl Dictionary {
     }
 
     /// 単語の表記を返す。`reading` には、単語の検索に使った読みを渡す。
+    ///
+    /// # Panics
+    ///
+    /// 別の辞書の単語を渡すと、panic することがある。
     #[must_use]
     pub fn surface<'a>(&'a self, word: Word, reading: &'a str) -> Cow<'a, str> {
         match word.surface {
@@ -444,12 +491,20 @@ impl Dictionary {
     }
 
     /// 2 つの単語の接続コストを返す。
+    ///
+    /// # Panics
+    ///
+    /// 品詞が辞書にない場合に panic する。
     #[must_use]
     pub fn connection_cost(&self, left_word: PosId, right_word: PosId) -> i32 {
         self.connections_to(right_word).cost(left_word)
     }
 
     /// `right_word` を右側に置く時の、接続コストの表を返す。
+    ///
+    /// # Panics
+    ///
+    /// 品詞が辞書にない場合に panic する。
     #[must_use]
     pub fn connections_to(&self, right_word: PosId) -> Connections<'_> {
         let row = self.dimension * size_of::<i16>();
@@ -458,21 +513,35 @@ impl Dictionary {
     }
 
     /// 2 つの単語の間が文節の境界である場合に `true` を返す。
+    ///
+    /// # Panics
+    ///
+    /// 品詞が辞書にない場合に panic する。
     #[must_use]
     pub fn is_boundary(&self, left_word: PosId, right_word: PosId) -> bool {
         let row = self.dimension.div_ceil(8);
         let column = left_word.index();
+        // 検査しない場合は、隣の行の値を返す。
+        assert!(column < self.dimension, "辞書にない品詞である: {left_word}");
         let byte = self.boundaries.as_ref()[right_word.index() * row + column / 8];
         byte & (1 << (column % 8)) != 0
     }
 
     /// 単語を文節の先頭に置く時のコストを返す。
+    ///
+    /// # Panics
+    ///
+    /// 品詞が辞書にない場合に panic する。
     #[must_use]
     pub fn prefix_penalty(&self, left: PosId) -> i32 {
         i32::from(self.penalty(left.index() * 2))
     }
 
     /// 単語を文節の末尾に置く時のコストを返す。
+    ///
+    /// # Panics
+    ///
+    /// 品詞が辞書にない場合に panic する。
     #[must_use]
     pub fn suffix_penalty(&self, right: PosId) -> i32 {
         i32::from(self.penalty(right.index() * 2 + 1))
@@ -502,6 +571,10 @@ pub struct Connections<'a>(&'a [u8]);
 
 impl Connections<'_> {
     /// `left_word` を左側に置く時の接続コストを返す。
+    ///
+    /// # Panics
+    ///
+    /// 品詞が辞書にない場合に panic する。
     #[must_use]
     pub fn cost(self, left_word: PosId) -> i32 {
         i32::from(read_i16(self.0, left_word.index() * size_of::<i16>()))
@@ -677,6 +750,13 @@ mod tests {
         assert!(!dictionary.is_boundary(NOUN, PARTICLE));
         assert_eq!(dictionary.prefix_penalty(PARTICLE), 7);
         assert_eq!(dictionary.suffix_penalty(PARTICLE), 9);
+    }
+
+    #[test]
+    #[should_panic(expected = "辞書にない品詞")]
+    fn does_not_read_the_boundary_of_another_word() {
+        // 品詞の数より大きい番号は、隣の行の値に対応する。
+        let _ = dictionary().is_boundary(PosId::new(8), PosId::BOUNDARY);
     }
 
     #[test]

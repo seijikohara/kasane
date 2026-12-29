@@ -56,6 +56,9 @@ define_class!(
     // SAFETY:
     // - `IMKInputController` は、サブクラスを作るためのクラスである。
     // - `Controller` は `Drop` を実装しない。
+    // - `toggleLiveConversion:` と `toggleLanguageModel:` の型は、メニューの項目が呼び出す
+    //   `- (void)action:(id)sender` と一致する。ほかのメソッドの型は、`IMKInputController.h` と
+    //   `IMKStateSetting`、`IMKServerInput` の宣言と一致する。
     #[unsafe(super(IMKInputController))]
     #[thread_kind = MainThreadOnly]
     // Info.plist の `InputMethodServerControllerClass` と一致する名前。

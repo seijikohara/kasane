@@ -28,6 +28,7 @@ use super::{
 use crate::{
     input_source::{self, JAPANESE_MODE, ROMAN_MODE},
     storage::Preferences,
+    ui::candidate_panel::Action,
 };
 
 /// 入力モードの変更を表す番号。Carbon の `kTextServiceInputModePropertyTag` に対応する。
@@ -338,12 +339,19 @@ impl Controller {
         }
     }
 
-    fn choose(&self, server: &Rc<Server>, index: usize) {
+    fn perform(&self, server: &Rc<Server>, action: Action) {
         let client = self.ivars().client.borrow().clone();
         let (Some((_, session)), Some(client)) = (self.ivars().session.get(), client) else {
             return;
         };
-        let outcome = session.borrow_mut().choose(index);
+        let outcome = {
+            let mut session = session.borrow_mut();
+            match action {
+                Action::Choose(index) => session.choose(index),
+                Action::PreviousPage => session.handle(KeyEvent::new(Key::PageUp)),
+                Action::NextPage => session.handle(KeyEvent::new(Key::PageDown)),
+            }
+        };
         self.apply(server, &client, &outcome.committed);
     }
 
@@ -372,9 +380,9 @@ pub(super) fn complete(completion: Completion) {
     }
 }
 
-/// 候補ウィンドウでクリックした候補を選ぶ。
-pub(super) fn choose(index: usize) {
+/// 候補ウィンドウでのマウスの操作を行う。
+pub(super) fn perform(action: Action) {
     if let (Some(server), Some(controller)) = (Server::get(), active()) {
-        controller.guard("choose", || controller.choose(&server, index));
+        controller.guard("perform", || controller.perform(&server, action));
     }
 }

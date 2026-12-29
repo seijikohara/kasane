@@ -13,7 +13,7 @@ use std::{fs::File, io::BufWriter, path::Path, sync::Arc, thread, time::Duration
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyWindowHandle, AppContext as _, Context, Entity, HeadlessAppContext, Pixels, Render,
-    SharedString, Size, Window, div, prelude::*, px, relative, size,
+    SharedString, Window, div, prelude::*, px, relative, size,
 };
 use image::{
     DynamicImage,
@@ -23,9 +23,9 @@ use kasane::{
     assets::Assets,
     host::{Host, Resources},
     settings_window::{self, Section, SettingsWindow, WINDOW_SIZE},
-    storage::Storage,
+    storage::{CandidateSize, Storage},
     theme::{ActiveTheme as _, Theme},
-    ui::candidate_panel::CandidatePanel,
+    ui::candidate_panel::{CandidatePanel, Layout},
 };
 use kasane_engine::{
     history::History,
@@ -114,7 +114,7 @@ const HISTORY: &[(&str, &str, u32)] = &[
 struct Editor {
     before: SharedString,
     view: View,
-    panel: Option<(Entity<CandidatePanel>, Size<Pixels>)>,
+    panel: Option<(Entity<CandidatePanel>, Layout)>,
 }
 
 impl Render for Editor {
@@ -135,7 +135,7 @@ impl Render for Editor {
                 .shape_line(text.to_owned().into(), EDITOR_FONT_SIZE, &[run], None)
                 .width()
         };
-        let left = EDITOR_PADDING + width(&self.before) - px(13.);
+        let left = EDITOR_PADDING + width(&self.before);
         div()
             .relative()
             .size_full()
@@ -162,13 +162,13 @@ impl Render for Editor {
                             .child(clause.text.clone())
                     })),
             )
-            .children(self.panel.clone().map(|(panel, size)| {
+            .children(self.panel.clone().map(|(panel, layout)| {
                 div()
                     .absolute()
                     .top(EDITOR_PADDING + EDITOR_LINE_HEIGHT + px(6.))
-                    .left(left)
-                    .w(size.width)
-                    .h(size.height)
+                    .left(left - layout.text_inset)
+                    .w(layout.size.width)
+                    .h(layout.size.height)
                     .line_height(relative(1.))
                     .child(panel)
             }))
@@ -278,8 +278,10 @@ fn render_typing(typing: &Typing, host: &Host, directory: &Path) -> Result<()> {
     let window = cx.open_window(size(EDITOR_WIDTH, typing.height), |window, cx| {
         let panel = view.panel.as_ref().map(|content| {
             let panel = cx.new(|cx| CandidatePanel::new(|_, _| {}, window, cx));
-            let size = panel.update(cx, |panel, cx| panel.show(content, window, cx));
-            (panel, size)
+            let layout = panel.update(cx, |panel, cx| {
+                panel.show(content, CandidateSize::default(), window, cx)
+            });
+            (panel, layout)
         });
         cx.new(|_| Editor {
             before: typing.before.into(),

@@ -27,7 +27,7 @@ use self::{
     word_list::WordList,
 };
 use crate::{
-    VERSION,
+    VERSION, accessibility,
     assets::{APP_ICON, Assets, Icon},
     bundle, input_source,
     storage::{Preferences, Storage},
@@ -129,7 +129,10 @@ pub fn run() -> anyhow::Result<()> {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            init(Theme::for_appearance(cx.window_appearance()), cx);
+            init(
+                Theme::for_appearance(cx.window_appearance(), accessibility::increases_contrast()),
+                cx,
+            );
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, WINDOW_SIZE, cx)),
                 window_min_size: Some(MIN_WINDOW_SIZE),

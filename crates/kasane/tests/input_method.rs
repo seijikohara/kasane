@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, reason = "失敗した時にテストを終える")]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
@@ -45,6 +45,8 @@ struct TextField {
     /// 未確定の文字列の、文節ごとの下線の太さ。
     underlines: RefCell<Vec<(String, isize)>>,
     mode: RefCell<String>,
+    /// 縦書きの入力欄かどうか。
+    is_vertical: Cell<bool>,
 }
 
 define_class!(
@@ -89,15 +91,21 @@ define_class!(
         }
 
         #[unsafe(method_id(attributesForCharacterIndex:lineHeightRectangle:))]
-        fn attributes(&self, index: usize, rect: *mut NSRect) -> Retained<NSDictionary> {
+        fn attributes(&self, index: usize, rect: *mut NSRect) -> Retained<NSDictionary<NSString, NSNumber>> {
+            let is_vertical = self.ivars().is_vertical.get();
+            let distance = 16. * index as f64;
             // SAFETY: 呼び出し側は、有効なポインタを渡す。
             unsafe {
-                *rect = NSRect::new(
-                    NSPoint::new(200. + 16. * index as f64, 500.),
-                    NSSize::new(1., 20.),
-                );
+                *rect = if is_vertical {
+                    NSRect::new(NSPoint::new(600., 500. - distance), NSSize::new(20., 1.))
+                } else {
+                    NSRect::new(NSPoint::new(200. + distance, 500.), NSSize::new(1., 20.))
+                };
             }
-            NSDictionary::new()
+            NSDictionary::from_retained_objects(
+                &[ns_string!("IMKTextOrientation")],
+                &[NSNumber::new_bool(!is_vertical)],
+            )
         }
 
         #[unsafe(method(windowLevel))]
@@ -271,6 +279,20 @@ async fn shows_candidates(cx: &AsyncApp) -> Vec<Duration> {
     field.responses
 }
 
+/// 縦書きの入力欄では、行の左に候補を表示する。
+async fn shows_candidates_beside_a_vertical_line(cx: &AsyncApp) {
+    let mut field = Field::new(cx);
+    field.client.ivars().is_vertical.set(true);
+    field.type_text("kisha").await;
+    field.type_text("  ").await;
+    let frame = panel().expect("候補ウィンドウがない").frame();
+    assert!(
+        frame.origin.x + frame.size.width <= 600.,
+        "行を隠す: {frame:?}"
+    );
+    field.commit();
+}
+
 /// 変換の対象の文節だけを、太い下線で示す。
 async fn underlines_the_focused_segment(cx: &AsyncApp) {
     const THIN: isize = 1;
@@ -353,6 +375,7 @@ fn main() {
             let mut responses = converts_while_typing(cx).await;
             responses.extend(shows_candidates(cx).await);
             underlines_the_focused_segment(cx).await;
+            shows_candidates_beside_a_vertical_line(cx).await;
             switches_modes(cx).await;
             report(responses);
             cx.update(|cx| cx.quit());

@@ -52,6 +52,19 @@ impl Document {
     }
 }
 
+/// 候補ウィンドウの文字の大きさ。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateSize {
+    /// 小
+    Small,
+    /// 中
+    #[default]
+    Medium,
+    /// 大
+    Large,
+}
+
 /// アプリの設定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,6 +76,8 @@ pub struct Preferences {
     pub language_model: bool,
     /// 挿入位置の前の文字列を、変換の手がかりに使う。
     pub surrounding_text: bool,
+    /// 候補ウィンドウの文字の大きさ。
+    pub candidate_size: CandidateSize,
 }
 
 impl Default for Preferences {
@@ -71,6 +86,7 @@ impl Default for Preferences {
             input: Settings::default(),
             language_model: true,
             surrounding_text: true,
+            candidate_size: CandidateSize::default(),
         }
     }
 }

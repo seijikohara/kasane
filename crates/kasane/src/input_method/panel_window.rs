@@ -6,9 +6,11 @@
 //! `NSWindow` の操作は、GPUI の処理を直接呼び出す。GPUI がアプリの状態を更新している間に
 //! 操作すると panic するため、すべての操作を更新の外で行う。
 
+use std::cell::RefCell;
+
 use gpui::{
-    AppContext as _, AsyncApp, Bounds, Pixels, Size, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, point, px, size,
+    AppContext as _, AsyncApp, Bounds, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, point, px, size,
 };
 use kasane_engine::{converter::Suggestion, session::Panel};
 use objc2::{Message as _, rc::Retained};
@@ -16,12 +18,25 @@ use objc2_app_kit::{NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::ui::candidate_panel::CandidatePanel;
+use super::client::Line;
+use crate::{
+    accessibility,
+    storage::CandidateSize,
+    theme,
+    ui::candidate_panel::{self, Action, CandidatePanel, Layout},
+};
 
 /// 行と候補ウィンドウの間隔。
 const LINE_GAP: f64 = 4.;
-/// 候補の文字と未確定の文字列の左端を揃えるための、ウィンドウの移動量。
-const TEXT_INSET: f64 = 13.;
+
+/// 1 つの画面の範囲。
+#[derive(Clone, Copy, Debug)]
+struct Screen {
+    /// 画面の全体。
+    frame: NSRect,
+    /// Dock とメニューバーを除く範囲。
+    visible: NSRect,
+}
 
 /// 候補ウィンドウ。
 pub(super) struct PanelWindow {
@@ -30,13 +45,15 @@ pub(super) struct PanelWindow {
     window: Retained<NSWindow>,
     view: Retained<NSView>,
     main_thread: MainThreadMarker,
+    /// 最後に読み上げを依頼した文。
+    announced: RefCell<Option<String>>,
 }
 
 impl PanelWindow {
     /// 非表示のウィンドウを作る。
     pub(super) async fn open(
         app: AsyncApp,
-        on_choose: impl Fn(usize, &mut gpui::App) + 'static,
+        on_action: impl Fn(Action, &mut gpui::App) + 'static,
     ) -> anyhow::Result<Self> {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -57,7 +74,7 @@ impl PanelWindow {
         };
         let handle = app
             .open_window(options, |window, cx| {
-                cx.new(|cx| CandidatePanel::new(on_choose, window, cx))
+                cx.new(|cx| CandidatePanel::new(on_action, window, cx))
             })
             .await?;
         let view = app.update(|cx| handle.update(cx, |_, window, _| native_view(window)))??;
@@ -73,6 +90,7 @@ impl PanelWindow {
             window,
             view,
             main_thread,
+            announced: RefCell::default(),
         };
         this.warm_up();
         Ok(this)
@@ -88,36 +106,56 @@ impl PanelWindow {
             }],
             selected: None,
         };
-        if self.update(&sample).is_some() {
+        if self.update(&sample, CandidateSize::default()).is_some() {
             self.draw();
         }
     }
 
     /// `line` の近くに内容を表示する。`level` は、入力先のウィンドウの重なりの順序である。
-    pub(super) fn show(&self, panel: &Panel, line: NSRect, level: isize) {
-        let Some(content) = self.update(panel) else {
+    pub(super) fn show(&self, panel: &Panel, size: CandidateSize, line: Line, level: isize) {
+        if !self.window.isVisible() {
+            self.app.update(theme::refresh);
+        }
+        let Some(layout) = self.update(panel, size) else {
             return;
         };
-        let screens: Vec<NSRect> = NSScreen::screens(self.main_thread)
+        let screens: Vec<Screen> = NSScreen::screens(self.main_thread)
             .iter()
-            .map(|screen| screen.visibleFrame())
+            .map(|screen| Screen {
+                frame: screen.frame(),
+                visible: screen.visibleFrame(),
+            })
             .collect();
         self.window
             .setLevel(NSPopUpMenuWindowLevel.max(level.saturating_add(1)));
         self.window
-            .setFrame_display(place(line, content, &screens), false);
+            .setFrame_display(place(line, &layout, &screens), false);
         // 描画の前に表示すると、前回の内容が一瞬見える。
         self.draw();
         self.window.orderFrontRegardless();
         self.window.invalidateShadow();
+        self.announce(panel);
     }
 
-    /// 内容を置き換え、内容が収まる大きさを返す。
-    fn update(&self, panel: &Panel) -> Option<Size<Pixels>> {
+    /// 選択している候補が変わった時に、読み上げを依頼する。
+    ///
+    /// 候補ウィンドウはキーボードの操作の対象にならないため、スクリーンリーダーは選択の
+    /// 変化に気付かない。
+    fn announce(&self, panel: &Panel) {
+        let text = candidate_panel::announcement(panel);
+        if self.announced.replace(text.clone()) != text
+            && let Some(text) = text
+        {
+            accessibility::announce(&text, self.main_thread);
+        }
+    }
+
+    /// 内容を置き換え、内容に合う寸法を返す。
+    fn update(&self, panel: &Panel, size: CandidateSize) -> Option<Layout> {
         self.app
             .update(|cx| {
                 self.handle
-                    .update(cx, |view, window, cx| view.show(panel, window, cx))
+                    .update(cx, |view, window, cx| view.show(panel, size, window, cx))
             })
             .inspect_err(|error| log::error!("候補ウィンドウを更新できない: {error:#}"))
             .ok()
@@ -131,6 +169,7 @@ impl PanelWindow {
 
     /// 非表示にする。
     pub(super) fn hide(&self) {
+        self.announced.take();
         if self.window.isVisible() {
             self.window.orderOut(None);
         }
@@ -150,48 +189,101 @@ fn native_view(window: &gpui::Window) -> anyhow::Result<Retained<NSView>> {
     Ok(view.retain())
 }
 
-/// ウィンドウの範囲を決める。行の下に置き、画面に収まらない場合は行の上に置く。
-fn place(line: NSRect, content: Size<Pixels>, screens: &[NSRect]) -> NSRect {
-    let size = NSSize::new(content.width.to_f64(), content.height.to_f64());
-    let below = line.origin.y - LINE_GAP - size.height;
-    let above = line.origin.y + line.size.height + LINE_GAP;
-    let left = line.origin.x - TEXT_INSET;
-
-    let Some(screen) = screens.iter().find(|screen| {
-        let right = screen.origin.x + screen.size.width;
-        let top = screen.origin.y + screen.size.height;
-        (screen.origin.x..right).contains(&line.origin.x)
-            && line.origin.y < top
-            && line.origin.y + line.size.height > screen.origin.y
-    }) else {
-        return NSRect::new(NSPoint::new(left, below), size);
-    };
-    let y = if below >= screen.origin.y {
-        below
+/// ウィンドウの範囲を決める。
+///
+/// 横書きでは行の下に、縦書きでは行の左に置く。次の行がある側である。画面に収まらない場合は、
+/// 行の反対側に置く。ページを移動しても同じ側に置くため、最も高いページで判断する。
+fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
+    let size = NSSize::new(layout.size.width.to_f64(), layout.size.height.to_f64());
+    let max_height = layout.max_height.to_f64();
+    let NSRect {
+        origin,
+        size: line_size,
+    } = line.rect;
+    let (right, top) = (origin.x + line_size.width, origin.y + line_size.height);
+    // 行は、Dock やメニューバーの横にあることもある。
+    let area = screens
+        .iter()
+        .find(|screen| {
+            let NSRect { origin: min, size } = screen.frame;
+            (min.x..min.x + size.width).contains(&origin.x)
+                && (min.y..min.y + size.height).contains(&origin.y)
+        })
+        .map(|screen| screen.visible);
+    let (min, max) = area.map_or(
+        (
+            NSPoint::new(f64::MIN, f64::MIN),
+            NSPoint::new(f64::MAX, f64::MAX),
+        ),
+        |NSRect { origin, size }| {
+            let max = NSPoint::new(origin.x + size.width, origin.y + size.height);
+            (origin, max)
+        },
+    );
+    let position = if line.is_vertical {
+        let left = origin.x - LINE_GAP - size.width;
+        let x = if left >= min.x {
+            left
+        } else {
+            right + LINE_GAP
+        };
+        let y = (top - size.height).min(max.y - size.height).max(min.y);
+        NSPoint::new(x, y)
     } else {
-        above.min(screen.origin.y + screen.size.height - size.height)
+        let y = if origin.y - LINE_GAP - max_height >= min.y {
+            origin.y - LINE_GAP - size.height
+        } else {
+            (top + LINE_GAP).min(max.y - size.height)
+        };
+        let x = (origin.x - layout.text_inset.to_f64())
+            .min(max.x - size.width)
+            .max(min.x);
+        NSPoint::new(x, y)
     };
-    let last_x = screen.origin.x + screen.size.width - size.width;
-    let x = left.min(last_x).max(screen.origin.x);
-    NSRect::new(NSPoint::new(x, y), size)
+    NSRect::new(position, size)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SCREEN: NSRect = NSRect {
-        origin: NSPoint { x: 0., y: 0. },
-        size: NSSize {
-            width: 1_000.,
-            height: 800.,
+    /// 下の 80 の範囲に Dock がある画面。
+    const SCREEN: Screen = Screen {
+        frame: NSRect {
+            origin: NSPoint { x: 0., y: 0. },
+            size: NSSize {
+                width: 1_000.,
+                height: 800.,
+            },
+        },
+        visible: NSRect {
+            origin: NSPoint { x: 0., y: 80. },
+            size: NSSize {
+                width: 1_000.,
+                height: 700.,
+            },
         },
     };
 
-    fn origin(x: f64, y: f64) -> (f64, f64) {
-        let line = NSRect::new(NSPoint::new(x, y), NSSize::new(1., 20.));
-        let frame = place(line, size(px(200.), px(100.)), &[SCREEN]);
+    fn layout(height: f32) -> Layout {
+        Layout {
+            size: size(px(200.), px(height)),
+            max_height: px(100.),
+            text_inset: px(13.),
+        }
+    }
+
+    fn origin_of(x: f64, y: f64, height: f32) -> (f64, f64) {
+        let line = Line {
+            rect: NSRect::new(NSPoint::new(x, y), NSSize::new(1., 20.)),
+            is_vertical: false,
+        };
+        let frame = place(line, &layout(height), &[SCREEN]);
         (frame.origin.x, frame.origin.y)
+    }
+
+    fn origin(x: f64, y: f64) -> (f64, f64) {
+        origin_of(x, y, 100.)
     }
 
     #[test]
@@ -201,12 +293,38 @@ mod tests {
 
     #[test]
     fn moves_above_the_line_at_the_bottom_of_the_screen() {
-        assert_eq!(origin(300., 50.), (287., 74.));
+        assert_eq!(origin(300., 150.), (287., 174.));
+    }
+
+    #[test]
+    fn moves_above_a_line_beside_the_dock() {
+        assert_eq!(origin(300., 20.), (287., 44.));
+    }
+
+    #[test]
+    fn stays_on_the_same_side_when_the_page_becomes_shorter() {
+        assert_eq!(origin_of(300., 150., 40.), (287., 174.));
+        assert_eq!(origin_of(300., 400., 40.), (287., 356.));
     }
 
     #[test]
     fn stays_on_the_screen() {
         assert_eq!(origin(990., 400.).0, 800.);
         assert_eq!(origin(2., 400.).0, 0.);
+    }
+
+    #[test]
+    fn appears_beside_a_vertical_line() {
+        let origin = |x, y| {
+            let line = Line {
+                rect: NSRect::new(NSPoint::new(x, y), NSSize::new(20., 1.)),
+                is_vertical: true,
+            };
+            let frame = place(line, &layout(100.), &[SCREEN]);
+            (frame.origin.x, frame.origin.y)
+        };
+        assert_eq!(origin(500., 400.), (296., 301.));
+        assert_eq!(origin(100., 400.), (124., 301.));
+        assert_eq!(origin(500., 100.), (296., 80.));
     }
 }

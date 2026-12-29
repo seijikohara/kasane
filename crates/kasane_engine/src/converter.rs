@@ -132,6 +132,17 @@ pub struct Candidate {
     pos: Option<(PosId, PosId)>,
 }
 
+impl Candidate {
+    /// 品詞の情報を持たない候補を作る。
+    pub fn new(surface: impl Into<String>, note: Option<&'static str>) -> Self {
+        Self {
+            surface: surface.into(),
+            note,
+            pos: None,
+        }
+    }
+}
+
 /// 続きの予測。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
@@ -603,11 +614,7 @@ impl CandidateList {
 
 impl From<Variant> for Candidate {
     fn from(variant: Variant) -> Self {
-        Self {
-            surface: variant.surface,
-            note: Some(variant.note),
-            pos: None,
-        }
+        Self::new(variant.surface, Some(variant.note))
     }
 }
 

@@ -9,6 +9,8 @@
 
 use gpui::{App, Context, FontFeatures, Global, Hsla, Subscription, Window, WindowAppearance, rgb};
 
+use crate::accessibility;
+
 /// 1 つの外観の配色。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -26,6 +28,10 @@ pub struct Theme {
     pub hover: Hsla,
     /// 境界線。
     pub border: Hsla,
+    /// 入力欄の枠。
+    pub control_border: Hsla,
+    /// 分類の一覧で、選択した項目の背景。
+    pub selection: Hsla,
     /// 本文。
     pub text: Hsla,
     /// 補足の文字。
@@ -49,10 +55,27 @@ impl Global for Theme {}
 impl Theme {
     /// macOS の外観に合う配色を返す。
     #[must_use]
-    pub fn for_appearance(appearance: WindowAppearance) -> Self {
-        match appearance {
+    pub fn for_appearance(appearance: WindowAppearance, increases_contrast: bool) -> Self {
+        let theme = match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
             WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
+        };
+        if increases_contrast {
+            theme.with_increased_contrast()
+        } else {
+            theme
+        }
+    }
+
+    /// 面と部品の境界と、補足の文字を見分けやすくする。
+    #[must_use]
+    pub fn with_increased_contrast(self) -> Self {
+        Self {
+            border: self.control_border,
+            control_border: self.text,
+            text_muted: self.text,
+            on_accent_muted: self.on_accent,
+            ..self
         }
     }
 
@@ -67,6 +90,8 @@ impl Theme {
             control: color(0x34404A),
             hover: color(0x2F3942),
             border: color(0x3A4650),
+            control_border: color(0x728290),
+            selection: color(0x34404A),
             text: color(0xE9EEF2),
             text_muted: color(0xA3B0BB),
             accent: color(0x276E93),
@@ -89,6 +114,8 @@ impl Theme {
             control: color(0xE4EAEE),
             hover: color(0xEDF2F5),
             border: color(0xD5DDE3),
+            control_border: color(0x7E8C97),
+            selection: color(0xCBD7DF),
             text: color(0x18222A),
             text_muted: color(0x55646F),
             accent: color(0x165E83),
@@ -117,12 +144,22 @@ impl ActiveTheme for App {
 /// ウィンドウの最上位のビューが呼び出す。
 pub fn follow_appearance<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Subscription {
     cx.observe_window_appearance(window, |_, window, cx| {
-        let theme = Theme::for_appearance(window.appearance());
-        if *cx.theme() != theme {
-            cx.set_global(theme);
-            cx.refresh_windows();
-        }
+        apply(window.appearance(), cx);
     })
+}
+
+/// 現在の macOS の設定を、配色に反映する。GPUI は、「コントラストを上げる」の変更を
+/// 通知しない。
+pub fn refresh(cx: &mut App) {
+    apply(cx.window_appearance(), cx);
+}
+
+fn apply(appearance: WindowAppearance, cx: &mut App) {
+    let theme = Theme::for_appearance(appearance, accessibility::increases_contrast());
+    if *cx.theme() != theme {
+        cx.set_global(theme);
+        cx.refresh_windows();
+    }
 }
 
 /// 数字の幅を揃える。候補を移動した時に、番号と件数の位置が変わらない。
@@ -163,9 +200,18 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    fn themes() -> [Theme; 4] {
+        [
+            Theme::dark(),
+            Theme::light(),
+            Theme::dark().with_increased_contrast(),
+            Theme::light().with_increased_contrast(),
+        ]
+    }
+
     #[test]
     fn texts_are_readable() {
-        for theme in [Theme::dark(), Theme::light()] {
+        for theme in themes() {
             for (text, background) in [
                 (theme.text, theme.floating),
                 (theme.text_muted, theme.floating),
@@ -174,6 +220,7 @@ mod tests {
                 (theme.text_muted, theme.surface),
                 (theme.text_muted, theme.sidebar),
                 (theme.text, theme.control),
+                (theme.text, theme.selection),
                 (theme.on_accent, theme.accent),
                 (theme.on_accent_muted, theme.accent),
                 (theme.critical, theme.surface),
@@ -185,7 +232,7 @@ mod tests {
 
     #[test]
     fn controls_are_distinguishable() {
-        for theme in [Theme::dark(), Theme::light()] {
+        for theme in themes() {
             for (part, background) in [
                 // スイッチのつまみ。位置が、オンとオフを表す。
                 (theme.on_accent, theme.accent),
@@ -193,6 +240,8 @@ mod tests {
                 (theme.focus_ring, theme.background),
                 (theme.focus_ring, theme.surface),
                 (theme.focus_ring, theme.sidebar),
+                (theme.control_border, theme.surface),
+                (theme.control_border, theme.background),
             ] {
                 assert_contrast(part, background, MIN_CONTROL_CONTRAST);
             }

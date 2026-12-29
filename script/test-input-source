@@ -187,6 +187,8 @@ type_in_browser() {
     expect "$1 でライブ変換を表示する" "*\[$converted\]*" "$tool" title "$1"
     "$tool" key "$space_key"
     expect "$1 で候補の一覧を表示する" 1 "$tool" panels Kasane
+    # ブラウザは、候補の一覧より後に、文節の下線を描き直す。
+    sleep 1
     capture "browser-candidates"
     "$tool" key "$return_key"
     expect "$1 で確定する" "*\[$converted\]*" "$tool" title "$1"

@@ -10,7 +10,7 @@ use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordC
 
 use super::{
     actions::Cancel,
-    notice::{Kind, Notice},
+    notice::{Kind, Notice, footer},
 };
 use crate::{
     assets::Icon,
@@ -19,7 +19,7 @@ use crate::{
     ui::{
         components::{Button, Choice, caption, card, radio_group},
         list::{Command, ListState, Row, empty_message},
-        text_input::{TextChanged, TextInput, TextSubmitted},
+        text_input::{Redo, TextChanged, TextInput, TextSubmitted, Undo},
     },
 };
 
@@ -57,6 +57,8 @@ pub(super) struct WordList {
     class: WordClass,
     editing: Option<Editing>,
     search: Entity<TextInput>,
+    /// 入力欄の内容の誤り。
+    form_error: Option<Notice>,
     notice: Option<Notice>,
     list: ListState,
     undo: Vec<Step>,
@@ -77,13 +79,7 @@ impl WordList {
                 .detach();
                 cx.subscribe(&input, |this, _, _: &TextChanged, cx| {
                     // 入力を直し始めたら、エラーを消す。
-                    if this
-                        .notice
-                        .take_if(|notice| notice.kind == Kind::Error)
-                        .is_some()
-                    {
-                        this.clear_errors(cx);
-                    }
+                    this.clear_form_error(cx);
                 })
                 .detach();
                 input
@@ -97,6 +93,7 @@ impl WordList {
             class: WordClass::default(),
             editing: None,
             search,
+            form_error: None,
             notice: None,
             list: ListState::new(cx),
             undo: Vec::new(),
@@ -119,8 +116,16 @@ impl WordList {
         cx.notify();
     }
 
-    /// 入力欄の誤りの表示を消す。
-    fn clear_errors(&self, cx: &mut Context<Self>) {
+    /// 入力欄の誤りを、入力欄の下に表示する。
+    fn report_form_error(&mut self, text: String, cx: &mut Context<Self>) {
+        self.form_error = Some(Notice::new(Kind::Error, text));
+        cx.notify();
+    }
+
+    fn clear_form_error(&mut self, cx: &mut Context<Self>) {
+        if self.form_error.take().is_none() {
+            return;
+        }
         for input in [&self.reading, &self.surface] {
             input.update(cx, |input, cx| input.set_invalid(false, cx));
         }
@@ -129,7 +134,8 @@ impl WordList {
 
     /// 検索の入力欄を、キーボードの操作の対象にする。
     pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.focus_handle(cx).focus(window, cx);
+        self.search
+            .update(cx, |input, cx| input.start_editing(window, cx));
     }
 
     /// 検索の語を含む単語を選ぶ。新しい単語を先に並べる。
@@ -249,7 +255,7 @@ impl WordList {
         let word = match UserWord::new(reading, surface, self.class) {
             Ok(word) => word,
             Err(error) => {
-                self.clear_errors(cx);
+                self.clear_form_error(cx);
                 let input = if error == WordError::MissingSurface {
                     &self.surface
                 } else {
@@ -259,7 +265,7 @@ impl WordList {
                     input.set_invalid(true, cx);
                     input.focus_handle(cx).focus(window, cx);
                 });
-                self.report(Kind::Error, format!("{error}。"), cx);
+                self.report_form_error(format!("{error}。"), cx);
                 return;
             }
         };
@@ -288,11 +294,7 @@ impl WordList {
             return;
         };
         if !is_unique {
-            self.report(
-                Kind::Error,
-                "同じ読みと単語を登録済みである。".to_owned(),
-                cx,
-            );
+            self.report_form_error("同じ読みと単語を登録済みである。".to_owned(), cx);
             return;
         }
         self.record(format!("「{surface}」の{operation}"), difference);
@@ -338,11 +340,11 @@ impl WordList {
         cx.notify();
     }
 
-    fn fill(&self, reading: &str, surface: &str, window: &Window, cx: &mut Context<Self>) {
+    fn fill(&mut self, reading: &str, surface: &str, window: &Window, cx: &mut Context<Self>) {
         for (input, text) in [(&self.reading, reading), (&self.surface, surface)] {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
         }
-        self.clear_errors(cx);
+        self.clear_form_error(cx);
     }
 
     /// 一覧の行の単語を返す。
@@ -406,13 +408,18 @@ impl WordList {
         let (mut added, mut registered, mut unusable) = (0, 0, 0);
         let add = |dictionary: &mut UserDictionary| {
             for word in words.words() {
-                if UserWord::new(&word.reading, &word.surface, word.class).is_err() {
-                    unusable += 1;
-                } else if dictionary.add(word.clone()) {
-                    added += 1;
-                } else {
-                    registered += 1;
-                }
+                let comment = word.comment.clone();
+                let count = match UserWord::new(&word.reading, &word.surface, word.class) {
+                    Err(_) => &mut unusable,
+                    Ok(word) => {
+                        if dictionary.add(UserWord { comment, ..word }) {
+                            &mut added
+                        } else {
+                            &mut registered
+                        }
+                    }
+                };
+                *count += 1;
             }
         };
         let Some(difference) = self.save(add, cx) else {
@@ -463,6 +470,9 @@ impl WordList {
     fn form(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
         let is_editing = self.editing.is_some();
+        let has_steps = [&self.reading, &self.surface]
+            .iter()
+            .any(|input| input.read(cx).has_steps());
         let register = if is_editing {
             Button::new("register", "更新")
         } else {
@@ -482,6 +492,12 @@ impl WordList {
             .flex_none()
             .gap_3()
             .p_4()
+            // 一方の入力欄に変更がある間は、もう一方の入力欄の取り消しを、辞書の取り消しに
+            // しない。
+            .when(has_steps, |this| {
+                this.on_action(|_: &Undo, _, _| {})
+                    .on_action(|_: &Redo, _, _| {})
+            })
             .child(
                 div()
                     .flex()
@@ -502,6 +518,7 @@ impl WordList {
                             .on_click(cx.listener(|this, _, window, cx| this.register(window, cx))),
                     ),
             )
+            .children(self.form_error.as_ref().map(|error| error.text(theme)))
             .child(div().flex().child(radio_group(
                 Choice {
                     label: "品詞",
@@ -548,14 +565,7 @@ impl WordList {
                     Icon::Trash,
                 )
                 .in_list(tint)
-                .on_click(
-                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                        // 2 回目のクリックは、繰り上がった次の行に届く。
-                        if event.click_count() < 2 {
-                            this.remove(index, window, cx);
-                        }
-                    }),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
                 .into_any_element(),
             ]
         };
@@ -597,16 +607,6 @@ impl Render for WordList {
                 this.on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
             })
             .child(self.form(theme, cx))
-            .children(self.notice.as_ref().map(|notice| {
-                notice.render(theme, move |window, cx| {
-                    // ウィンドウを閉じた後の操作は、結果を使わない。
-                    drop(this.update(cx, |this, cx| {
-                        this.undo(window, cx);
-                        // 押したボタンは、画面から消える。
-                        this.list.focus_handle.focus(window, cx);
-                    }));
-                })
-            }))
             .child(
                 div()
                     .flex()
@@ -652,6 +652,19 @@ impl Render for WordList {
                         }
                     }),
             )
+            .child(footer(
+                self.notice.as_ref(),
+                self.visible.len(),
+                theme,
+                move |window, cx| {
+                    // ウィンドウを閉じた後の操作は、結果を使わない。
+                    drop(this.update(cx, |this, cx| {
+                        this.undo(window, cx);
+                        // 押したボタンは、画面から消える。
+                        this.list.focus_handle.focus(window, cx);
+                    }));
+                },
+            ))
     }
 }
 
@@ -739,9 +752,10 @@ mod tests {
     }
 
     fn has_error(list: &WordList) -> bool {
-        list.notice
-            .as_ref()
-            .is_some_and(|notice| notice.kind == Kind::Error)
+        list.form_error
+            .iter()
+            .chain(&list.notice)
+            .any(|notice| notice.kind == Kind::Error)
     }
 
     #[gpui::test]
@@ -756,6 +770,38 @@ mod tests {
         list.read_with(cx, |list, cx| {
             assert!(!has_error(list));
             assert_eq!(list.reading.read(cx).text(), "かさね");
+        });
+    }
+
+    #[gpui::test]
+    fn clears_the_error_after_another_operation(cx: &mut TestAppContext) {
+        let (_directory, _storage, list, cx) = open(cx);
+        add(&list, "あい", "藍", cx);
+        list.update_in(cx, |list, window, cx| {
+            list.register(window, cx);
+            assert!(list.form_error.is_some());
+            list.remove(0, window, cx);
+            list.reading.focus_handle(cx).focus(window, cx);
+        });
+        cx.simulate_input("そら");
+        list.read_with(cx, |list, _| assert!(list.form_error.is_none()));
+    }
+
+    #[gpui::test]
+    fn undoing_in_an_empty_field_keeps_the_registered_word(cx: &mut TestAppContext) {
+        let (_directory, storage, list, cx) = open(cx);
+        add(&list, "そら", "空", cx);
+        cx.simulate_input("うみ");
+        list.update_in(cx, |list, window, cx| {
+            list.surface.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        // 一覧の画面は、親のウィンドウに取り消しを任せない。
+        assert!(cx.update(|window, cx| window.is_action_available(&Undo, cx)));
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(storage.user_dictionary().unwrap().words().len(), 1);
+        list.read_with(cx, |list, cx| {
+            assert_eq!(list.reading.read(cx).text(), "うみ");
         });
     }
 

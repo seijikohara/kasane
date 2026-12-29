@@ -105,7 +105,7 @@ enum ButtonRole {
     Standard,
     /// 画面の主な操作。
     Primary,
-    /// 取り消せない操作。
+    /// 多くの内容を失う操作。
     Destructive,
 }
 
@@ -173,7 +173,7 @@ impl Button {
         }
     }
 
-    /// 取り消せない操作として表示する。
+    /// 多くの内容を失う操作として表示する。
     #[must_use]
     pub fn destructive(self) -> Self {
         Self {
@@ -247,7 +247,14 @@ impl RenderOnce for Button {
             .active(|style| style.opacity(0.7))
             .when_some(self.icon, |this, name| this.child(icon(name, text_color)))
             .when(self.shows_label, |this| this.child(self.label))
-            .when_some(self.on_click, |this, handler| this.on_click(handler))
+            .when_some(self.on_click, |this, handler| {
+                this.on_click(move |event, window, cx| {
+                    // 1 回目のクリックで画面が変わると、2 回目は別の対象に届く。
+                    if event.click_count() < 2 {
+                        handler(event, window, cx);
+                    }
+                })
+            })
     }
 }
 

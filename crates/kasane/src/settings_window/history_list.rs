@@ -3,12 +3,12 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
-    PromptButton, PromptLevel, Render, Window, div, prelude::*, px, uniform_list,
+    AnyElement, AppContext as _, Context, Entity, KeyDownEvent, MouseButton, PromptButton,
+    PromptLevel, Render, Window, div, prelude::*, px, uniform_list,
 };
 use kasane_engine::history::{History, HistoryEntry};
 
-use super::notice::{Kind, Notice};
+use super::notice::{Kind, Notice, footer};
 use crate::{
     assets::Icon,
     storage::Storage,
@@ -23,6 +23,14 @@ use crate::{
 /// すべての記録の削除を実行するボタンの名前。
 const REMOVE_ALL: &str = "すべて削除";
 
+/// 取り消せる削除。
+#[derive(Debug)]
+struct Removal {
+    /// 削除した内容。「〜の削除を取り消した。」のように使う。
+    target: String,
+    entries: Vec<HistoryEntry>,
+}
+
 /// 学習した変換の一覧。
 pub(super) struct HistoryList {
     storage: Storage,
@@ -32,10 +40,10 @@ pub(super) struct HistoryList {
     search: Entity<TextInput>,
     notice: Option<Notice>,
     list: ListState,
-    /// 削除した記録。最後の記録から順に、元に戻す。
-    removed: Vec<HistoryEntry>,
-    /// 元に戻した記録。最後の記録から順に、もう一度削除する。
-    restored: Vec<HistoryEntry>,
+    /// 実行した削除。最後の削除から順に、元に戻す。
+    removed: Vec<Removal>,
+    /// 元に戻した削除。最後の削除から順に、もう一度実行する。
+    restored: Vec<Removal>,
 }
 
 impl HistoryList {
@@ -59,7 +67,8 @@ impl HistoryList {
 
     /// 検索の入力欄を、キーボードの操作の対象にする。
     pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.focus_handle(cx).focus(window, cx);
+        self.search
+            .update(cx, |input, cx| input.start_editing(window, cx));
     }
 
     fn report(&mut self, kind: Kind, text: String, cx: &mut Context<Self>) {
@@ -119,7 +128,10 @@ impl HistoryList {
             return;
         }
         if let Some(entry) = removed {
-            self.removed.push(entry);
+            self.removed.push(Removal {
+                target: format!("「{surface}」"),
+                entries: vec![entry],
+            });
             self.restored.clear();
             self.report(Kind::Removal, format!("「{surface}」を削除した。"), cx);
         } else {
@@ -141,38 +153,48 @@ impl HistoryList {
 
     /// 最後に削除した記録を元に戻す。
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.removed.pop() else {
+        let Some(removal) = self.removed.pop() else {
             return;
         };
-        if self.change(|history| history.restore(entry.clone()), cx) {
-            let text = format!("「{}」の削除を取り消した。", entry.surface);
+        let restore = |history: &mut History| {
+            for entry in &removal.entries {
+                history.restore(entry.clone());
+            }
+        };
+        if self.change(restore, cx) {
+            let text = format!("{}の削除を取り消した。", removal.target);
             self.report(Kind::Info, text, cx);
-            self.restored.push(entry);
+            self.restored.push(removal);
         } else {
-            self.removed.push(entry);
+            self.removed.push(removal);
         }
     }
 
     /// 元に戻した記録を、もう一度削除する。
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.restored.pop() else {
+        let Some(removal) = self.restored.pop() else {
             return;
         };
-        let mut removed = None;
-        let remove =
-            |history: &mut History| removed = history.remove(&entry.reading, &entry.surface);
+        let mut entries = Vec::new();
+        let remove = |history: &mut History| {
+            entries.extend(
+                removal
+                    .entries
+                    .iter()
+                    .filter_map(|entry| history.remove(&entry.reading, &entry.surface)),
+            );
+        };
         if self.change(remove, cx) {
-            let text = format!("「{}」の削除をやり直した。", entry.surface);
+            let text = format!("{}の削除をやり直した。", removal.target);
             // 入力メソッドが先に削除した場合は、元に戻す記録がない。
-            let kind = if removed.is_some() {
-                Kind::Removal
+            if entries.is_empty() {
+                self.report(Kind::Info, text, cx);
             } else {
-                Kind::Info
-            };
-            self.removed.extend(removed);
-            self.report(kind, text, cx);
+                self.removed.push(Removal { entries, ..removal });
+                self.report(Kind::Removal, text, cx);
+            }
         } else {
-            self.restored.push(entry);
+            self.restored.push(removal);
         }
     }
 
@@ -180,8 +202,8 @@ impl HistoryList {
         let answer = window.prompt(
             PromptLevel::Warning,
             "すべての学習履歴を削除する",
-            Some("削除した履歴は、元に戻せない。"),
-            // macOS は、先頭のボタンを Return キーで選ぶ。取り消せない操作を先頭に置かない。
+            Some("設定画面を閉じるまでは、元に戻せる。"),
+            // macOS は、先頭のボタンを Return キーで選ぶ。削除を先頭に置かない。
             &[
                 PromptButton::cancel("キャンセル"),
                 PromptButton::ok(REMOVE_ALL),
@@ -201,12 +223,21 @@ impl HistoryList {
         .detach();
     }
 
-    /// すべての記録を削除する。1 件ずつ削除した記録も、元に戻せなくする。
+    /// すべての記録を削除する。
     fn remove_all(&mut self, cx: &mut Context<Self>) {
-        if self.change(|history| *history = History::default(), cx) {
-            self.removed.clear();
+        let mut entries = Vec::new();
+        let remove = |history: &mut History| {
+            entries.extend(history.iter().cloned());
+            *history = History::default();
+        };
+        if self.change(remove, cx) {
+            self.removed.push(Removal {
+                target: "すべての学習履歴".to_owned(),
+                entries,
+            });
             self.restored.clear();
-            self.report(Kind::Info, "すべての学習履歴を削除した。".to_owned(), cx);
+            let text = "すべての学習履歴を削除した。".to_owned();
+            self.report(Kind::Removal, text, cx);
         }
     }
 
@@ -236,14 +267,7 @@ impl HistoryList {
                     Icon::Trash,
                 )
                 .in_list(tint)
-                .on_click(
-                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                        // 2 回目のクリックは、繰り上がった次の行に届く。
-                        if event.click_count() < 2 {
-                            this.remove(index, window, cx);
-                        }
-                    }),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
                 .into_any_element(),
             ]
         };
@@ -275,16 +299,6 @@ impl Render for HistoryList {
             .flex_1()
             .min_h_0()
             .gap_3()
-            .children(self.notice.as_ref().map(|notice| {
-                notice.render(theme, move |window, cx| {
-                    // ウィンドウを閉じた後の操作は、結果を使わない。
-                    drop(this.update(cx, |this, cx| {
-                        this.undo(cx);
-                        // 押したボタンは、画面から消える。
-                        this.list.focus_handle.focus(window, cx);
-                    }));
-                })
-            }))
             .child(
                 div()
                     .flex()
@@ -326,21 +340,41 @@ impl Render for HistoryList {
                         }
                     }),
             )
+            .child(footer(
+                self.notice.as_ref(),
+                self.visible.len(),
+                theme,
+                move |window, cx| {
+                    // ウィンドウを閉じた後の操作は、結果を使わない。
+                    drop(this.update(cx, |this, cx| {
+                        this.undo(cx);
+                        // 押したボタンは、画面から消える。
+                        this.list.focus_handle.focus(window, cx);
+                    }));
+                },
+            ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point};
 
     use super::*;
     use crate::theme::Theme;
 
-    #[gpui::test]
-    fn removes_learned_conversions(cx: &mut TestAppContext) {
+    fn open<'a>(
+        surfaces: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Storage,
+        Entity<HistoryList>,
+        &'a mut VisualTestContext,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         let storage = Storage::new(directory.path().to_owned());
-        let lines = [("愛", 10), ("藍", 20)].map(|(surface, last_used)| {
+        let line = |(last_used, surface): (usize, &&str)| {
             serde_json::json!({
                 "reading": "あい",
                 "surface": surface,
@@ -350,7 +384,8 @@ mod tests {
                 "is_phrase": false,
             })
             .to_string()
-        });
+        };
+        let lines: Vec<String> = surfaces.iter().enumerate().map(line).collect();
         storage
             .change_history(|history| *history = History::from_json_lines(&lines.join("\n")))
             .unwrap();
@@ -360,12 +395,54 @@ mod tests {
             let storage = storage.clone();
             cx.add_window_view(|_, cx| HistoryList::new(storage, cx))
         };
-        let surfaces = |list: &HistoryList| -> Vec<String> {
-            list.visible
-                .iter()
-                .map(|entry| entry.surface.clone())
-                .collect()
+        (directory, storage, list, cx)
+    }
+
+    fn surfaces(list: &HistoryList) -> Vec<&str> {
+        list.visible
+            .iter()
+            .map(|entry| entry.surface.as_str())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn clicking_twice_removes_only_one_row(cx: &mut TestAppContext) {
+        let (_directory, _storage, list, cx) = open(&["赤", "青", "黄", "緑"], cx);
+        cx.run_until_parked();
+        let bounds = |cx: &mut VisualTestContext| {
+            list.read_with(cx, |list, _| {
+                list.list.scroll.0.borrow().base_handle.bounds()
+            })
         };
+        let before = bounds(cx);
+        // 最初の行のごみ箱を押す。
+        let position = before.top_right() + point(px(-20.), px(17.));
+        let click = |click_count, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                position,
+                click_count,
+                ..MouseDownEvent::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                position,
+                click_count,
+                ..MouseUpEvent::default()
+            });
+        };
+        click(1, cx);
+        list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["黄", "青", "赤"]));
+        // 結果の表示は、一覧を動かさない。
+        assert_eq!(bounds(cx), before);
+        click(2, cx);
+        list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["黄", "青", "赤"]));
+        click(1, cx);
+        list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["青", "赤"]));
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    fn removes_learned_conversions(cx: &mut TestAppContext) {
+        let (_directory, storage, list, cx) = open(&["愛", "藍"], cx);
         list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["藍", "愛"]));
 
         list.update_in(cx, |list, window, cx| {
@@ -380,12 +457,15 @@ mod tests {
         list.update(cx, HistoryList::redo);
         list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["愛"]));
 
-        // すべてを削除した後は、1 件ずつ削除した記録も残さない。
-        list.update(cx, |list, cx| {
-            list.remove_all(cx);
-            assert!(!list.can_undo());
-            assert!(!list.can_redo());
-        });
+        // すべての削除も、1 件の削除と同じ順に元に戻せる。
+        list.update(cx, HistoryList::remove_all);
+        assert!(storage.history().unwrap().is_empty());
+        list.update(cx, HistoryList::undo);
+        list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["愛"]));
+        list.update(cx, HistoryList::undo);
+        list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["藍", "愛"]));
+        list.update(cx, HistoryList::redo);
+        list.update(cx, HistoryList::redo);
         assert!(storage.history().unwrap().is_empty());
     }
 }

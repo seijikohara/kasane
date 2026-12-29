@@ -85,12 +85,17 @@ impl ListState {
         if keystroke.modifiers.modified() {
             return None;
         }
-        let index = self.selected.filter(|&index| index < count)?;
-        match keystroke.key.as_str() {
-            "pageup" => self.select(Some(index.saturating_sub(PAGE_ROWS))),
-            "pagedown" => self.select(Some((index + PAGE_ROWS).min(count - 1))),
-            _ => {}
+        let last = count.checked_sub(1)?;
+        let page = match keystroke.key.as_str() {
+            "pageup" => Some(self.selected.map_or(last, |i| i.saturating_sub(PAGE_ROWS))),
+            "pagedown" => Some(self.selected.map_or(0, |i| (i + PAGE_ROWS).min(last))),
+            _ => None,
+        };
+        if page.is_some() {
+            self.select(page);
+            return None;
         }
+        let index = self.selected.filter(|&index| index <= last)?;
         if event.is_held {
             return None;
         }
@@ -244,6 +249,11 @@ mod tests {
             assert_eq!(press("backspace"), (Some(1), Some(Command::Remove(1))));
             assert_eq!(press("pageup"), (Some(0), None));
             assert_eq!(press("pagedown"), (Some(2), None));
+            for (key, expected) in [("pageup", 2), ("pagedown", 0)] {
+                list.select(None);
+                assert_eq!(send(list, key, false), (Some(expected), None));
+            }
+            list.select(Some(2));
             list.limit(2);
             assert_eq!(list.selected(), Some(1));
             list.limit(0);

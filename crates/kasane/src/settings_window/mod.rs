@@ -1049,7 +1049,7 @@ mod tests {
         cx.simulate_input("襲");
         cx.simulate_keystrokes("enter tab tab tab tab tab tab tab down backspace");
         assert!(storage.user_dictionary().unwrap().words().is_empty());
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
+        cx.simulate_keystrokes("tab enter");
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("enter").unwrap(),
         });
@@ -1075,6 +1075,13 @@ mod tests {
         cx.run_until_parked();
         assert!(storage.history().unwrap().is_empty());
         assert!(cx.update(|window, cx| window.is_action_available(&CloseWindow, cx)));
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(storage.history().unwrap().len(), 1);
+
+        // 検索の語があれば、Esc キーで消す。
+        cx.simulate_keystrokes("cmd-f x escape");
+        cx.simulate_keystrokes("tab tab down backspace");
+        assert!(storage.history().unwrap().is_empty());
     }
 
     #[gpui::test]

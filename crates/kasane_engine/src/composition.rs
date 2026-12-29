@@ -17,7 +17,7 @@
 //! assert_eq!(composition.text(TextStyle::default()), "かさ");
 //! ```
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
@@ -111,16 +111,47 @@ impl TextStyle {
     }
 }
 
+/// 全角形のブロックと ASCII の符号位置の差。
+const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
+
 /// ASCII の図形文字と円記号を全角へ変換する。他の文字は変わらない。
 #[must_use]
 pub fn full_width(character: char) -> char {
-    /// 全角形のブロックと ASCII の符号位置の差。
-    const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
     match character {
         ' ' => '\u{3000}',
         '¥' => '￥',
         '!'..='~' => char::from_u32(u32::from(character) + FULL_WIDTH_OFFSET).unwrap_or(character),
         _ => character,
+    }
+}
+
+/// 全角形の記号、数字、英字を ASCII へ変換する。他の文字は変わらない。
+pub(crate) fn half_width(character: char) -> char {
+    match character {
+        '！'..='～' => {
+            char::from_u32(u32::from(character) - FULL_WIDTH_OFFSET).unwrap_or(character)
+        }
+        _ => character,
+    }
+}
+
+/// [`TextStyle`] による表記の違いを取り除く。文字数は変わらない。
+///
+/// 設定を変えた後の入力と、変える前に登録した読みを照合するために使う。
+pub(crate) fn without_style(text: &str) -> Cow<'_, str> {
+    let fold = |character| match character {
+        '、' => ',',
+        '。' => '.',
+        '〜' => '~',
+        '”' => '"',
+        '’' => '\'',
+        '¥' | '￥' => '\\',
+        _ => half_width(character),
+    };
+    if text.chars().all(|character| fold(character) == character) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().map(fold).collect())
     }
 }
 

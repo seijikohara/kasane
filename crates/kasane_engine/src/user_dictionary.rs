@@ -29,6 +29,7 @@ use std::{
 use thiserror::Error;
 
 use crate::{
+    composition::{Composition, TextStyle, half_width, without_style},
     dictionary::{PosId, SpecialPos},
     kana,
     lattice::ExtraWord,
@@ -145,12 +146,6 @@ pub enum WordError {
     /// 読みに、キーで入力できない文字が含まれる。
     #[error("読みに「{0}」を使えない。ひらがなで入力する必要がある")]
     UnusableCharacter(char),
-    /// 読みの英字が小文字で始まる。入力の時に、ローマ字として扱う。
-    #[error("小文字で始まる英字を、読みに使えない。ひらがなで入力する必要がある")]
-    Romaji,
-    /// 読みが、ファイルで注釈の行を表す記号で始まる。
-    #[error("読みの先頭には、「#」と「!」を使えない")]
-    CommentMark,
     /// 表記がない。
     #[error("単語を入力する必要がある")]
     MissingSurface,
@@ -160,7 +155,10 @@ pub enum WordError {
 }
 
 impl UserWord {
-    /// 単語を作る。読みのカタカナはひらがなに変換し、空白は取り除く。
+    /// 単語を作る。
+    ///
+    /// 読みは、キーで入力した時の文字列に直す。カタカナとローマ字はひらがなに、記号は既定の
+    /// 表記に変え、空白は取り除く。
     ///
     /// # Errors
     ///
@@ -168,35 +166,21 @@ impl UserWord {
     ///
     /// - 読みまたは表記が空である。
     /// - 読みが、漢字などの、キーで入力できない文字を含む。
-    /// - 読みの英字が小文字で始まる。大文字で始まる英字は、英字のまま入力できる。
-    /// - 読みが `#` または `!` で始まる。
     /// - 読みまたは表記が制御文字を含む。
     pub fn new(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
-        let word = Self::with_any_reading(reading, surface, class)?;
+        let word = Self::with_any_reading(&typed(reading), surface, class)?;
         if let Some(character) = word.reading.chars().find(|&character| !is_typed(character)) {
             return Err(WordError::UnusableCharacter(character));
-        }
-        let first_letter = word.reading.chars().find(char::is_ascii_alphabetic);
-        if first_letter.is_some_and(|letter| letter.is_ascii_lowercase()) {
-            return Err(WordError::Romaji);
         }
         Ok(word)
     }
 
     /// 読みの文字の種類を調べずに、単語を作る。
     fn with_any_reading(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
-        let reading: String = kana::to_hiragana(&kana::to_full_width_katakana(reading))
-            .trim()
-            .chars()
-            .filter(|&character| character.is_control() || !character.is_whitespace())
-            .map(half_width_letter)
-            .collect();
+        let reading = kana::to_hiragana(reading.trim());
         let surface = surface.trim().to_owned();
         if reading.is_empty() {
             return Err(WordError::MissingReading);
-        }
-        if reading.starts_with(COMMENT_MARKS) {
-            return Err(WordError::CommentMark);
         }
         if surface.is_empty() {
             return Err(WordError::MissingSurface);
@@ -211,18 +195,29 @@ impl UserWord {
             comment: String::new(),
         })
     }
+
+    /// 読みと表記が一致するかどうかを返す。記号と数字の幅の違いは無視する。
+    fn matches(&self, reading: &str, surface: &str) -> bool {
+        self.surface == surface && without_style(&self.reading) == without_style(reading)
+    }
 }
 
-/// 全角の英字を半角に変える。英字入力の読みは、半角である。
-fn half_width_letter(character: char) -> char {
-    /// 全角形のブロックと ASCII の符号位置の差。
-    const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
-    match character {
-        'Ａ'..='Ｚ' | 'ａ'..='ｚ' => {
-            char::from_u32(u32::from(character) - FULL_WIDTH_OFFSET).unwrap_or(character)
+/// キーで入力した時の読みを、既定の表記で返す。
+fn typed(reading: &str) -> String {
+    let reading = kana::to_hiragana(&kana::to_full_width_katakana(reading));
+    let mut composition = Composition::new();
+    for character in reading.trim().chars().map(half_width) {
+        // 制御文字は、使えない文字として後で報告する。
+        if character.is_whitespace() && !character.is_control() {
+            continue;
         }
-        _ => character,
+        if !character.is_ascii() {
+            composition.end_latin();
+        }
+        composition.insert(character);
     }
+    composition.resolve_pending();
+    composition.reading(TextStyle::default())
 }
 
 /// キーで入力できる文字かどうかを返す。
@@ -242,7 +237,7 @@ const fn is_typed(character: char) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserDictionary {
     words: Vec<UserWord>,
-    /// 読みと、`words` の添字の対応。
+    /// 表記の違いを除いた読みと、`words` の添字の対応。
     index: HashMap<String, Vec<usize>>,
     max_reading_length: usize,
 }
@@ -256,7 +251,8 @@ impl UserDictionary {
 
     /// 単語を追加する。同じ読みと表記の単語がある場合は `false` を返す。
     pub fn add(&mut self, word: UserWord) -> bool {
-        let indices = self.index.entry(word.reading.clone()).or_default();
+        let key = without_style(&word.reading).into_owned();
+        let indices = self.index.entry(key).or_default();
         if indices
             .iter()
             .any(|&index| self.words[index].surface == word.surface)
@@ -274,10 +270,11 @@ impl UserDictionary {
     ///
     /// 別の単語が `word` と同じ読みと表記を持つ場合は、変更せずに `false` を返す。
     pub fn replace(&mut self, reading: &str, surface: &str, word: UserWord) -> bool {
-        let is_target = |word: &UserWord| word.reading == reading && word.surface == surface;
-        let is_duplicate = self.words.iter().any(|other| {
-            !is_target(other) && other.reading == word.reading && other.surface == word.surface
-        });
+        let is_target = |word: &UserWord| word.matches(reading, surface);
+        let is_duplicate = self
+            .words
+            .iter()
+            .any(|other| !is_target(other) && other.matches(&word.reading, &word.surface));
         if is_duplicate {
             return false;
         }
@@ -293,13 +290,13 @@ impl UserDictionary {
     /// 読みと表記が一致する単語を削除する。
     pub fn remove(&mut self, reading: &str, surface: &str) {
         let mut words = std::mem::take(&mut self.words);
-        words.retain(|word| word.reading != reading || word.surface != surface);
+        words.retain(|word| !word.matches(reading, surface));
         *self = words.into_iter().collect();
     }
 
     fn find(&self, reading: &str, surface: &str) -> Option<&UserWord> {
         self.index
-            .get(reading)?
+            .get(without_style(reading).as_ref())?
             .iter()
             .map(|&index| &self.words[index])
             .find(|word| word.surface == surface)
@@ -318,10 +315,12 @@ impl UserDictionary {
     fn exchange(&mut self, removed: &[(usize, UserWord)], added: &[(usize, UserWord)]) {
         let removed: HashSet<_> = removed
             .iter()
-            .map(|(_, word)| (word.reading.as_str(), word.surface.as_str()))
+            .map(|(_, word)| (without_style(&word.reading), word.surface.as_str()))
             .collect();
         let mut words = std::mem::take(&mut self.words);
-        words.retain(|word| !removed.contains(&(word.reading.as_str(), word.surface.as_str())));
+        words.retain(|word| {
+            !removed.contains(&(without_style(&word.reading), word.surface.as_str()))
+        });
         for (index, word) in added {
             words.insert((*index).min(words.len()), word.clone());
         }
@@ -343,7 +342,7 @@ impl UserDictionary {
             WORD_COST
         };
         self.index
-            .get(reading)
+            .get(without_style(reading).as_ref())
             .into_iter()
             .flatten()
             .map(move |&index| {
@@ -517,31 +516,80 @@ mod tests {
         ] {
             assert_eq!(new(reading), Err(WordError::UnusableCharacter(character)));
         }
-        for reading in ["kasane", "かsaね", "ks", "ｋａｓａｎｅ"] {
-            assert_eq!(new(reading), Err(WordError::Romaji), "{reading}");
-        }
-        for reading in ["えーぴーあい2ごう", "Kasane", "かさね！", "USBめもり"] {
-            let word = new(reading).unwrap_or_else(|error| panic!("{reading}: {error}"));
-            assert_eq!(word.reading, reading);
+    }
+
+    #[test]
+    fn stores_the_reading_as_typed() {
+        for (reading, expected) in [
+            ("えーぴーあい2ごう", "えーぴーあい2ごう"),
+            ("ｶｻﾈ", "かさね"),
+            ("か さ　ね", "かさね"),
+            ("kasane", "かさね"),
+            ("ｋａｓａｎｅ", "かさね"),
+            ("ほn", "ほん"),
+            ("Ｋａｓａｎｅ", "Kasane"),
+            ("USBめもりa", "USBめもりあ"),
+            ("btw", "ｂｔｗ"),
+            ("ら-めん", "らーめん"),
+            ("か,さ/ね!", "か、さ・ね！"),
+            ("２ごう", "2ごう"),
+            ("1,000えん", "1,000えん"),
+        ] {
+            let word = UserWord::new(reading, "重", WordClass::Noun)
+                .unwrap_or_else(|error| panic!("{reading}: {error}"));
+            assert_eq!(word.reading, expected);
         }
     }
 
     #[test]
-    fn normalizes_the_reading() {
-        for reading in ["ｶｻﾈ", "か さ　ね", " カサネ "] {
+    fn finds_a_word_typed_in_any_style() {
+        use crate::composition::{Punctuation, Width};
+        let special = SpecialPos::default();
+        for reading in ["btw", "@@", "かさね!", "か,さ", "2ごう", "~\"'\\"] {
             let word = UserWord::new(reading, "重", WordClass::Noun).unwrap();
-            assert_eq!(word.reading, "かさね", "{reading}");
+            let dictionary = UserDictionary::from_iter([word]);
+            let mut composition = Composition::new();
+            reading.chars().for_each(|key| composition.insert(key));
+            composition.resolve_pending();
+            for (punctuation, width) in [
+                (Punctuation::ToutenKuten, Width::Half),
+                (Punctuation::CommaPeriod, Width::Full),
+            ] {
+                let typed = composition.reading(TextStyle {
+                    punctuation,
+                    digits: width,
+                    symbols: width,
+                });
+                let count = dictionary.lookup(&typed, special).count();
+                assert_eq!(count, 1, "{reading}: {typed}");
+            }
         }
-        let word = UserWord::new("Ｋａｓａｎｅ", "重", WordClass::Noun).unwrap();
-        assert_eq!(word.reading, "Kasane");
     }
 
     #[test]
-    fn rejects_a_reading_that_starts_with_a_comment_mark() {
-        // ファイルでは注釈の行になり、次の読み込みで失われる。
+    fn treats_readings_in_different_styles_as_the_same() {
+        let text = "ｂｔｗ\tby the way\t短縮よみ\t\n";
+        let mut dictionary: UserDictionary = text.parse().unwrap();
+        // 読み込んだだけの単語は、書き換えない。
+        assert_eq!(dictionary.to_string(), text);
+        let word = |surface| UserWord {
+            reading: "btw".to_owned(),
+            ..UserWord::new("btw", surface, WordClass::Abbreviation).unwrap()
+        };
+        assert!(!dictionary.add(word("by the way")));
+        assert!(dictionary.replace("btw", "by the way", word("By the way")));
+        assert_eq!(dictionary.words().len(), 1);
+        dictionary.remove("ｂｔｗ", "By the way");
+        assert!(dictionary.words().is_empty());
+    }
+
+    #[test]
+    fn keeps_a_reading_that_starts_with_a_comment_mark() {
+        // 半角のまま保存すると、注釈の行になり、次の読み込みで失われる。
         for reading in ["#たぐ", " !びっくり"] {
-            let word = UserWord::new(reading, "重", WordClass::Noun);
-            assert_eq!(word, Err(WordError::CommentMark), "{reading}");
+            let word = UserWord::new(reading, "重", WordClass::Noun).unwrap();
+            let dictionary = UserDictionary::from_iter([word]);
+            assert_eq!(dictionary.to_string().parse(), Ok(dictionary));
         }
     }
 

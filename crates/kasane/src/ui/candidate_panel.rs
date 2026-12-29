@@ -79,7 +79,7 @@ pub enum Action {
 type ActionHandler = Rc<dyn Fn(Action, &mut App)>;
 
 /// 内容に合うウィンドウの寸法。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// 内容が収まる大きさ。
     pub size: Size<Pixels>,

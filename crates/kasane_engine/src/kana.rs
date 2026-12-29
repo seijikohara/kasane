@@ -172,9 +172,10 @@ pub fn to_full_width_katakana(text: &str) -> String {
             .iter()
             .filter(|(_, half)| rest.starts_with(half))
             .max_by_key(|(_, half)| half.len())
-            .map_or((character, character.len_utf8()), |(full, half)| {
-                (*full, half.len())
-            });
+            .map_or_else(
+                || (character, character.len_utf8()),
+                |(full, half)| (*full, half.len()),
+            );
         converted.push(full);
         rest = &rest[length..];
     }

@@ -12,6 +12,9 @@ use gpui::{
     Stateful, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
     fill, point, prelude::*, px, relative, size,
 };
+use objc2::AnyThread as _;
+use objc2_app_kit::NSAttributedStringAppKitAdditions as _;
+use objc2_foundation::{NSAttributedString, NSString};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
@@ -68,6 +71,8 @@ actions!(
         DeleteWord,
         /// 先頭から挿入位置までを削除する。
         DeleteToStart,
+        /// 検索の語を消す。
+        ClearSearch,
         /// 直前の変更を取り消す。
         Undo,
         /// 取り消した変更をやり直す。
@@ -101,6 +106,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-end", SelectEnd, context),
         KeyBinding::new("alt-backspace", DeleteWord, context),
         KeyBinding::new("cmd-backspace", DeleteToStart, context),
+        KeyBinding::new("escape", ClearSearch, context),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
         KeyBinding::new("cmd-a", SelectAll, context),
@@ -210,6 +216,17 @@ impl TextInput {
     pub fn set_invalid(&mut self, is_invalid: bool, cx: &mut Context<Self>) {
         self.is_invalid = is_invalid;
         cx.notify();
+    }
+
+    /// 取り消しとやり直しの対象になる変更があるかどうかを返す。
+    pub(crate) const fn has_steps(&self) -> bool {
+        self.marked_range.is_some() || !self.undo.is_empty() || !self.redo.is_empty()
+    }
+
+    /// 文字列の全体を選択し、キーボードの操作の対象にする。
+    pub fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        self.select_all(window, cx);
     }
 
     /// 文字列を置き換える。置き換える前の内容には戻せない。
@@ -489,20 +506,28 @@ impl TextInput {
 
     /// `offset` より前にある語の先頭を返す。
     fn previous_word(&self, offset: usize) -> usize {
-        self.content[..offset]
-            .split_word_bound_indices()
-            .rfind(|(_, word)| !word.trim().is_empty())
-            .map_or(0, |(index, _)| index)
+        if offset == 0 {
+            return 0;
+        }
+        self.next_word_boundary(offset, false)
     }
 
     /// `offset` より後にある語の末尾を返す。
     fn next_word(&self, offset: usize) -> usize {
-        self.content[offset..]
-            .split_word_bound_indices()
-            .find(|(_, word)| !word.trim().is_empty())
-            .map_or(self.content.len(), |(index, word)| {
-                offset + index + word.len()
-            })
+        if offset == self.content.len() {
+            return offset;
+        }
+        self.next_word_boundary(offset, true)
+    }
+
+    /// macOS の標準の入力欄と同じ、語の区切りを返す。日本語の語は、macOS の辞書で分ける。
+    fn next_word_boundary(&self, offset: usize, is_forward: bool) -> usize {
+        let text = NSAttributedString::initWithString(
+            NSAttributedString::alloc(),
+            &NSString::from_str(&self.content),
+        );
+        let index = text.nextWordFromIndex_forward(self.offset_to_utf16(offset), is_forward);
+        self.offset_from_utf16(index)
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -704,8 +729,8 @@ impl Render for TextInput {
         };
         // 入力欄に変更の記録がある間は、画面の操作の取り消しに任せない。取り消しの連打が、
         // 直前の登録まで取り消すためである。
-        let has_steps =
-            self.marked_range.is_some() || !self.undo.is_empty() || !self.redo.is_empty();
+        let has_steps = self.has_steps();
+        let is_filled_search = self.icon.is_some() && !self.content.is_empty();
         Self::with_movement(div().id("text-input"), cx)
             .role(if self.icon.is_some() {
                 Role::SearchInput
@@ -725,6 +750,11 @@ impl Render for TextInput {
             .when(has_steps, |this| {
                 this.on_action(cx.listener(Self::undo))
                     .on_action(cx.listener(Self::redo))
+            })
+            .when(is_filled_search, |this| {
+                this.on_action(
+                    cx.listener(|this, _: &ClearSearch, window, cx| this.clear(window, cx)),
+                )
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1013,6 +1043,18 @@ mod tests {
         assert_eq!(press("down a cmd-left right cmd-backspace"), " a");
         assert_eq!(press("up shift-cmd-right b"), "b");
         assert_eq!(press("shift-up c"), "c");
+
+        // 日本語も、語の単位で移る。
+        input.update_in(cx, |input, window, cx| {
+            input.set_text("東京都民と会う", window, cx);
+            let end =
+                |input: &TextInput, offset| input.content[..input.next_word(offset)].to_owned();
+            assert_eq!(end(input, 0), "東京");
+            assert_eq!(end(input, "東京".len()), "東京都民");
+            assert_eq!(input.previous_word("東京都民".len()), "東京".len());
+            assert_eq!(input.next_word(input.content.len()), input.content.len());
+            assert_eq!(input.previous_word(0), 0);
+        });
     }
 
     #[gpui::test]

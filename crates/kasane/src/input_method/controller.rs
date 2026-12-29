@@ -95,7 +95,6 @@ define_class!(
                 let (Some(event), Some(client)) = (event, client) else {
                     return false;
                 };
-                trace(&format!("event {:?} code {} flags {:?} {:?}", event.r#type(), event.keyCode(), event.modifierFlags(), keys::interpret(event)));
                 event.r#type() == NSEventType::KeyDown
                     && self.handle_input(
                         keys::interpret(event),
@@ -439,13 +438,6 @@ struct Press {
     time: f64,
     /// キーを押し続けた時の、自動の反復かどうか。
     is_automatic: bool,
-}
-
-fn trace(text: &str) {
-    use std::io::Write as _;
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/kasane-trace.txt") {
-        drop(writeln!(file, "{text}"));
-    }
 }
 
 /// 2 回続けて押したと判断する間隔(秒)を返す。システム設定の、ダブルクリックの間隔に従う。

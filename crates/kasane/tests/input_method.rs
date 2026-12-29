@@ -268,6 +268,7 @@ const ENTER: u16 = 0x24;
 const ESCAPE: u16 = 0x35;
 const RIGHT: u16 = 0x7C;
 const BACKSPACE: u16 = 0x33;
+const QUOTE: u16 = 0x27;
 const EISU: u16 = 0x66;
 const KANA: u16 = 0x68;
 
@@ -408,7 +409,7 @@ async fn reverts_a_committed_text(cx: &AsyncApp) {
     assert_eq!((field.text(), field.marked()), (text, String::new()));
 }
 
-/// ファンクションキーで、文字種を変える。
+/// 入力中と、確定した文字列を読みに戻した後に、文字種を変える。
 async fn changes_the_character_form(cx: &AsyncApp) {
     // F6 から F10 までのキーコードと、macOS が割り当てる私用領域の文字。
     const KEYS: [(u16, &str, &str); 5] = [
@@ -443,6 +444,12 @@ async fn changes_the_character_form(cx: &AsyncApp) {
         assert_eq!(field.marked(), form);
         field.commit();
     }
+    // 英字で確定した後も、読みに戻してから Control キーの組み合わせで変えられる。
+    for (code, text, form) in [(BACKSPACE, "", "かんじ"), (QUOTE, "'", "kanji")] {
+        assert!(field.press(code, text, NSEventModifierFlags::Control).await);
+        assert_eq!(field.marked(), form);
+    }
+    field.commit();
 }
 
 async fn switches_modes(cx: &AsyncApp) {

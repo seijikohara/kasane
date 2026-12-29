@@ -29,7 +29,7 @@ readonly sentence="kyouhaiitenkidesu"
 readonly converted="今日はいい天気です"
 
 # キーコード
-readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 f10_key=109
+readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 f10_key=109 quote_key=39
 
 cd "$(dirname "$0")/.."
 tool="$(mktemp -d)/tool"
@@ -81,6 +81,7 @@ expect() {
         sleep 0.5
     done
     echo "::error::$description: 期待は「${pattern}」、実際は「${actual}」" >&2
+    return 1
 }
 
 select_kasane() {
@@ -228,26 +229,11 @@ capture reconversion
 expect "変換し直した後に改行する" 日本語⏎ "$tool" text TextEdit
 "$tool" type google
 "$tool" key "$return_key" "control+$delete_key" "$f10_key"
-expect "読みに戻してから英字に変える" 日本語⏎google "$tool" text TextEdit
-"$tool" key "$return_key"
-
-echo "== ファンクションキーの記録"
-echo "=== mark function" >>/tmp/kasane-trace.txt
-defaults read com.apple.symbolichotkeys >"$output/hotkeys.txt" 2>&1 || true
-defaults read -g com.apple.keyboard.fnState 2>&1 || true
-open_document function.txt
-select_kasane TextEdit
-for key in 97 98 100 101 109 fn+97 fn+98 fn+100 fn+101 fn+109 control+38 control+40 control+41 control+37 control+39; do
-    echo "=== key $key" >>/tmp/kasane-trace.txt
-    "$tool" type kanji
-    sleep 0.5
-    "$tool" key "$key"
-    sleep 1
-    echo "記録 $key: $("$tool" text TextEdit) 手前 $("$tool" front)"
-    "$tool" key "$return_key" "$return_key"
-    sleep 0.5
-done
-capture function
+expect "読みに戻してから F10 で英字に変える" 日本語⏎google "$tool" text TextEdit
+"$tool" key "$return_key" "control+$delete_key"
+expect "英字を読みに戻す" 日本語⏎ごおｇぇ "$tool" text TextEdit
+"$tool" key "control+$quote_key"
+expect "読みに戻してから ⌃' で英字に変える" 日本語⏎google "$tool" text TextEdit
 "$tool" key "$return_key"
 
 echo "== 縦書き"
@@ -388,7 +374,6 @@ capture candidates-fullscreen
 "$tool" key "$return_key"
 expect "フルスクリーンで確定する" 0 "$tool" panels Kasane
 
-cp /tmp/kasane-trace.txt "$output/" || true
 echo "== 終了の確認"
 reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"
 if [[ -n "$reports" ]]; then

@@ -138,72 +138,32 @@ capture guide-closed
 
 
 set +e
-look() { echo "--- $*"; "$@" 2>&1 | head -60; }
-type_line() { "$tool" type kawanihashiwokakeru; sleep 1; "$tool" key "$space_key"; sleep 1; }
+"$tool" enable com.apple.inputmethod.Kotoeri.RomajiTyping
+sleep 2; "$tool" added ""; "$tool" added com.apple
 
-echo "== 候補の操作(アクセシビリティ、ホイール、クリック)"
-touch "$output/document.txt"; open -a TextEdit "$output/document.txt"; sleep 3
-select_kasane TextEdit
-type_line
-look "$tool" place Kasane TextEdit
-look "$tool" dump Kasane
-look "$tool" scroll Kasane -3
-capture wheel-down
-look "$tool" dump Kasane
-look "$tool" press Kasane 前のページ
-capture ax-previous
-look "$tool" press Kasane 皮に
-sleep 1; capture ax-press
-look "$tool" text TextEdit; look "$tool" panels Kasane
-"$tool" key "$return_key"; "$tool" key "$return_key"; sleep 1
-
-echo "== 画面の下端"
-for _ in {1..40}; do "$tool" key "$return_key"; done
-type_line
-look "$tool" place Kasane TextEdit; capture bottom
-"$tool" key "$return_key"; sleep 1
-
-echo "== 縦書き"
-touch "$output/vertical.txt"; open -a TextEdit "$output/vertical.txt"; sleep 3
-look "$tool" item TextEdit "Make Layout Vertical"; sleep 1
-look "$tool" title TextEdit
-select_kasane TextEdit
-type_line
-look "$tool" place Kasane TextEdit; capture vertical
-"$tool" key "$return_key"; sleep 1; look "$tool" text TextEdit
-
-echo "== フルスクリーン"
-touch "$output/full.txt"; open -a TextEdit "$output/full.txt"; sleep 3
-look "$tool" fullscreen TextEdit; sleep 4
-"$tool" key "$kana_key"; sleep 1; look "$tool" current
-type_line
-look "$tool" place Kasane TextEdit; look "$tool" panels Kasane; capture fullscreen
-"$tool" key "$return_key"; sleep 1; look "$tool" text TextEdit
-osascript -e 'tell application "System Events" to keystroke "f" using {control down, command down}'; sleep 4
-
-echo "== Safari の画面"
-cat >"$output/page.html" <<'HTML'
-<!doctype html>
-<meta charset="utf-8">
-<title>ready</title>
-<textarea autofocus rows="8" cols="60">before</textarea>
-<p>visible text</p>
-HTML
-open -a Safari "$output/page.html"; sleep 6
-capture safari-before-input
-look "$tool" dump Safari
-sleep 5; capture safari-later
-"$tool" item Safari "Reload Page"; sleep 4; capture safari-reload
-
-echo "== VoiceOver"
-touch "$output/voice.txt"; open -a TextEdit "$output/voice.txt"; sleep 3
+# stage <名前> <入力メニューの項目> <間隔(ミリ秒)>
+stage() {
+    echo "--- $1"
+    touch "$output/$1.txt"; open -a TextEdit "$output/$1.txt"; sleep 4
+    "$tool" activate TextEdit; "$tool" choose "$2" || return; sleep 1; "$tool" current
+    "$tool" type kawanihashiwokakeru "$3"; sleep 3
+    echo "入力: $("$tool" text TextEdit)"; capture "$1-typed"
+    "$tool" key "$space_key"; sleep 3
+    echo "空白: $("$tool" text TextEdit) / ウィンドウ $("$tool" panels Kasane)"; capture "$1-space"
+    "$tool" key "$down_key"; sleep 3
+    echo "下: $("$tool" text TextEdit)"; capture "$1-down"
+    "$tool" key "$return_key"; sleep 2
+    echo "確定: $("$tool" text TextEdit)"; capture "$1-return"
+}
+stage off-kasane "Hiragana (Kasane)" 0
+stage off-apple Hiragana 0
 /System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
-sleep 8; capture voiceover-start
-"$tool" key 9; sleep 4; capture voiceover-started
-select_kasane TextEdit
-type_line; sleep 2; capture voiceover-candidates
-"$tool" key "$down_key"; sleep 2; capture voiceover-next
-"$tool" key "$down_key"; sleep 2; capture voiceover-next
-"$tool" key "$return_key"; sleep 2; capture voiceover-committed
+sleep 10; "$tool" key 9; sleep 10; capture voiceover
+stage on-us U.S. 0
+stage on-kasane "Hiragana (Kasane)" 0
+stage on-apple Hiragana 0
+stage on-us-slow U.S. 400
+stage on-kasane-slow "Hiragana (Kasane)" 400
+stage on-apple-slow Hiragana 400
 pkill -x VoiceOver
 is_complete=true

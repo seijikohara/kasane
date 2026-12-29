@@ -2,6 +2,11 @@
 //!
 //! GPUI の `input` の例を基にしている。日本語などの入力メソッドに対応する。
 
+#![expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI の `actions!` が作る型である"
+)]
+
 use std::ops::Range;
 
 use gpui::{

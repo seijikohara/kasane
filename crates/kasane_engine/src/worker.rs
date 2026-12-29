@@ -221,12 +221,15 @@ impl Worker {
     /// 言語モデルを使うかどうかを変える。使わない場合は、モデルを解放する。
     pub fn set_enabled(&self, is_enabled: bool) {
         let mut state = self.shared.lock();
-        if state.is_enabled != is_enabled {
-            state.is_enabled = is_enabled;
-            state.pending = None;
-            self.shared.latest.fetch_add(1, Ordering::Relaxed);
-            self.shared.changed.notify_all();
+        if state.is_enabled == is_enabled {
+            return;
         }
+        state.is_enabled = is_enabled;
+        state.pending = None;
+        // ロックを外した後に番号を進めると、間に届いた新しい依頼を中断する。
+        self.shared.latest.fetch_add(1, Ordering::Relaxed);
+        drop(state);
+        self.shared.changed.notify_all();
     }
 
     /// モデルを読み込み済みかどうかを返す。
@@ -278,6 +281,10 @@ impl ModelBackend {
 }
 
 impl Backend for ModelBackend {
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "結果を待つ間のロックは `Condvar` が外す。lint は、`Condvar` に渡したロックを区別しない"
+    )]
     fn convert(&mut self, job: Job, purpose: Purpose) -> Option<Conversion> {
         let limits = self.shared.limits;
         let mut state = self.shared.lock();

@@ -91,13 +91,14 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 # `assert!(list.is_empty())` を、テストで使う。
 assert_is_empty = "allow"
 dbg_macro = "warn"
-missing_const_for_fn = "warn"
-needless_pass_by_ref_mut = "warn"
-redundant_clone = "warn"
+# rustc の `unreachable_pub` と両立しない。`unreachable_pub` は、外部から使えない項目に
+# `pub(crate)` を求め、`redundant_pub_crate` は `pub` を求める。
+redundant_pub_crate = "allow"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 unwrap_used = "warn"

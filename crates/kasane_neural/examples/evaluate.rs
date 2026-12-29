@@ -58,12 +58,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             left_context: &item.context_text,
         };
         let start = Instant::now();
-        let conversion = match &mut model {
-            Some(model) => {
-                converter.convert_with_model(request, model, Effort { max_reviews }, &|| false)
-            }
-            None => converter.convert(request),
-        };
+        let conversion = model.as_mut().map_or_else(
+            || converter.convert(request),
+            |model| converter.convert_with_model(request, model, Effort { max_reviews }, &|| false),
+        );
         times.push(start.elapsed());
         let surface = conversion.surface();
         if item.expected_output.contains(&surface) {

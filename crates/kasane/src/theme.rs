@@ -10,7 +10,7 @@
 use gpui::{App, Context, FontFeatures, Global, Hsla, Subscription, Window, WindowAppearance, rgb};
 
 /// 1 つの外観の配色。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     /// ウィンドウの背景。
     pub background: Hsla,

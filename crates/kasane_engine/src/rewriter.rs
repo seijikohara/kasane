@@ -46,7 +46,7 @@ pub(crate) fn latin(spelling: &str) -> Vec<Variant> {
     let wide = |text: &str| -> String { text.chars().map(full_width).collect() };
     let forms = [
         spelling.to_owned(),
-        lower.clone(),
+        lower,
         capitalized,
         spelling.to_ascii_uppercase(),
     ];
@@ -152,7 +152,7 @@ fn kanji_number(digits: &str) -> Option<String> {
     Some(kanji)
 }
 
-fn circled_number(value: u32) -> Option<char> {
+const fn circled_number(value: u32) -> Option<char> {
     match value {
         0 => Some('⓪'),
         1..=20 => char::from_u32('①' as u32 + value - 1),
@@ -216,7 +216,7 @@ fn era_year(date: Date) -> String {
     }
 }
 
-fn weekday(weekday: Weekday) -> char {
+const fn weekday(weekday: Weekday) -> char {
     match weekday {
         Weekday::Sunday => '日',
         Weekday::Monday => '月',

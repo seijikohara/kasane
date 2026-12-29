@@ -2,6 +2,21 @@
 //!
 //! 学習は 2 つの目的に使う。文節の学習は、同じ読みの変換結果を変える。文の学習は、
 //! 入力の途中で続きを予測する。
+//!
+//! 記録は [`Converter::learn`](crate::converter::Converter::learn) が作る。[`History`] は、記録の保存と
+//! 削除を扱う。
+//!
+//! ```
+//! use kasane_engine::history::History;
+//!
+//! let saved = r#"{"reading":"かんじ","surface":"感じ","count":1,"last_used":0,"is_selected":true,"is_phrase":false}"#;
+//! let mut history = History::from_json_lines(saved);
+//! assert_eq!(history.len(), 1);
+//! assert_eq!(history.to_json_lines().trim_end(), saved);
+//!
+//! history.remove("かんじ", "感じ");
+//! assert!(history.is_empty());
+//! ```
 
 use std::{
     collections::{HashMap, HashSet},
@@ -255,7 +270,7 @@ impl History {
         self.entries.retain(|_, entries| !entries.is_empty());
     }
 
-    pub(crate) fn max_reading_length(&self) -> usize {
+    pub(crate) const fn max_reading_length(&self) -> usize {
         self.max_reading_length
     }
 
@@ -345,8 +360,8 @@ mod tests {
 
     fn analyze(_: &HistoryEntry) -> Analysis {
         Analysis {
-            left: 1,
-            right: 1,
+            left: PosId::new(1),
+            right: PosId::new(1),
             cost: 5_000,
         }
     }

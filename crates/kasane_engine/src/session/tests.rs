@@ -4,8 +4,8 @@ use crate::{
     user_dictionary::{UserDictionary, UserWord, WordClass},
 };
 
-const NOUN: PosId = 1;
-const PARTICLE: PosId = 2;
+const NOUN: PosId = PosId::new(1);
+const PARTICLE: PosId = PosId::new(2);
 
 fn converter() -> Arc<Converter> {
     let mut builder = DictionaryBuilder::new(3);
@@ -22,8 +22,8 @@ fn converter() -> Arc<Converter> {
         builder.add_word(reading, id, id, cost, surface).unwrap();
     }
     builder.set_connection_cost(NOUN, NOUN, 800).unwrap();
-    for left in 0..3 {
-        for right in [0, NOUN] {
+    for left in [PosId::BOUNDARY, NOUN, PARTICLE] {
+        for right in [PosId::BOUNDARY, NOUN] {
             builder.set_boundary(left, right).unwrap();
         }
     }

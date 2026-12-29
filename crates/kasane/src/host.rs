@@ -14,7 +14,7 @@ use kasane_engine::{
     converter::{Converter, Effort},
     dictionary::Dictionary,
     session::{Session, Settings},
-    worker::{Completion, Limits, ModelBackend, Worker},
+    worker::{BackendId, Completion, Limits, ModelBackend, Worker},
 };
 use kasane_neural::Zenz;
 use memmap2::Mmap;
@@ -129,7 +129,7 @@ impl Host {
     }
 
     /// 1 つの入力欄の状態を作る。
-    pub fn session(&self) -> (u64, Session<ModelBackend>) {
+    pub fn session(&self) -> (BackendId, Session<ModelBackend>) {
         let backend = self.worker.backend();
         let id = backend.id();
         let settings = self.preferences.borrow().input;

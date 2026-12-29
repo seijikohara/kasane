@@ -37,7 +37,7 @@ pub(crate) fn normalize(text: &str) -> String {
 }
 
 /// モデルに渡す文字を返す。取り除く文字では `None` を返す。
-fn normalize_character(character: char) -> Option<char> {
+const fn normalize_character(character: char) -> Option<char> {
     match character {
         '\n' | '\r' | '\u{EE00}'..='\u{EE0F}' => None,
         ' ' => Some('\u{3000}'),

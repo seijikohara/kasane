@@ -91,6 +91,9 @@ pedantic = { level = "warn", priority = -1 }
 # `assert!(list.is_empty())` を、テストで使う。
 assert_is_empty = "allow"
 dbg_macro = "warn"
+missing_const_for_fn = "warn"
+needless_pass_by_ref_mut = "warn"
+redundant_clone = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 unwrap_used = "warn"

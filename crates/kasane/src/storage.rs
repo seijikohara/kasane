@@ -43,7 +43,7 @@ pub enum Document {
 }
 
 impl Document {
-    fn file_name(self) -> &'static str {
+    const fn file_name(self) -> &'static str {
         match self {
             Self::Preferences => "preferences.json",
             Self::UserDictionary => "user_dictionary.tsv",
@@ -120,7 +120,7 @@ impl Storage {
 
     /// 指定したディレクトリを使う。
     #[must_use]
-    pub fn new(directory: PathBuf) -> Self {
+    pub const fn new(directory: PathBuf) -> Self {
         Self { directory }
     }
 

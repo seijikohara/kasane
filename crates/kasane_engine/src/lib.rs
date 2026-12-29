@@ -9,14 +9,15 @@
 //! ```
 //! use kasane_engine::{
 //!     converter::{Converter, Request},
-//!     dictionary::{Dictionary, builder::DictionaryBuilder},
+//!     dictionary::{Dictionary, PosId, builder::DictionaryBuilder},
 //! };
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! // 品詞が 1 種類だけの辞書を作る。
-//! let mut builder = DictionaryBuilder::new(1);
-//! builder.add_word("きょう", 0, 0, 100, "今日")?;
-//! builder.add_word("は", 0, 0, 10, "は")?;
+//! // 文頭と文末のほかに、名詞だけを持つ辞書を作る。
+//! let noun = PosId::new(1);
+//! let mut builder = DictionaryBuilder::new(2);
+//! builder.add_word("きょう", noun, noun, 100, "今日")?;
+//! builder.add_word("は", noun, noun, 10, "は")?;
 //!
 //! let converter = Converter::new(Dictionary::new(builder.build()?)?);
 //! let conversion = converter.convert(Request {

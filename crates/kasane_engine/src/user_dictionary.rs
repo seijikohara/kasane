@@ -2,6 +2,23 @@
 //!
 //! ファイルは、読み、表記、品詞、注釈の順に並ぶタブ区切りの形式である。Google 日本語
 //! 入力と Mozc の書き出しと同じ形式であるため、相互に読み込める。
+//!
+//! ```
+//! use kasane_engine::user_dictionary::{UserDictionary, UserWord, WordClass, WordError};
+//!
+//! # fn main() -> Result<(), WordError> {
+//! let mut dictionary = UserDictionary::default();
+//! let word = UserWord::new("カサネ", "Kasane", WordClass::ProperNoun)?;
+//! assert_eq!(word.reading, "かさね");
+//! assert!(dictionary.add(word.clone()));
+//! // 同じ読みと表記の単語は、1 件だけ登録できる。
+//! assert!(!dictionary.add(word));
+//!
+//! let read: UserDictionary = dictionary.to_string().parse().unwrap_or_default();
+//! assert_eq!(read, dictionary);
+//! # Ok(())
+//! # }
+//! ```
 
 use std::{collections::HashMap, fmt, str::FromStr};
 
@@ -60,7 +77,7 @@ impl WordClass {
 
     /// ファイルと画面で使う名前を返す。
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::ProperNoun => "固有名詞",
             Self::Noun => "名詞",
@@ -85,7 +102,7 @@ impl WordClass {
             })
     }
 
-    fn pos(self, special: SpecialPos) -> PosId {
+    const fn pos(self, special: SpecialPos) -> PosId {
         match self {
             Self::ProperNoun => special.proper_noun,
             Self::Noun | Self::Abbreviation => special.noun,
@@ -191,7 +208,7 @@ impl UserDictionary {
         *self = words.into_iter().collect();
     }
 
-    pub(crate) fn max_reading_length(&self) -> usize {
+    pub(crate) const fn max_reading_length(&self) -> usize {
         self.max_reading_length
     }
 

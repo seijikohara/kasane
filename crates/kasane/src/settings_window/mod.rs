@@ -93,7 +93,7 @@ impl Section {
         Self::About,
     ];
 
-    fn title(self) -> &'static str {
+    const fn title(self) -> &'static str {
         match self {
             Self::General => "入力",
             Self::LanguageModel => "AI 変換",
@@ -104,7 +104,7 @@ impl Section {
         }
     }
 
-    fn icon(self) -> Icon {
+    const fn icon(self) -> Icon {
         match self {
             Self::General => Icon::Keyboard,
             Self::LanguageModel => Icon::Sparkle,

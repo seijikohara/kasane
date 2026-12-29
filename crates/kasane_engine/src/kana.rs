@@ -1,4 +1,13 @@
 //! かなの文字種の変換。
+//!
+//! ```
+//! use kasane_engine::kana;
+//!
+//! assert_eq!(kana::to_katakana("かさね"), "カサネ");
+//! assert_eq!(kana::to_hiragana("カサネ"), "かさね");
+//! assert_eq!(kana::to_half_width_katakana("がっこう"), "ｶﾞｯｺｳ");
+//! assert!(kana::is_hiragana('か'));
+//! ```
 
 /// ひらがなとカタカナの符号位置の差。
 const KATAKANA_OFFSET: u32 = 0x60;
@@ -150,6 +159,6 @@ pub fn to_half_width_katakana(text: &str) -> String {
 
 /// ひらがなまたは長音記号かどうかを返す。
 #[must_use]
-pub fn is_hiragana(character: char) -> bool {
+pub const fn is_hiragana(character: char) -> bool {
     matches!(character, 'ぁ'..='ゖ' | 'ー')
 }

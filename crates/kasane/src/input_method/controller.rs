@@ -8,7 +8,7 @@ use std::{
 
 use kasane_engine::{
     session::{Key, KeyEvent, Outcome, Session, View},
-    worker::{Completion, ModelBackend},
+    worker::{BackendId, Completion, ModelBackend},
 };
 use objc2::{
     DefinedClass as _, MainThreadOnly, Message as _, define_class, msg_send,
@@ -42,7 +42,7 @@ thread_local! {
 #[derive(Default)]
 pub(super) struct Ivars {
     /// 識別子と変換の状態。最初のキー入力で作る。
-    session: OnceCell<(u64, RefCell<Session<ModelBackend>>)>,
+    session: OnceCell<(BackendId, RefCell<Session<ModelBackend>>)>,
     /// キー入力を受け取っている入力先。入力欄が有効な間だけ保持する。
     client: RefCell<Option<Client>>,
     /// 英数入力のモードかどうか。

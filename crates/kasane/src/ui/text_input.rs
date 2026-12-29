@@ -201,7 +201,7 @@ impl TextInput {
         }
     }
 
-    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+    fn copy_selection(&self, cx: &Context<Self>) -> bool {
         let selection = &self.content[self.selected_range.clone()];
         if selection.is_empty() {
             return false;
@@ -227,7 +227,7 @@ impl TextInput {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    const fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.is_selecting = false;
     }
 
@@ -242,7 +242,7 @@ impl TextInput {
         }
     }
 
-    fn cursor_offset(&self) -> usize {
+    const fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
         } else {
@@ -340,7 +340,7 @@ impl TextInput {
         &mut self,
         range: Range<usize>,
         new_text: &str,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let has_changed = self.content[range.clone()] != *new_text;

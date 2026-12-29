@@ -68,13 +68,15 @@ fn add_connections(builder: &mut DictionaryBuilder, text: &str, dimension: usize
     let mut lines = text.lines();
     let size: usize = lines.next().context("接続コストが空である")?.parse()?;
     ensure!(size == dimension, "接続コストと品詞の数が異なる");
-    let size = PosId::try_from(size)?;
+    let ids = || (0..size).map(|id| u16::try_from(id).map(PosId::new));
     let mut costs = lines.map(str::parse::<i16>);
-    for left_word in 0..size {
-        for right_word in 0..size {
+    for left_word in ids() {
+        let left_word = left_word?;
+        for right_word in ids() {
+            let right_word = right_word?;
             let cost = costs.next().context("接続コストが足りない")??;
             // Mozc は、文頭と文末の接続コストを、ファイルの値によらず 0 とする。
-            let cost = if (left_word, right_word) == (0, 0) {
+            let cost = if (left_word, right_word) == (PosId::BOUNDARY, PosId::BOUNDARY) {
                 0
             } else {
                 cost
@@ -97,7 +99,10 @@ fn add_pos_rules(
         builder.set_penalties(id, prefix, suffix)?;
         for (right_word, _) in list.iter() {
             // 文頭と文末は、必ず境界になる。
-            if id == 0 || right_word == 0 || boundaries.is_boundary(id, right_word) {
+            if id == PosId::BOUNDARY
+                || right_word == PosId::BOUNDARY
+                || boundaries.is_boundary(id, right_word)
+            {
                 builder.set_boundary(id, right_word)?;
             }
         }
@@ -160,8 +165,8 @@ impl Words {
                 [reading, left, right, cost, surface] => {
                     self.add(
                         reading,
-                        left.parse()?,
-                        right.parse()?,
+                        PosId::new(left.parse()?),
+                        PosId::new(right.parse()?),
                         cost.parse()?,
                         surface,
                     )?;
@@ -265,6 +270,6 @@ fn data_lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// 直前の漢字の字形を指定する符号かどうかを返す。
-fn is_variation_selector(character: char) -> bool {
+const fn is_variation_selector(character: char) -> bool {
     matches!(character, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }

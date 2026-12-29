@@ -4,6 +4,23 @@
 //! メモリマップすると、参照した部分だけが物理メモリを使う。
 //!
 //! バイト列の構成は [`builder`] に定義する。
+//!
+//! ```
+//! use kasane_engine::dictionary::{Dictionary, PosId, builder::DictionaryBuilder};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let noun = PosId::new(1);
+//! let mut builder = DictionaryBuilder::new(2);
+//! builder.add_word("きょう", noun, noun, 100, "今日")?;
+//! builder.add_word("きょうと", noun, noun, 200, "京都")?;
+//! let dictionary = Dictionary::new(builder.build()?)?;
+//!
+//! let word = dictionary.lookup("きょう").next().ok_or("単語がない")?;
+//! assert_eq!(dictionary.surface(word, "きょう"), "今日");
+//! assert_eq!(dictionary.predict("きょ", 5).len(), 2);
+//! # Ok(())
+//! # }
+//! ```
 
 use std::{borrow::Cow, fmt, ops::Range, sync::Arc};
 
@@ -37,7 +54,43 @@ const PROLONGED_SOUND_BYTE: u8 = 0xD6;
 const MIDDLE_DOT_BYTE: u8 = 0xD7;
 
 /// 品詞を表す番号。値は辞書ごとに異なる。
-pub type PosId = u16;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PosId(u16);
+
+impl PosId {
+    /// 文頭と文末を表す番号。すべての辞書に共通する。
+    pub const BOUNDARY: Self = Self(0);
+    /// バイト列での長さ。
+    const SIZE: usize = size_of::<u16>();
+
+    /// 番号から作る。
+    #[must_use]
+    pub const fn new(id: u16) -> Self {
+        Self(id)
+    }
+
+    /// 番号を返す。
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+
+    /// 品詞ごとの値を並べた表の中の位置を返す。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    const fn read(bytes: &[u8], position: usize) -> Self {
+        Self(u16::from_le_bytes([bytes[position], bytes[position + 1]]))
+    }
+}
+
+impl fmt::Display for PosId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// 辞書を読み取れない理由。
 #[derive(Debug, Error)]
@@ -111,7 +164,7 @@ pub struct SpecialPos {
 impl SpecialPos {
     const COUNT: usize = 14;
 
-    fn to_array(self) -> [PosId; Self::COUNT] {
+    const fn to_array(self) -> [PosId; Self::COUNT] {
         [
             self.noun,
             self.proper_noun,
@@ -130,7 +183,7 @@ impl SpecialPos {
         ]
     }
 
-    fn from_array(ids: [PosId; Self::COUNT]) -> Self {
+    const fn from_array(ids: [PosId; Self::COUNT]) -> Self {
         let [
             noun,
             proper_noun,
@@ -253,12 +306,12 @@ impl Dictionary {
         let special = section(SectionKind::SpecialPos);
         if connections.range.len() != dimension * dimension * size_of::<i16>()
             || boundaries.range.len() != dimension * dimension.div_ceil(8)
-            || special.range.len() != SpecialPos::COUNT * size_of::<PosId>()
+            || special.range.len() != SpecialPos::COUNT * PosId::SIZE
         {
             return Err(DictionaryError::Truncated);
         }
         let special = SpecialPos::from_array(std::array::from_fn(|index| {
-            read_u16(special.as_ref(), index * size_of::<PosId>())
+            PosId::read(special.as_ref(), index * PosId::SIZE)
         }));
         Ok(Self {
             readings: Arc::new(Fst::new(section(SectionKind::Readings))?),
@@ -280,7 +333,7 @@ impl Dictionary {
 
     /// 辞書にない単語へ割り当てる品詞を返す。
     #[must_use]
-    pub fn special_pos(&self) -> SpecialPos {
+    pub const fn special_pos(&self) -> SpecialPos {
         self.special
     }
 
@@ -400,7 +453,7 @@ impl Dictionary {
     #[must_use]
     pub fn connections_to(&self, right_word: PosId) -> Connections<'_> {
         let row = self.dimension * size_of::<i16>();
-        let start = usize::from(right_word) * row;
+        let start = right_word.index() * row;
         Connections(&self.connections.as_ref()[start..start + row])
     }
 
@@ -408,21 +461,21 @@ impl Dictionary {
     #[must_use]
     pub fn is_boundary(&self, left_word: PosId, right_word: PosId) -> bool {
         let row = self.dimension.div_ceil(8);
-        let column = usize::from(left_word);
-        let byte = self.boundaries.as_ref()[usize::from(right_word) * row + column / 8];
+        let column = left_word.index();
+        let byte = self.boundaries.as_ref()[right_word.index() * row + column / 8];
         byte & (1 << (column % 8)) != 0
     }
 
     /// 単語を文節の先頭に置く時のコストを返す。
     #[must_use]
     pub fn prefix_penalty(&self, left: PosId) -> i32 {
-        i32::from(self.penalty(usize::from(left) * 2))
+        i32::from(self.penalty(left.index() * 2))
     }
 
     /// 単語を文節の末尾に置く時のコストを返す。
     #[must_use]
     pub fn suffix_penalty(&self, right: PosId) -> i32 {
-        i32::from(self.penalty(usize::from(right) * 2 + 1))
+        i32::from(self.penalty(right.index() * 2 + 1))
     }
 
     fn penalty(&self, index: usize) -> i16 {
@@ -435,8 +488,8 @@ impl Dictionary {
             .0
             .iter()
             .map(|bytes| Word {
-                left: read_u16(bytes, 0),
-                right: read_u16(bytes, 2),
+                left: PosId::read(bytes, 0),
+                right: PosId::read(bytes, PosId::SIZE),
                 cost: read_i16(bytes, 4),
                 surface: u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]),
             })
@@ -451,7 +504,7 @@ impl Connections<'_> {
     /// `left_word` を左側に置く時の接続コストを返す。
     #[must_use]
     pub fn cost(self, left_word: PosId) -> i32 {
-        i32::from(read_i16(self.0, usize::from(left_word) * size_of::<i16>()))
+        i32::from(read_i16(self.0, left_word.index() * size_of::<i16>()))
     }
 }
 
@@ -483,11 +536,7 @@ fn read_offset(data: &[u8], position: usize) -> Result<usize, DictionaryError> {
         .ok_or(DictionaryError::Truncated)
 }
 
-fn read_u16(bytes: &[u8], position: usize) -> u16 {
-    u16::from_le_bytes([bytes[position], bytes[position + 1]])
-}
-
-fn read_i16(bytes: &[u8], position: usize) -> i16 {
+const fn read_i16(bytes: &[u8], position: usize) -> i16 {
     i16::from_le_bytes([bytes[position], bytes[position + 1]])
 }
 
@@ -532,16 +581,23 @@ fn decode(byte: u8) -> Option<char> {
 mod tests {
     use super::{builder::DictionaryBuilder, *};
 
+    const NOUN: PosId = PosId::new(1);
+    const PARTICLE: PosId = PosId::new(2);
+
     fn dictionary() -> Dictionary {
         let mut builder = DictionaryBuilder::new(3);
-        builder.add_word("きょう", 1, 1, 100, "今日").unwrap();
-        builder.add_word("きょう", 1, 1, 200, "京").unwrap();
-        builder.add_word("きょうと", 1, 2, 300, "京都").unwrap();
-        builder.add_word("は", 2, 2, 10, "は").unwrap();
-        builder.add_word("ぱん", 1, 1, 50, "パン").unwrap();
-        builder.set_connection_cost(1, 2, -30).unwrap();
-        builder.set_boundary(2, 1).unwrap();
-        builder.set_penalties(2, 7, 9).unwrap();
+        builder.add_word("きょう", NOUN, NOUN, 100, "今日").unwrap();
+        builder.add_word("きょう", NOUN, NOUN, 200, "京").unwrap();
+        builder
+            .add_word("きょうと", NOUN, PARTICLE, 300, "京都")
+            .unwrap();
+        builder
+            .add_word("は", PARTICLE, PARTICLE, 10, "は")
+            .unwrap();
+        builder.add_word("ぱん", NOUN, NOUN, 50, "パン").unwrap();
+        builder.set_connection_cost(NOUN, PARTICLE, -30).unwrap();
+        builder.set_boundary(PARTICLE, NOUN).unwrap();
+        builder.set_penalties(PARTICLE, 7, 9).unwrap();
         Dictionary::new(builder.build().unwrap()).unwrap()
     }
 
@@ -576,9 +632,33 @@ mod tests {
     #[test]
     fn omits_rare_predictions() {
         let mut builder = DictionaryBuilder::new(1);
-        builder.add_word("かさねる", 0, 0, 1_000, "重ねる").unwrap();
-        builder.add_word("かさねて", 0, 0, 4_000, "重ねて").unwrap();
-        builder.add_word("かさねぎ", 0, 0, 6_000, "重ね着").unwrap();
+        builder
+            .add_word(
+                "かさねる",
+                PosId::BOUNDARY,
+                PosId::BOUNDARY,
+                1_000,
+                "重ねる",
+            )
+            .unwrap();
+        builder
+            .add_word(
+                "かさねて",
+                PosId::BOUNDARY,
+                PosId::BOUNDARY,
+                4_000,
+                "重ねて",
+            )
+            .unwrap();
+        builder
+            .add_word(
+                "かさねぎ",
+                PosId::BOUNDARY,
+                PosId::BOUNDARY,
+                6_000,
+                "重ね着",
+            )
+            .unwrap();
         let dictionary = Dictionary::new(builder.build().unwrap()).unwrap();
         let readings: Vec<String> = dictionary
             .predict("かさね", 5)
@@ -591,12 +671,12 @@ mod tests {
     #[test]
     fn reads_connections_boundaries_and_penalties() {
         let dictionary = dictionary();
-        assert_eq!(dictionary.connection_cost(1, 2), -30);
-        assert_eq!(dictionary.connection_cost(2, 1), 0);
-        assert!(dictionary.is_boundary(2, 1));
-        assert!(!dictionary.is_boundary(1, 2));
-        assert_eq!(dictionary.prefix_penalty(2), 7);
-        assert_eq!(dictionary.suffix_penalty(2), 9);
+        assert_eq!(dictionary.connection_cost(NOUN, PARTICLE), -30);
+        assert_eq!(dictionary.connection_cost(PARTICLE, NOUN), 0);
+        assert!(dictionary.is_boundary(PARTICLE, NOUN));
+        assert!(!dictionary.is_boundary(NOUN, PARTICLE));
+        assert_eq!(dictionary.prefix_penalty(PARTICLE), 7);
+        assert_eq!(dictionary.suffix_penalty(PARTICLE), 9);
     }
 
     #[test]

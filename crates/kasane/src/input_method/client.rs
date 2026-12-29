@@ -33,7 +33,7 @@ const ANYWHERE: NSRange = NSRange {
 pub(super) struct Client(Retained<AnyObject>);
 
 impl Client {
-    pub(super) fn new(object: Retained<AnyObject>) -> Self {
+    pub(super) const fn new(object: Retained<AnyObject>) -> Self {
         Self(object)
     }
 

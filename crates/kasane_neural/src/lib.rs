@@ -3,6 +3,27 @@
 //! [`Zenz`] は、辞書で作った候補をモデルに渡し、各位置でモデルの予測と一致するかを
 //! 調べる。一致しない場合は、一致した部分とモデルの予測を、変換器への制約として返す。
 //! 候補の全体を 1 回の推論で調べるため、1 文字ずつ生成する方式より推論の回数が少ない。
+//!
+//! ```no_run
+//! use std::path::Path;
+//!
+//! use kasane_engine::model::{LanguageModel as _, Review, ReviewRequest};
+//! use kasane_neural::Zenz;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//! let mut model = Zenz::load(Path::new("assets/zenz.gguf"))?;
+//! let review = model.review(ReviewRequest {
+//!     reading: "きしゃがきしゃした",
+//!     left_context: "",
+//!     candidate: "記者が帰社した",
+//!     preferred: &[],
+//! })?;
+//! if let Review::Revise { prefix, .. } = review {
+//!     println!("モデルの提案: {prefix}");
+//! }
+//! # Ok(())
+//! # }
+//! ```
 #![forbid(unsafe_code)]
 
 mod prompt;

@@ -151,7 +151,7 @@ impl WordList {
         }
     }
 
-    fn import(cx: &mut Context<Self>) {
+    fn import(cx: &Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -191,7 +191,7 @@ impl WordList {
         }
     }
 
-    fn export(&self, cx: &mut Context<Self>) {
+    fn export(&self, cx: &Context<Self>) {
         let directory = std::env::home_dir().unwrap_or_default().join("Documents");
         let file = cx.prompt_for_new_path(&directory, Some(EXPORT_NAME));
         let text = self.dictionary.to_string();

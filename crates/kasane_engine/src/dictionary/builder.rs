@@ -5,6 +5,23 @@
 //! 1. 形式を識別する 8 バイト
 //! 2. 各節の位置と長さの表
 //! 3. 各節の内容
+//!
+//! [`DictionaryBuilder`] は、辞書で表せない単語をエラーにする。
+//!
+//! ```
+//! use kasane_engine::dictionary::{
+//!     PosId,
+//!     builder::{BuildError, DictionaryBuilder},
+//! };
+//!
+//! let noun = PosId::new(1);
+//! let mut builder = DictionaryBuilder::new(2);
+//! assert!(builder.add_word("かさね", noun, noun, 100, "重ね").is_ok());
+//! assert!(matches!(
+//!     builder.add_word("重ね", noun, noun, 100, "重ね"),
+//!     Err(BuildError::UnsupportedReading(_))
+//! ));
+//! ```
 
 use std::{collections::HashMap, ops::Range};
 
@@ -120,7 +137,7 @@ impl DictionaryBuilder {
         cost: i16,
     ) -> Result<(), BuildError> {
         self.check([left_word, right_word])?;
-        self.connections[usize::from(right_word) * self.dimension + usize::from(left_word)] = cost;
+        self.connections[right_word.index() * self.dimension + left_word.index()] = cost;
         Ok(())
     }
 
@@ -132,8 +149,8 @@ impl DictionaryBuilder {
     pub fn set_boundary(&mut self, left_word: PosId, right_word: PosId) -> Result<(), BuildError> {
         self.check([left_word, right_word])?;
         let row = self.dimension.div_ceil(8);
-        let column = usize::from(left_word);
-        self.boundaries[usize::from(right_word) * row + column / 8] |= 1 << (column % 8);
+        let column = left_word.index();
+        self.boundaries[right_word.index() * row + column / 8] |= 1 << (column % 8);
         Ok(())
     }
 
@@ -144,7 +161,7 @@ impl DictionaryBuilder {
     /// 品詞の番号が範囲の外にある場合にエラーを返す。
     pub fn set_penalties(&mut self, id: PosId, prefix: i16, suffix: i16) -> Result<(), BuildError> {
         self.check([id])?;
-        let index = usize::from(id) * 2;
+        let index = id.index() * 2;
         self.penalties[index] = prefix;
         self.penalties[index + 1] = suffix;
         Ok(())
@@ -163,7 +180,7 @@ impl DictionaryBuilder {
 
     fn check(&self, ids: impl IntoIterator<Item = PosId>) -> Result<(), BuildError> {
         ids.into_iter()
-            .find(|&id| usize::from(id) >= self.dimension)
+            .find(|&id| id.index() >= self.dimension)
             .map_or(Ok(()), |id| Err(BuildError::UnknownPos(id)))
     }
 
@@ -187,8 +204,8 @@ impl DictionaryBuilder {
 
         let mut words = Vec::with_capacity(self.entries.len() * WORD_SIZE);
         for entry in &self.entries {
-            words.extend(entry.left.to_le_bytes());
-            words.extend(entry.right.to_le_bytes());
+            words.extend(entry.left.get().to_le_bytes());
+            words.extend(entry.right.get().to_le_bytes());
             words.extend(entry.cost.to_le_bytes());
             words.extend(entry.surface.to_le_bytes());
         }
@@ -200,7 +217,10 @@ impl DictionaryBuilder {
             little_endian(&self.connections),
             self.boundaries,
             little_endian(&self.penalties),
-            special.into_iter().flat_map(u16::to_le_bytes).collect(),
+            special
+                .into_iter()
+                .flat_map(|id| id.get().to_le_bytes())
+                .collect(),
         ];
         Ok(join_sections(&sections))
     }
@@ -263,23 +283,26 @@ fn join_sections(sections: &[Vec<u8>; SECTION_COUNT]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// 品詞が 2 種類の辞書では、範囲の外にある番号。
+    const UNKNOWN: PosId = PosId::new(2);
+
     #[test]
     fn rejects_words_that_the_format_cannot_represent() {
         let mut builder = DictionaryBuilder::new(2);
         assert!(matches!(
-            builder.add_word("漢", 0, 0, 0, "漢"),
+            builder.add_word("漢", PosId::BOUNDARY, PosId::BOUNDARY, 0, "漢"),
             Err(BuildError::UnsupportedReading(_))
         ));
         assert!(matches!(
-            builder.add_word("", 0, 0, 0, "空"),
+            builder.add_word("", PosId::BOUNDARY, PosId::BOUNDARY, 0, "空"),
             Err(BuildError::UnsupportedReading(_))
         ));
         assert!(matches!(
-            builder.add_word("あ", 2, 0, 0, "亜"),
-            Err(BuildError::UnknownPos(2))
+            builder.add_word("あ", UNKNOWN, PosId::BOUNDARY, 0, "亜"),
+            Err(BuildError::UnknownPos(UNKNOWN))
         ));
         assert!(matches!(
-            builder.add_word("あ", 0, 0, 0, &"亜".repeat(86)),
+            builder.add_word("あ", PosId::BOUNDARY, PosId::BOUNDARY, 0, &"亜".repeat(86)),
             Err(BuildError::LongSurface(_))
         ));
     }
@@ -288,17 +311,17 @@ mod tests {
     fn rejects_unknown_parts_of_speech() {
         let mut builder = DictionaryBuilder::new(2);
         let special = SpecialPos {
-            noun: 2,
+            noun: UNKNOWN,
             ..SpecialPos::default()
         };
         for result in [
-            builder.set_connection_cost(2, 0, 1),
-            builder.set_connection_cost(0, 2, 1),
-            builder.set_boundary(2, 0),
-            builder.set_penalties(2, 1, 1),
+            builder.set_connection_cost(UNKNOWN, PosId::BOUNDARY, 1),
+            builder.set_connection_cost(PosId::BOUNDARY, UNKNOWN, 1),
+            builder.set_boundary(UNKNOWN, PosId::BOUNDARY),
+            builder.set_penalties(UNKNOWN, 1, 1),
             builder.set_special_pos(special),
         ] {
-            assert!(matches!(result, Err(BuildError::UnknownPos(2))));
+            assert!(matches!(result, Err(BuildError::UnknownPos(UNKNOWN))));
         }
     }
 }

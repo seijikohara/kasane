@@ -2,4 +2,5 @@
 
 pub mod candidate_panel;
 pub mod components;
+pub mod list;
 pub mod text_input;

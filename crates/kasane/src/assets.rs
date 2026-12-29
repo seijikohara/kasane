@@ -40,6 +40,8 @@ icons! {
     Info => "icons/info.svg",
     /// キーボード
     Keyboard => "icons/keyboard.svg",
+    /// 鉛筆
+    Pencil => "icons/pencil.svg",
     /// 追加
     Plus => "icons/plus.svg",
     /// 虫眼鏡

@@ -3,6 +3,7 @@
 //! 変換は `kasane_engine` が行う。この crate は、エンジンを macOS に接続し、候補ウィンドウと
 //! 設定画面を表示する。
 
+pub mod accessibility;
 pub mod assets;
 pub mod bundle;
 pub mod host;

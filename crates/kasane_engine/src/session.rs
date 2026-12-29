@@ -2,6 +2,37 @@
 //!
 //! [`Session`] は 1 つの入力欄に対応する。OS の API に依存しないため、すべての操作を
 //! テストで再現できる。
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use kasane_engine::{
+//!     converter::Converter,
+//!     session::{DictionaryOnly, Key, KeyEvent, Session, Settings},
+//! };
+//! # use kasane_engine::dictionary::{Dictionary, PosId, builder::DictionaryBuilder};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let noun = PosId::new(1);
+//! # let mut builder = DictionaryBuilder::new(2);
+//! # for (reading, cost, surface) in [("かさね", 100, "重ね")] {
+//! #     builder.add_word(reading, noun, noun, cost, surface)?;
+//! # }
+//! # let dictionary = Dictionary::new(builder.build()?)?;
+//! let converter = Arc::new(Converter::new(dictionary));
+//! let mut session = Session::new(converter, DictionaryOnly, Settings::default());
+//! for key in "kasane".chars() {
+//!     session.handle(KeyEvent::new(Key::Character(key)));
+//! }
+//! // ライブ変換により、入力の途中で変換結果を表示する。
+//! assert_eq!(session.view().text(), "重ね");
+//!
+//! let outcome = session.handle(KeyEvent::new(Key::Enter));
+//! assert_eq!(outcome.committed, "重ね");
+//! assert!(session.is_idle());
+//! # Ok(())
+//! # }
+//! ```
 
 use std::sync::Arc;
 
@@ -42,7 +73,7 @@ pub enum AutoCommit {
 }
 
 impl AutoCommit {
-    fn threshold(self) -> Option<usize> {
+    const fn threshold(self) -> Option<usize> {
         match self {
             Self::Off => None,
             Self::Late => Some(16),
@@ -138,7 +169,7 @@ pub struct KeyEvent {
 impl KeyEvent {
     /// 修飾キーのないキー入力を作る。
     #[must_use]
-    pub fn new(key: Key) -> Self {
+    pub const fn new(key: Key) -> Self {
         Self {
             key,
             shift: false,
@@ -149,7 +180,7 @@ impl KeyEvent {
 
     /// Shift キーを加える。
     #[must_use]
-    pub fn with_shift(self) -> Self {
+    pub const fn with_shift(self) -> Self {
         Self {
             shift: true,
             ..self
@@ -158,7 +189,7 @@ impl KeyEvent {
 
     /// Control キーを加える。
     #[must_use]
-    pub fn with_control(self) -> Self {
+    pub const fn with_control(self) -> Self {
         Self {
             control: true,
             ..self
@@ -177,14 +208,14 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn handled() -> Self {
+    const fn handled() -> Self {
         Self {
             is_handled: true,
             committed: String::new(),
         }
     }
 
-    fn commit(committed: String) -> Self {
+    const fn commit(committed: String) -> Self {
         Self {
             is_handled: true,
             committed,
@@ -244,11 +275,21 @@ impl View {
     }
 }
 
+/// 依頼の番号。新しい依頼ほど大きい。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Revision(pub(crate) u64);
+
+impl Revision {
+    const fn advance(&mut self) {
+        self.0 += 1;
+    }
+}
+
 /// 時間のかかる変換の依頼。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
-    /// 依頼の番号。新しい依頼ほど大きい。
-    pub revision: u64,
+    /// 依頼の番号。
+    pub revision: Revision,
     /// ひらがなの読み。
     pub reading: String,
     /// 挿入位置の前にある、確定済みの文字列。
@@ -342,7 +383,7 @@ pub struct Session<B> {
     live: Live,
     suggestions: Suggestions,
     left_context: String,
-    revision: u64,
+    revision: Revision,
 }
 
 impl<B: Backend> Session<B> {
@@ -358,18 +399,18 @@ impl<B: Backend> Session<B> {
             live: Live::default(),
             suggestions: Suggestions::default(),
             left_context: String::new(),
-            revision: 0,
+            revision: Revision::default(),
         }
     }
 
     /// 設定を変える。入力中の文字列には、次の入力から反映する。
-    pub fn set_settings(&mut self, settings: Settings) {
+    pub const fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
     }
 
     /// 未確定の文字列がない場合に `true` を返す。
     #[must_use]
-    pub fn is_idle(&self) -> bool {
+    pub const fn is_idle(&self) -> bool {
         self.composition.is_empty()
     }
 
@@ -563,7 +604,7 @@ impl<B: Backend> Session<B> {
         self.live = Live::default();
         self.suggestions = Suggestions::default();
         // 実行中の変換の結果を、次の入力に使わないようにする。
-        self.revision += 1;
+        self.revision.advance();
     }
 
     /// 確定する文節を返す。画面の表示と一致する。
@@ -581,7 +622,7 @@ impl<B: Backend> Session<B> {
         if !self.composition.pending().is_empty() {
             self.composition.resolve_pending();
             if shows_conversion {
-                self.revision += 1;
+                self.revision.advance();
                 let reading = self.composition.reading(self.settings.text_style);
                 self.live.conversion = self.convert(&reading, Purpose::ExplicitConversion);
             }
@@ -596,7 +637,7 @@ impl<B: Backend> Session<B> {
     }
 
     /// 言語モデルを使う変換の結果を反映する。表示が変わった場合は `true` を返す。
-    pub fn complete(&mut self, revision: u64, conversion: Conversion) -> bool {
+    pub fn complete(&mut self, revision: Revision, conversion: Conversion) -> bool {
         if revision != self.revision || !matches!(self.phase, Phase::Composing) {
             return false;
         }
@@ -607,7 +648,7 @@ impl<B: Backend> Session<B> {
         has_changed && self.shows_live_conversion()
     }
 
-    fn shows_live_conversion(&self) -> bool {
+    const fn shows_live_conversion(&self) -> bool {
         self.settings.live_conversion
             && !self.live.is_suspended
             && self.composition.is_cursor_at_end()
@@ -627,7 +668,7 @@ impl<B: Backend> Session<B> {
         let lacks_conversion =
             self.shows_live_conversion() && self.live.conversion.segments.is_empty();
         if reading != self.live.reading || lacks_conversion {
-            self.revision += 1;
+            self.revision.advance();
             if self.shows_live_conversion() {
                 self.convert_live(&reading);
             } else {
@@ -708,7 +749,7 @@ impl<B: Backend> Session<B> {
         }
         self.extend_left_context(&segment.surface);
         // 実行中の変換の結果は、確定した文節を含む。反映すると、同じ文節を 2 回入力する。
-        self.revision += 1;
+        self.revision.advance();
         if self.live.is_waiting {
             let reading = self.live.reading.clone();
             self.live.conversion = self.convert(&reading, Purpose::LiveConversion);
@@ -764,7 +805,7 @@ impl<B: Backend> Session<B> {
         self.composition.end_latin();
         let reading = self.composition.reading(self.settings.text_style);
         if !was_converted || reading != self.live.reading {
-            self.revision += 1;
+            self.revision.advance();
             self.live.conversion = self.convert(&reading, Purpose::ExplicitConversion);
             self.live.reading = reading;
         }
@@ -803,7 +844,7 @@ impl<B: Backend> Session<B> {
         selection.selected = 0;
     }
 
-    fn is_list_open(&self) -> bool {
+    const fn is_list_open(&self) -> bool {
         matches!(&self.phase, Phase::Converting(selection) if selection.is_list_open)
     }
 
@@ -1055,7 +1096,7 @@ enum Form {
 
 impl Form {
     /// ファンクションキーと、macOS 標準の日本語入力の Control キーの組み合わせを読む。
-    fn from_event(event: KeyEvent) -> Option<Self> {
+    const fn from_event(event: KeyEvent) -> Option<Self> {
         match (event.key, event.control) {
             (Key::Function(6), false) | (Key::Character('j'), true) => Some(Self::Hiragana),
             (Key::Function(7), false) | (Key::Character('k'), true) => Some(Self::Katakana),
@@ -1099,7 +1140,7 @@ impl Form {
 
 /// Control キーとの組み合わせに対応するキーを返す。macOS のテキスト編集と同じ割り当て
 /// である。
-fn control_key(key: Key) -> Option<Key> {
+const fn control_key(key: Key) -> Option<Key> {
     match key {
         Key::Character('h') => Some(Key::Backspace),
         Key::Character('d') => Some(Key::Delete),

@@ -1,8 +1,8 @@
 //! 複数の画面が使う、状態を持たない部品。
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString, Stateful,
-    Toggled, Window, div, prelude::*, px, svg,
+    App, BoxShadow, ClickEvent, Div, ElementId, Hsla, KeyDownEvent, Keystroke, MouseButton, Pixels,
+    Role, SharedString, Stateful, StyleRefinement, Toggled, Window, div, prelude::*, px, svg,
 };
 
 use crate::{
@@ -14,6 +14,9 @@ use crate::{
 pub const CONTROL_HEIGHT: Pixels = px(26.);
 
 const CONTROL_RADIUS: Pixels = px(6.);
+
+/// 操作の対象を示す線のうち、部品の外側に描く部分の太さ。
+const FOCUS_RING_WIDTH: Pixels = px(2.);
 
 /// 切り替えスイッチの大きさ。
 const SWITCH_WIDTH: Pixels = px(34.);
@@ -32,6 +35,15 @@ pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
         .text_color(color)
 }
 
+/// キーボードの操作の対象であることを、部品の外側に描く線で示す。部品の色に近い線でも、周りの
+/// 面との違いで見分けられる。
+#[must_use]
+pub fn focus_ring(style: StyleRefinement, color: Hsla) -> StyleRefinement {
+    let mut ring = BoxShadow::new(px(0.), px(0.), color);
+    ring.spread_radius = FOCUS_RING_WIDTH;
+    style.border_color(color).shadow(vec![ring])
+}
+
 /// クリック、Return キー、スペースキーに反応する部品を作る。
 ///
 /// すべての部品は、スクリーンリーダー用の名前と、キーボードの操作の対象を示す枠を持つ。
@@ -41,17 +53,60 @@ pub fn control(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let focus_ring = theme.focus_ring;
+    let color = theme.focus_ring;
+    pointer_control(id, role, label)
+        .tab_index(0)
+        .focus_visible(move |style| focus_ring(style, color))
+}
+
+/// クリックだけに反応する部品を作る。キーボードの操作は、部品を含む群が受け取る。
+pub fn pointer_control(
+    id: impl Into<ElementId>,
+    role: Role,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(role)
         .aria_label(label)
-        .tab_index(0)
         .border_1()
         .border_color(gpui::transparent_black())
-        .focus_visible(move |style| style.border_color(focus_ring))
         // タイトルバーの中では、イベントがウィンドウも動かす。
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// 並んだ項目の中で、キーが選ぶ項目の添字を返す。項目を選ばないキーでは `None` を返す。
+///
+/// 群の全体を 1 つの部品として Tab キーの対象にし、群の中は矢印キーで移る。
+#[must_use]
+pub fn index_for_key(
+    keystroke: &Keystroke,
+    selected: Option<usize>,
+    count: usize,
+) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    if keystroke.modifiers.modified() {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "up" | "left" => Some(selected.map_or(last, |index| index.saturating_sub(1))),
+        "down" | "right" => Some(selected.map_or(0, |index| (index + 1).min(last))),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    }
+}
+
+/// ボタンの役割。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ButtonRole {
+    /// 通常の操作。
+    #[default]
+    Standard,
+    /// 画面の主な操作。
+    Primary,
+    /// 多くの内容を失う操作。
+    Destructive,
 }
 
 /// 文字、アイコン、または両方を表示するボタン。
@@ -61,8 +116,10 @@ pub struct Button {
     label: SharedString,
     icon: Option<Icon>,
     shows_label: bool,
-    is_primary: bool,
-    is_destructive: bool,
+    role: ButtonRole,
+    is_in_list: bool,
+    /// 選択した行の中のアイコンの色。
+    tint: Option<Hsla>,
     on_click: Option<ClickHandler>,
 }
 
@@ -83,8 +140,9 @@ impl Button {
             label: label.into(),
             icon: None,
             shows_label: true,
-            is_primary: false,
-            is_destructive: false,
+            role: ButtonRole::default(),
+            is_in_list: false,
+            tint: None,
             on_click: None,
         }
     }
@@ -110,16 +168,28 @@ impl Button {
     #[must_use]
     pub fn primary(self) -> Self {
         Self {
-            is_primary: true,
+            role: ButtonRole::Primary,
             ..self
         }
     }
 
-    /// 取り消せない操作として表示する。
+    /// 多くの内容を失う操作として表示する。
     #[must_use]
     pub fn destructive(self) -> Self {
         Self {
-            is_destructive: true,
+            role: ButtonRole::Destructive,
+            ..self
+        }
+    }
+
+    /// 一覧の行の中に置く。キーボードの操作は、一覧が受け取る。
+    ///
+    /// `tint` は、強調した行の中でのアイコンの色である。
+    #[must_use]
+    pub fn in_list(self, tint: Option<Hsla>) -> Self {
+        Self {
+            is_in_list: true,
+            tint,
             ..self
         }
     }
@@ -137,23 +207,26 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let text_color = if self.is_destructive {
-            theme.critical
-        } else if self.is_primary {
-            theme.on_accent
-        } else if self.shows_label {
-            theme.text
-        } else {
-            theme.text_muted
-        };
-        let background = if self.is_primary {
+        let text_color = self.tint.unwrap_or(match self.role {
+            ButtonRole::Destructive => theme.critical,
+            ButtonRole::Primary => theme.on_accent,
+            ButtonRole::Standard if self.shows_label => theme.text,
+            ButtonRole::Standard => theme.text_muted,
+        });
+        let background = if self.role == ButtonRole::Primary {
             theme.accent
         } else {
             theme.control
         };
         let hover = theme.hover;
-        control(self.id, Role::Button, self.label.clone(), theme)
-            .flex()
+        let is_tinted = self.tint.is_some();
+        let label = self.label.clone();
+        let base = if self.is_in_list {
+            pointer_control(self.id, Role::Button, label)
+        } else {
+            control(self.id, Role::Button, label, theme)
+        };
+        base.flex()
             .flex_none()
             .items_center()
             .justify_center()
@@ -164,7 +237,9 @@ impl RenderOnce for Button {
             .text_color(text_color)
             .map(|this| {
                 if self.shows_label {
-                    this.px_3().bg(background)
+                    this.px_3().bg(background).border_color(theme.outline)
+                } else if is_tinted {
+                    this
                 } else {
                     this.hover(move |style| style.bg(hover))
                 }
@@ -172,7 +247,14 @@ impl RenderOnce for Button {
             .active(|style| style.opacity(0.7))
             .when_some(self.icon, |this, name| this.child(icon(name, text_color)))
             .when(self.shows_label, |this| this.child(self.label))
-            .when_some(self.on_click, |this, handler| this.on_click(handler))
+            .when_some(self.on_click, |this, handler| {
+                this.on_click(move |event, window, cx| {
+                    // 1 回目のクリックで画面が変わると、2 回目は別の対象に届く。
+                    if event.click_count() < 2 {
+                        handler(event, window, cx);
+                    }
+                })
+            })
     }
 }
 
@@ -218,31 +300,72 @@ pub fn switch(
         .on_click(move |_, _, cx| on_change(!is_on, cx))
 }
 
-/// 選択肢を横に並べる。必ず 1 つを選択する。
+/// 1 つを選ぶ選択肢。
+#[derive(Clone, Copy, Debug)]
+pub struct Choice<T: 'static> {
+    /// スクリーンリーダー用の名前。
+    pub label: &'static str,
+    /// 選択肢の一覧。
+    pub options: &'static [T],
+    /// 選択している値。
+    pub selected: T,
+    /// 選択肢の名前を返す関数。
+    pub option_label: fn(T) -> &'static str,
+    /// 選択を変えられるかどうか。
+    pub is_enabled: bool,
+}
+
+/// 選択肢を横に並べる。必ず 1 つを選択する。幅が足りない場合は折り返す。
 pub fn radio_group<T: Copy + PartialEq + 'static>(
-    label: &'static str,
-    options: &[T],
-    selected: T,
-    option_label: fn(T) -> &'static str,
+    choice: Choice<T>,
     theme: &Theme,
     on_select: impl Fn(T, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
-    let (accent, hover) = (theme.accent, theme.hover);
+    let Choice {
+        label,
+        options,
+        selected,
+        option_label,
+        is_enabled,
+    } = choice;
+    let (accent, hover, ring_color) = (theme.accent, theme.hover, theme.focus_ring);
     div()
         .id(label)
         .role(Role::RadioGroup)
-        .aria_label(label)
+        // GPUI には、使えない状態をスクリーンリーダーに伝える機能がない。
+        .aria_label(if is_enabled {
+            SharedString::from(label)
+        } else {
+            format!("{label}、使用不可").into()
+        })
         .flex()
+        .flex_wrap()
         .flex_none()
-        .p(px(2.))
+        .max_w_full()
+        .p(px(1.))
         .gap_0p5()
         .rounded(px(8.))
         .bg(theme.control)
+        .border_1()
+        .border_color(theme.outline)
+        .when(is_enabled, |this| {
+            let on_select = on_select.clone();
+            this.tab_index(0)
+                .focus_visible(move |style| focus_ring(style, ring_color))
+                .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    let index = options.iter().position(|&option| option == selected);
+                    let next = index_for_key(&event.keystroke, index, options.len());
+                    if let Some(&option) = next.and_then(|index| options.get(index)) {
+                        cx.stop_propagation();
+                        on_select(option, cx);
+                    }
+                })
+        })
         .children(options.iter().map(|&option| {
             let is_selected = option == selected;
             let label = option_label(option);
             let on_select = on_select.clone();
-            control(label, Role::RadioButton, label, theme)
+            pointer_control(label, Role::RadioButton, label)
                 .aria_toggled(Toggled::from(is_selected))
                 .flex()
                 .items_center()
@@ -251,13 +374,19 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
                 .rounded(CONTROL_RADIUS)
                 .map(|this| {
                     if is_selected {
-                        this.bg(accent).text_color(theme.on_accent)
+                        this.bg(accent)
+                            .text_color(theme.on_accent)
+                            .aria_active_descendant()
                     } else {
                         this.text_color(theme.text)
-                            .hover(move |style| style.bg(hover))
                     }
                 })
-                .on_click(move |_, _, cx| on_select(option, cx))
+                .when(is_enabled, |this| {
+                    this.when(!is_selected, |this| {
+                        this.hover(move |style| style.bg(hover))
+                    })
+                    .on_click(move |_, _, cx| on_select(option, cx))
+                })
                 .child(label)
         }))
 }
@@ -310,4 +439,25 @@ pub fn caption(theme: &Theme) -> Div {
 #[must_use]
 pub fn divider(theme: &Theme) -> Div {
     div().h(px(1.)).mx_4().bg(theme.border)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrow_keys_move_within_the_items() {
+        let index = |key: &'static str, selected, count| {
+            index_for_key(&Keystroke::parse(key).unwrap(), selected, count)
+        };
+        assert_eq!(index("down", Some(0), 3), Some(1));
+        assert_eq!(index("right", Some(2), 3), Some(2));
+        assert_eq!(index("up", Some(0), 3), Some(0));
+        assert_eq!(index("end", Some(0), 3), Some(2));
+        assert_eq!(index("down", None, 3), Some(0));
+        assert_eq!(index("up", None, 3), Some(2));
+        assert_eq!(index("down", None, 0), None);
+        assert_eq!(index("cmd-down", Some(0), 3), None);
+        assert_eq!(index("a", Some(0), 3), None);
+    }
 }

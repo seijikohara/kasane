@@ -2,6 +2,69 @@
 //!
 //! キー入力を処理するスレッドは、短い時間だけ結果を待つ。時間内に終わらない変換の結果は、
 //! [`Completion`] として後から届く。新しい依頼が来ると、古い変換を中断する。
+//!
+//! ```
+//! use std::{
+//!     sync::{Arc, mpsc::channel},
+//!     time::Duration,
+//! };
+//!
+//! use kasane_engine::{
+//!     converter::{Converter, Effort},
+//!     session::{Key, KeyEvent, Session, Settings},
+//!     worker::{Limits, Worker},
+//! };
+//! # use std::error::Error;
+//! # use kasane_engine::{
+//! #     dictionary::{Dictionary, PosId, builder::DictionaryBuilder},
+//! #     model::{LanguageModel, Review, ReviewRequest},
+//! # };
+//! # /// 「感」で始まる表記を選ぶモデル。
+//! # struct Feeling;
+//! # impl LanguageModel for Feeling {
+//! #     fn review(&mut self, request: ReviewRequest<'_>) -> Result<Review, Box<dyn Error + Send + Sync>> {
+//! #         Ok(if request.candidate.starts_with('感') {
+//! #             Review::Accepted
+//! #         } else {
+//! #             Review::Revise { prefix: "感".to_owned(), is_complete: false }
+//! #         })
+//! #     }
+//! # }
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let noun = PosId::new(1);
+//! # let mut builder = DictionaryBuilder::new(2);
+//! # for (reading, cost, surface) in [("かんじ", 100, "漢字"), ("かんじ", 200, "感じ")] {
+//! #     builder.add_word(reading, noun, noun, cost, surface)?;
+//! # }
+//! # let dictionary = Dictionary::new(builder.build()?)?;
+//! let converter = Arc::new(Converter::new(dictionary));
+//! let limits = Limits {
+//!     live_wait: Duration::from_millis(10),
+//!     explicit_wait: Duration::from_millis(100),
+//!     idle_time: Duration::from_secs(180),
+//!     effort: Effort { max_reviews: 3 },
+//! };
+//! let (sender, completions) = channel();
+//! let worker = Worker::spawn(
+//!     converter.clone(),
+//!     limits,
+//!     Box::new(|| Ok(Box::new(Feeling))),
+//!     move |completion| drop(sender.send(completion)),
+//! )?;
+//!
+//! let mut session = Session::new(converter, worker.backend(), Settings::default());
+//! for key in "kanji".chars() {
+//!     session.handle(KeyEvent::new(Key::Character(key)));
+//! }
+//! // 辞書だけで変換した「漢字」を、後から届くモデルの結果が置き換える。
+//! while session.view().text() != "感じ" {
+//!     let completion = completions.recv_timeout(Duration::from_secs(10))?;
+//!     session.complete(completion.revision, completion.conversion);
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 use std::{
     error::Error,
@@ -17,20 +80,24 @@ use std::{
 use crate::{
     converter::{Conversion, Converter, Effort, Request},
     model::LanguageModel,
-    session::{Backend, Job, Purpose},
+    session::{Backend, Job, Purpose, Revision},
 };
 
 /// 言語モデルを読み込む処理。
 pub type LoadModel =
     Box<dyn FnMut() -> Result<Box<dyn LanguageModel>, Box<dyn Error + Send + Sync>> + Send>;
 
+/// [`ModelBackend`] を区別する番号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BackendId(u64);
+
 /// 時間内に終わらなかった変換の結果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     /// 変換を依頼した [`ModelBackend`] の番号。
-    pub backend: u64,
+    pub backend: BackendId,
     /// 依頼の番号。
-    pub revision: u64,
+    pub revision: Revision,
     /// 変換結果。
     pub conversion: Conversion,
 }
@@ -82,7 +149,7 @@ struct State {
 #[derive(Debug)]
 struct Ticket {
     number: u64,
-    backend: u64,
+    backend: BackendId,
     job: Job,
 }
 
@@ -146,7 +213,7 @@ impl Worker {
     #[must_use]
     pub fn backend(&self) -> ModelBackend {
         ModelBackend {
-            id: self.next_backend.fetch_add(1, Ordering::Relaxed),
+            id: BackendId(self.next_backend.fetch_add(1, Ordering::Relaxed)),
             shared: self.shared.clone(),
         }
     }
@@ -194,14 +261,14 @@ impl Drop for Worker {
 /// 1 つの入力欄のための、言語モデルとの接続。
 #[derive(Debug)]
 pub struct ModelBackend {
-    id: u64,
+    id: BackendId,
     shared: Arc<Shared>,
 }
 
 impl ModelBackend {
     /// [`Completion::backend`] と一致する番号を返す。
     #[must_use]
-    pub fn id(&self) -> u64 {
+    pub const fn id(&self) -> BackendId {
         self.id
     }
 }
@@ -361,7 +428,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        dictionary::{Dictionary, builder::DictionaryBuilder},
+        dictionary::{Dictionary, PosId, builder::DictionaryBuilder},
         model::{Review, ReviewRequest},
     };
 
@@ -389,7 +456,9 @@ mod tests {
     fn converter() -> Arc<Converter> {
         let mut builder = DictionaryBuilder::new(1);
         for (surface, cost) in [("今日", 0), ("京", 10), ("経", 20)] {
-            builder.add_word("きょう", 0, 0, cost, surface).unwrap();
+            builder
+                .add_word("きょう", PosId::BOUNDARY, PosId::BOUNDARY, cost, surface)
+                .unwrap();
         }
         Arc::new(Converter::new(
             Dictionary::new(builder.build().unwrap()).unwrap(),
@@ -418,7 +487,7 @@ mod tests {
 
     fn job(revision: u64) -> Job {
         Job {
-            revision,
+            revision: Revision(revision),
             reading: "きょう".to_owned(),
             left_context: String::new(),
         }
@@ -431,7 +500,10 @@ mod tests {
         let mut backend = worker.backend();
         assert_eq!(backend.convert(job(1), Purpose::LiveConversion), None);
         let completion = completions.recv_timeout(TIMEOUT).unwrap();
-        assert_eq!((completion.backend, completion.revision), (backend.id(), 1));
+        assert_eq!(
+            (completion.backend, completion.revision),
+            (backend.id(), Revision(1))
+        );
         assert_eq!(completion.conversion.surface(), "京");
 
         assert!(worker.is_ready());
@@ -454,7 +526,7 @@ mod tests {
                 None
             );
             let completion = completions.recv_timeout(TIMEOUT).unwrap();
-            assert_eq!(completion.revision, revision);
+            assert_eq!(completion.revision, Revision(revision));
         }
     }
 

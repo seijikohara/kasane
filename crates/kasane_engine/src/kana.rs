@@ -1,4 +1,13 @@
 //! かなの文字種の変換。
+//!
+//! ```
+//! use kasane_engine::kana;
+//!
+//! assert_eq!(kana::to_katakana("かさね"), "カサネ");
+//! assert_eq!(kana::to_hiragana("カサネ"), "かさね");
+//! assert_eq!(kana::to_half_width_katakana("がっこう"), "ｶﾞｯｺｳ");
+//! assert!(kana::is_hiragana('か'));
+//! ```
 
 /// ひらがなとカタカナの符号位置の差。
 const KATAKANA_OFFSET: u32 = 0x60;
@@ -148,8 +157,33 @@ pub fn to_half_width_katakana(text: &str) -> String {
     converted
 }
 
+/// 半角カタカナを全角カタカナへ変換する。他の文字は変わらない。
+///
+/// ```
+/// assert_eq!(kasane_engine::kana::to_full_width_katakana("ｶﾞｸｾｲ"), "ガクセイ");
+/// ```
+#[must_use]
+pub fn to_full_width_katakana(text: &str) -> String {
+    let mut converted = String::new();
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        // 濁点と半濁点を含む対応を優先する。
+        let (full, length) = HALF_WIDTH_KATAKANA
+            .iter()
+            .filter(|(_, half)| rest.starts_with(half))
+            .max_by_key(|(_, half)| half.len())
+            .map_or_else(
+                || (character, character.len_utf8()),
+                |(full, half)| (*full, half.len()),
+            );
+        converted.push(full);
+        rest = &rest[length..];
+    }
+    converted
+}
+
 /// ひらがなまたは長音記号かどうかを返す。
 #[must_use]
-pub fn is_hiragana(character: char) -> bool {
+pub const fn is_hiragana(character: char) -> bool {
     matches!(character, 'ぁ'..='ゖ' | 'ー')
 }

@@ -18,9 +18,16 @@ use objc2_input_method_kit::IMKInputController;
 const MAX_CONTEXT_LENGTH: usize = 40;
 
 /// 変換した文字列の強調の種類。Carbon の `kTSMHiliteConvertedText` に対応する。
-const CONVERTED_STYLE: isize = 2;
+const CONVERTED_STYLE: isize = 4;
 /// 変換の対象の文節の強調の種類。Carbon の `kTSMHiliteSelectedConvertedText` に対応する。
-const SELECTED_STYLE: isize = 4;
+const SELECTED_STYLE: isize = 5;
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    /// 文字の向きの属性の名前。値は、横書きの時に 1、縦書きの時に 0 である。
+    #[link_name = "IMKTextOrientationName"]
+    static TEXT_ORIENTATION: &'static NSString;
+}
 
 /// 置き換える範囲を指定しないことを表す。
 const ANYWHERE: NSRange = NSRange {
@@ -28,12 +35,21 @@ const ANYWHERE: NSRange = NSRange {
     length: 0,
 };
 
+/// 未確定の文字列がある行の、画面での位置。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Line {
+    /// 行の範囲。
+    pub(super) rect: NSRect,
+    /// 縦書きかどうか。
+    pub(super) is_vertical: bool,
+}
+
 /// 入力先のアプリ。
 #[derive(Clone, Debug)]
 pub(super) struct Client(Retained<AnyObject>);
 
 impl Client {
-    pub(super) fn new(object: Retained<AnyObject>) -> Self {
+    pub(super) const fn new(object: Retained<AnyObject>) -> Self {
         Self(object)
     }
 
@@ -101,22 +117,32 @@ impl Client {
         )
     }
 
-    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の範囲を画面の座標で返す。
-    pub(super) fn line_rect(&self, offset: usize, main_thread: MainThreadMarker) -> Option<NSRect> {
+    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の位置を返す。
+    pub(super) fn line(&self, offset: usize, main_thread: MainThreadMarker) -> Option<Line> {
         let mut rect = NSRect::ZERO;
-        self.call("attributesForCharacterIndex", |client| {
-            // SAFETY: `IMKTextInput` のメソッドと、引数と戻り値の型が一致する。`rect` は、
-            // 呼び出しの間、有効である。
-            let _: Option<Retained<NSDictionary>> = unsafe {
-                msg_send![
-                    client,
-                    attributesForCharacterIndex: offset,
-                    lineHeightRectangle: &raw mut rect
-                ]
-            };
+        let attributes: Option<Retained<NSDictionary<NSString, AnyObject>>> = self
+            .call("attributesForCharacterIndex", |client| {
+                // SAFETY: `IMKTextInput` のメソッドと、引数と戻り値の型が一致する。`rect` は、
+                // 呼び出しの間、有効である。属性のキーは文字列である。
+                unsafe {
+                    msg_send![
+                        client,
+                        attributesForCharacterIndex: offset,
+                        lineHeightRectangle: &raw mut rect
+                    ]
+                }
+            })
+            .flatten();
+        // SAFETY: Carbon が定義する定数である。
+        let orientation = unsafe { TEXT_ORIENTATION };
+        let is_vertical = attributes.is_some_and(|attributes| {
+            attributes
+                .objectForKey(orientation)
+                .and_then(|value| value.downcast::<NSNumber>().ok())
+                .is_some_and(|is_horizontal| !is_horizontal.as_bool())
         });
-        if is_on_a_screen(rect, main_thread) {
-            return Some(rect);
+        if is_on_a_screen(rect, is_vertical, main_thread) {
+            return Some(Line { rect, is_vertical });
         }
         // `firstRectForCharacterRange:` は、文書の先頭からの位置を受け取る。
         // SAFETY: `IMKTextInput` のメソッドと、戻り値の型が一致する。
@@ -140,7 +166,7 @@ impl Client {
                 ]
             }
         })?;
-        is_on_a_screen(rect, main_thread).then_some(rect)
+        is_on_a_screen(rect, is_vertical, main_thread).then_some(Line { rect, is_vertical })
     }
 
     /// 入力先のウィンドウの重なりの順序を返す。
@@ -186,9 +212,16 @@ pub(super) fn to_text(string: &NSString) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// 高さのない範囲と、画面の外の範囲を除く。対応していないアプリは、原点などを返す。
-fn is_on_a_screen(rect: NSRect, main_thread: MainThreadMarker) -> bool {
-    rect.size.height > 0.
+/// 行の太さのない範囲と、画面の外の範囲を除く。対応していないアプリは、原点などを返す。
+///
+/// 縦書きの行の太さは幅である。文字のない範囲では、高さが 0 になる。
+fn is_on_a_screen(rect: NSRect, is_vertical: bool, main_thread: MainThreadMarker) -> bool {
+    let thickness = if is_vertical {
+        rect.size.width
+    } else {
+        rect.size.height
+    };
+    thickness > 0.
         && NSScreen::screens(main_thread)
             .iter()
             .any(|screen| contains(screen.frame(), rect.origin))

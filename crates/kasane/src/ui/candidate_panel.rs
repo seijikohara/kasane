@@ -1,25 +1,59 @@
 //! 候補ウィンドウの内容。
 
-use std::rc::Rc;
+use std::{
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    App, Div, Hsla, MouseButton, Pixels, Role, SharedString, Size, TextRun, Window, div,
-    prelude::*, px, size,
+    AccessibleAction, App, Div, Hsla, MouseButton, Pixels, Role, ScrollDelta, ScrollEvent,
+    SharedString, Size, Stateful, TextRun, TouchPhase, Window, div, prelude::*, px, size,
 };
 use kasane_engine::session::{PAGE_SIZE, Panel};
 
-use crate::theme::{self, ActiveTheme as _, Theme, tabular_digits};
+use crate::{
+    storage::CandidateSize,
+    theme::{self, ActiveTheme as _, Theme, tabular_digits},
+};
 
-const FONT_SIZE: Pixels = px(15.);
-const NOTE_FONT_SIZE: Pixels = px(11.);
-const ROW_HEIGHT: Pixels = px(28.);
-const FOOTER_HEIGHT: Pixels = px(22.);
+/// 候補の文字の大きさで決まる寸法。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Metrics {
+    font_size: Pixels,
+    note_font_size: Pixels,
+    row_height: Pixels,
+    /// 番号の列の幅。
+    number_width: Pixels,
+}
+
+impl Metrics {
+    const fn new(size: CandidateSize) -> Self {
+        let (font_size, note_font_size, row_height, number_width) = match size {
+            CandidateSize::Small => (13., 10., 24., 16.),
+            CandidateSize::Medium => (15., 11., 28., 18.),
+            CandidateSize::Large => (20., 14., 36., 24.),
+        };
+        Self {
+            font_size: px(font_size),
+            note_font_size: px(note_font_size),
+            row_height: px(row_height),
+            number_width: px(number_width),
+        }
+    }
+}
+
+const FOOTER_HEIGHT: Pixels = px(24.);
+/// ページを移動するボタンの幅。
+const PAGE_BUTTON_WIDTH: Pixels = px(24.);
+/// 1 ページを移動するために必要な、スクロールの量。
+const SCROLL_PER_PAGE: Pixels = px(60.);
+/// スクロールがこの時間だけ途切れると、次のスクロールを新しい操作として扱う。
+const SCROLL_PAUSE: Duration = Duration::from_millis(150);
 /// 枠と項目の間の余白。
 const PADDING: Pixels = px(4.);
 /// 項目の中の左右の余白。
 const ROW_PADDING: Pixels = px(8.);
-/// 番号の列の幅。
-const NUMBER_WIDTH: Pixels = px(18.);
 const GAP: Pixels = px(12.);
 const BORDER_WIDTH: Pixels = px(1.);
 const CORNER_RADIUS: Pixels = px(9.);
@@ -31,8 +65,29 @@ const MAX_WIDTH: Pixels = px(480.);
 /// 予測を選ぶキーの表示。
 const SUGGESTION_HINT: &str = "tab";
 
-/// 候補を選んだ時の処理。引数は、すべての候補の中での添字である。
-type ChooseHandler = Rc<dyn Fn(usize, &mut App)>;
+/// マウスの操作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// 候補を選ぶ。値は、すべての候補の中での添字である。
+    Choose(usize),
+    /// 前のページに移る。
+    PreviousPage,
+    /// 次のページに移る。
+    NextPage,
+}
+
+type ActionHandler = Rc<dyn Fn(Action, &mut App)>;
+
+/// 内容に合うウィンドウの寸法。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// 内容が収まる大きさ。
+    pub size: Size<Pixels>,
+    /// ページを移動した時に、最も大きくなる大きさ。幅は、縦書きの場合だけ、他のページを含む。
+    pub max_size: Size<Pixels>,
+    /// ウィンドウの左端から、候補の文字までの距離。
+    pub text_inset: Pixels,
+}
 
 /// 表示する 1 行。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,9 +104,16 @@ struct Row {
 /// 候補ウィンドウの内容。
 pub struct CandidatePanel {
     rows: Vec<Row>,
+    /// 候補の総数。
+    count: usize,
     /// 選択している候補の位置と、候補の総数。1 ページに収まる場合は表示しない。
     position: Option<SharedString>,
-    on_choose: ChooseHandler,
+    metrics: Metrics,
+    /// ページを移動していないスクロールの量。
+    scrolled: Pixels,
+    /// ページを移動した後の、残りのスクロールを無視する期限。
+    ignored_until: Option<Instant>,
+    on_action: ActionHandler,
 }
 
 impl std::fmt::Debug for CandidatePanel {
@@ -66,55 +128,126 @@ impl std::fmt::Debug for CandidatePanel {
 impl CandidatePanel {
     /// 空の内容を作る。
     pub fn new(
-        on_choose: impl Fn(usize, &mut App) + 'static,
+        on_action: impl Fn(Action, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         theme::follow_appearance(window, cx).detach();
         Self {
             rows: Vec::new(),
+            count: 0,
             position: None,
-            on_choose: Rc::new(on_choose),
+            metrics: Metrics::new(CandidateSize::default()),
+            scrolled: px(0.),
+            ignored_until: None,
+            on_action: Rc::new(on_action),
         }
     }
 
-    /// 内容を置き換え、内容が収まる大きさを返す。
-    pub fn show(&mut self, panel: &Panel, window: &Window, cx: &mut Context<Self>) -> Size<Pixels> {
-        self.rows = rows(panel);
+    /// 内容を置き換え、内容に合う寸法を返す。
+    pub fn show(
+        &mut self,
+        panel: &Panel,
+        size: CandidateSize,
+        is_vertical: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Layout {
+        self.rows = rows(panel, page(panel));
+        self.count = count(panel);
         self.position = position(panel);
+        self.metrics = Metrics::new(size);
+        self.scrolled = px(0.);
         cx.notify();
-        self.preferred_size(window)
+        let mut layout = self.layout(window);
+        if is_vertical {
+            // すべての候補の幅を測ると時間がかかるため、幅で側を決める縦書きに限る。
+            layout.max_size.width = self.width(&rows(panel, 0..self.count), window);
+        }
+        layout
     }
 
-    fn preferred_size(&self, window: &Window) -> Size<Pixels> {
-        let width = self
-            .rows
+    /// 行が収まるウィンドウの幅を返す。
+    fn width(&self, rows: &[Row], window: &Window) -> Pixels {
+        let metrics = self.metrics;
+        let width = rows
             .iter()
             .map(|row| {
                 let number = if row.number.is_some() {
-                    NUMBER_WIDTH
+                    metrics.number_width
                 } else {
                     px(0.)
                 };
                 let note = row.note.as_ref().map_or(px(0.), |note| {
-                    GAP + text_width(note, NOTE_FONT_SIZE, window)
+                    GAP + text_width(note, metrics.note_font_size, window)
                 });
-                number + text_width(&row.text, FONT_SIZE, window) + note
+                number + text_width(&row.text, metrics.font_size, window) + note
             })
             .fold(px(0.), Pixels::max);
+        let footer = if self.position.is_some() {
+            let widest = position_text(self.count, self.count);
+            text_width(&widest, metrics.note_font_size, window) + PAGE_BUTTON_WIDTH * 2.
+        } else {
+            px(0.)
+        };
+        ((width + ROW_PADDING * 2.).max(footer) + (PADDING + BORDER_WIDTH) * 2.)
+            .ceil()
+            .clamp(MIN_WIDTH, MAX_WIDTH)
+    }
+
+    fn layout(&self, window: &Window) -> Layout {
+        let metrics = self.metrics;
         let frame = (PADDING + BORDER_WIDTH) * 2.;
-        let rows = ROW_HEIGHT * self.rows.len();
         let footer = if self.position.is_some() {
             FOOTER_HEIGHT
         } else {
             px(0.)
         };
-        size(
-            (width + ROW_PADDING * 2. + frame)
-                .ceil()
-                .clamp(MIN_WIDTH, MAX_WIDTH),
-            rows + footer + frame,
-        )
+        let height = |rows: usize| metrics.row_height * rows + footer + frame;
+        let is_numbered = self.rows.iter().any(|row| row.number.is_some());
+        let number = if is_numbered {
+            metrics.number_width
+        } else {
+            px(0.)
+        };
+        let width = self.width(&self.rows, window);
+        Layout {
+            size: size(width, height(self.rows.len())),
+            max_size: size(width, height(self.count.min(PAGE_SIZE))),
+            text_inset: PADDING + BORDER_WIDTH + ROW_PADDING + number,
+        }
+    }
+
+    /// スクロールの量が 1 ページ分に達した時に、ページを移動する。
+    ///
+    /// トラックパッドの 1 回の操作では、1 ページだけ移動する。指を離した後も慣性で続く
+    /// スクロールが、目的のページを通り過ぎないためである。
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.position.is_none() {
+            return;
+        }
+        let is_trackpad = matches!(event.delta, ScrollDelta::Pixels(_));
+        let now = cx.background_executor().now();
+        if event.touch_phase == TouchPhase::Started {
+            self.scrolled = px(0.);
+            self.ignored_until = None;
+        }
+        if is_trackpad && self.ignored_until.is_some_and(|until| now < until) {
+            self.ignored_until = Some(now + SCROLL_PAUSE);
+            return;
+        }
+        self.scrolled += event.delta.pixel_delta(self.metrics.row_height).y;
+        if self.scrolled.abs() < SCROLL_PER_PAGE {
+            return;
+        }
+        let action = if self.scrolled > px(0.) {
+            Action::PreviousPage
+        } else {
+            Action::NextPage
+        };
+        self.scrolled = px(0.);
+        self.ignored_until = is_trackpad.then(|| now + SCROLL_PAUSE);
+        (self.on_action)(action, cx);
     }
 
     fn row(&self, row: &Row, theme: &Theme) -> impl IntoElement + use<> {
@@ -124,15 +257,19 @@ impl CandidatePanel {
             (theme.text, theme.text_muted)
         };
         let (accent, hover) = (theme.accent, theme.hover);
-        let (index, on_choose) = (row.index, self.on_choose.clone());
+        let action = Action::Choose(row.index);
+        let (on_action, on_press) = (self.on_action.clone(), self.on_action.clone());
+        let metrics = self.metrics;
         div()
             .id(row.index)
             .role(Role::ListBoxOption)
-            .aria_label(row.text.clone())
+            .aria_label(row.label())
             .aria_selected(row.is_selected)
+            .aria_position_in_set(row.index + 1)
+            .aria_size_of_set(self.count)
             .flex()
             .items_center()
-            .h(ROW_HEIGHT)
+            .h(metrics.row_height)
             .px(ROW_PADDING)
             .rounded(ROW_CORNER_RADIUS)
             .text_color(text_color)
@@ -143,20 +280,86 @@ impl CandidatePanel {
                     this.hover(move |style| style.bg(hover))
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| on_choose(index, cx))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| on_action(action, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                on_press(action, cx);
+            })
             .when_some(row.number, |this, number| {
                 this.child(
-                    note(muted)
-                        .w(NUMBER_WIDTH)
+                    note(muted, metrics)
+                        .w(metrics.number_width)
                         .font_features(tabular_digits())
                         .child(number.to_string()),
                 )
             })
             .child(div().flex_1().min_w_0().truncate().child(row.text.clone()))
             .when_some(row.note.clone(), |this, text| {
-                this.child(note(muted).ml(GAP).child(text))
+                this.child(note(muted, metrics).ml(GAP).child(text))
             })
     }
+
+    /// 件数と、ページを移動するボタンを並べる。
+    fn footer(&self, position: SharedString, theme: &Theme) -> Div {
+        note(theme.text_muted, self.metrics)
+            .flex()
+            .items_center()
+            .justify_end()
+            .h(FOOTER_HEIGHT)
+            .line_height(FOOTER_HEIGHT)
+            .font_features(tabular_digits())
+            .child(self.page_button("前のページ", "‹", Action::PreviousPage, theme))
+            .child(position)
+            .child(self.page_button("次のページ", "›", Action::NextPage, theme))
+    }
+
+    fn page_button(
+        &self,
+        label: &'static str,
+        symbol: &'static str,
+        action: Action,
+        theme: &Theme,
+    ) -> Stateful<Div> {
+        let hover = theme.hover;
+        let (on_action, on_press) = (self.on_action.clone(), self.on_action.clone());
+        div()
+            .id(label)
+            .role(Role::Button)
+            .aria_label(label)
+            .flex()
+            .justify_center()
+            .w(PAGE_BUTTON_WIDTH)
+            .rounded(ROW_CORNER_RADIUS)
+            .hover(move |style| style.bg(hover))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| on_action(action, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                on_press(action, cx);
+            })
+            .child(symbol)
+    }
+}
+
+impl Row {
+    /// スクリーンリーダー用の名前を返す。表記が同じ読みの候補を、補足で区別できる。
+    fn label(&self) -> SharedString {
+        match &self.note {
+            Some(note) if self.number.is_some() => format!("{}、{note}", self.text).into(),
+            _ => self.text.clone(),
+        }
+    }
+}
+
+/// 選択している候補を読み上げる文を作る。選択していない場合は `None` を返す。
+#[must_use]
+pub fn announcement(panel: &Panel) -> Option<String> {
+    let row = rows(panel, page(panel))
+        .into_iter()
+        .find(|row| row.is_selected)?;
+    Some(format!(
+        "{}、{} / {}",
+        row.label(),
+        row.index + 1,
+        count(panel)
+    ))
 }
 
 impl Render for CandidatePanel {
@@ -172,29 +375,21 @@ impl Render for CandidatePanel {
             .border(BORDER_WIDTH)
             .border_color(theme.border)
             .rounded(CORNER_RADIUS)
-            .text_size(FONT_SIZE)
-            .line_height(ROW_HEIGHT)
+            .text_size(self.metrics.font_size)
+            .line_height(self.metrics.row_height)
+            .on_scroll(cx.listener(Self::scroll))
             .children(self.rows.iter().map(|row| self.row(row, theme)))
             .when_some(self.position.clone(), |this, position| {
-                this.child(
-                    note(theme.text_muted)
-                        .flex()
-                        .justify_end()
-                        .h(FOOTER_HEIGHT)
-                        .line_height(FOOTER_HEIGHT)
-                        .px(ROW_PADDING)
-                        .font_features(tabular_digits())
-                        .child(position),
-                )
+                this.child(self.footer(position, theme))
             })
     }
 }
 
 /// 補足の文字の要素を作る。
-fn note(color: Hsla) -> Div {
+fn note(color: Hsla, metrics: Metrics) -> Div {
     div()
         .flex_none()
-        .text_size(NOTE_FONT_SIZE)
+        .text_size(metrics.note_font_size)
         .text_color(color)
 }
 
@@ -216,30 +411,41 @@ fn text_width(text: &SharedString, font_size: Pixels, window: &Window) -> Pixels
         .width()
 }
 
-/// 現在のページの行を作る。
-fn rows(panel: &Panel) -> Vec<Row> {
+/// 現在のページにある候補の、添字の範囲を返す。
+fn page(panel: &Panel) -> Range<usize> {
+    let count = count(panel);
+    match panel {
+        Panel::Candidates { selected, .. } => {
+            let start = selected / PAGE_SIZE * PAGE_SIZE;
+            start..(start + PAGE_SIZE).min(count)
+        }
+        Panel::Suggestions { .. } => 0..count,
+    }
+}
+
+/// `range` にある候補の行を作る。
+fn rows(panel: &Panel, range: Range<usize>) -> Vec<Row> {
     match panel {
         Panel::Candidates {
             items, selected, ..
-        } => {
-            let start = selected / PAGE_SIZE * PAGE_SIZE;
-            items
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(PAGE_SIZE)
-                .map(|(index, candidate)| Row {
-                    index,
-                    number: Some(index - start + 1),
-                    text: candidate.surface.clone().into(),
-                    note: candidate.note.map(SharedString::from),
-                    is_selected: index == *selected,
-                })
-                .collect()
-        }
+        } => items
+            .iter()
+            .enumerate()
+            .take(range.end)
+            .skip(range.start)
+            .map(|(index, candidate)| Row {
+                index,
+                number: Some(index % PAGE_SIZE + 1),
+                text: candidate.surface.clone().into(),
+                note: candidate.note.map(SharedString::from),
+                is_selected: index == *selected,
+            })
+            .collect(),
         Panel::Suggestions { items, selected } => items
             .iter()
             .enumerate()
+            .take(range.end)
+            .skip(range.start)
             .map(|(index, suggestion)| Row {
                 index,
                 number: None,
@@ -251,18 +457,35 @@ fn rows(panel: &Panel) -> Vec<Row> {
     }
 }
 
+const fn count(panel: &Panel) -> usize {
+    match panel {
+        Panel::Candidates { items, .. } => items.len(),
+        Panel::Suggestions { items, .. } => items.len(),
+    }
+}
+
 fn position(panel: &Panel) -> Option<SharedString> {
     match panel {
         Panel::Candidates {
             items, selected, ..
-        } if items.len() > PAGE_SIZE => Some(format!("{} / {}", selected + 1, items.len()).into()),
+        } if items.len() > PAGE_SIZE => Some(position_text(selected + 1, items.len())),
         _ => None,
     }
 }
 
+fn position_text(number: usize, count: usize) -> SharedString {
+    format!("{number} / {count}").into()
+}
+
 #[cfg(test)]
 mod tests {
-    use kasane_engine::{converter::Suggestion, session::Panel};
+    use std::cell::RefCell;
+
+    use gpui::{TestAppContext, VisualTestContext, point};
+    use kasane_engine::{
+        converter::{Candidate, Suggestion},
+        session::Panel,
+    };
 
     use super::*;
 
@@ -280,10 +503,163 @@ mod tests {
 
     #[test]
     fn shows_the_key_until_a_suggestion_is_selected() {
-        let notes =
-            |panel| -> Vec<bool> { rows(&panel).iter().map(|row| row.note.is_some()).collect() };
+        let notes = |panel| -> Vec<bool> {
+            rows(&panel, page(&panel))
+                .iter()
+                .map(|row| row.note.is_some())
+                .collect()
+        };
         assert_eq!(notes(suggestions(None)), [true, false]);
         assert_eq!(notes(suggestions(Some(1))), [false, false]);
         assert_eq!(position(&suggestions(None)), None);
+    }
+
+    fn candidates(count: usize, selected: usize) -> Panel {
+        let candidate =
+            |index| Candidate::new(format!("候補{index}"), (index == 1).then_some("ひらがな"));
+        Panel::Candidates {
+            items: (0..count).map(candidate).collect(),
+            selected,
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn announces_the_selected_candidate() {
+        let text = |panel| announcement(&panel);
+        assert_eq!(text(candidates(12, 1)).unwrap(), "候補1、ひらがな、2 / 12");
+        assert_eq!(text(candidates(12, 10)).unwrap(), "候補10、11 / 12");
+        assert_eq!(text(suggestions(None)), None);
+        assert_eq!(text(suggestions(Some(1))).unwrap(), "今日中、2 / 2");
+    }
+
+    #[gpui::test]
+    fn keeps_the_height_of_the_longest_page(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
+        let mut layout = |panel: &Panel, size| {
+            view.update_in(cx, |view, window, cx| {
+                view.show(panel, size, false, window, cx)
+            })
+        };
+        let first = layout(&candidates(12, 0), CandidateSize::Medium);
+        let last = layout(&candidates(12, 11), CandidateSize::Medium);
+        assert!(last.size.height < first.size.height);
+        assert_eq!(first.max_size, first.size);
+        assert_eq!(last.max_size.height, first.size.height);
+        let large = layout(&candidates(12, 0), CandidateSize::Large);
+        assert!(large.size.height > first.size.height);
+    }
+
+    #[gpui::test]
+    fn measures_every_page_beside_a_vertical_line(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
+        let panel = |selected| {
+            let surface = |index| {
+                if index == 11 {
+                    "長い候補".repeat(4)
+                } else {
+                    "短".to_owned()
+                }
+            };
+            Panel::Candidates {
+                items: (0..12)
+                    .map(|index| Candidate::new(surface(index), None))
+                    .collect(),
+                selected,
+                offset: 0,
+            }
+        };
+        let [first, last] = [0, 11].map(|selected| {
+            view.update_in(cx, |view, window, cx| {
+                view.show(&panel(selected), CandidateSize::Medium, true, window, cx)
+            })
+        });
+        assert!(first.size.width < last.size.width);
+        assert_eq!(first.max_size, last.max_size);
+        assert_eq!(first.max_size.width, last.size.width);
+    }
+
+    #[gpui::test]
+    fn makes_room_for_the_page_buttons(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
+        view.update_in(cx, |view, window, cx| {
+            let panel = Panel::Candidates {
+                items: vec![Candidate::new("亜", None); 1_000],
+                selected: 0,
+                offset: 0,
+            };
+            let layout = view.show(&panel, CandidateSize::Large, false, window, cx);
+            let position = text_width(
+                &position_text(1_000, 1_000),
+                view.metrics.note_font_size,
+                window,
+            );
+            assert!(layout.size.width >= position + PAGE_BUTTON_WIDTH * 2.);
+        });
+    }
+
+    #[gpui::test]
+    fn turns_pages_by_scrolling(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = {
+            let actions = actions.clone();
+            cx.add_window_view(move |window, cx| {
+                CandidatePanel::new(
+                    move |action, _| actions.borrow_mut().push(action),
+                    window,
+                    cx,
+                )
+            })
+        };
+        let show = |count, cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                let panel = candidates(count, 0);
+                view.show(&panel, CandidateSize::Medium, false, window, cx);
+            });
+        };
+        let scroll = |delta, touch_phase, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(20.), px(20.)),
+                delta,
+                touch_phase,
+                ..ScrollEvent::default()
+            });
+            actions.take()
+        };
+        let pixels = |distance| ScrollDelta::Pixels(point(px(0.), px(distance)));
+        let lines = |count| ScrollDelta::Lines(point(0., count));
+        let (next, previous) = ([Action::NextPage], [Action::PreviousPage]);
+        show(12, cx);
+
+        // 指の動きと慣性の全体で、1 ページだけ移る。
+        assert_eq!(scroll(pixels(-40.), TouchPhase::Started, cx), []);
+        assert_eq!(scroll(pixels(-40.), TouchPhase::Moved, cx), next);
+        for phase in [TouchPhase::Moved, TouchPhase::Ended, TouchPhase::Moved] {
+            assert_eq!(scroll(pixels(-90.), phase, cx), []);
+        }
+        // 次の操作と、途切れた後のスクロールでは、もう一度移る。
+        assert_eq!(scroll(pixels(90.), TouchPhase::Started, cx), previous);
+        cx.background_executor.advance_clock(SCROLL_PAUSE);
+        assert_eq!(scroll(pixels(-90.), TouchPhase::Moved, cx), next);
+
+        // マウスのホイールは、回した量だけ移る。
+        assert_eq!(scroll(lines(-3.), TouchPhase::Moved, cx), next);
+        assert_eq!(scroll(lines(-3.), TouchPhase::Moved, cx), next);
+
+        // 途中のスクロールの量を、次の一覧に持ち越さない。
+        assert_eq!(scroll(lines(-2.), TouchPhase::Moved, cx), []);
+        show(12, cx);
+        assert_eq!(scroll(lines(-1.), TouchPhase::Moved, cx), []);
+
+        // 1 ページに収まる候補では、移動するページがない。
+        show(3, cx);
+        assert_eq!(scroll(lines(-9.), TouchPhase::Moved, cx), []);
     }
 }

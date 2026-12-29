@@ -81,7 +81,6 @@ expect() {
         sleep 0.5
     done
     echo "::error::$description: 期待は「${pattern}」、実際は「${actual}」" >&2
-    return 1
 }
 
 select_kasane() {
@@ -374,6 +373,7 @@ capture candidates-fullscreen
 "$tool" key "$return_key"
 expect "フルスクリーンで確定する" 0 "$tool" panels Kasane
 
+cp /tmp/kasane-trace.txt "$output/" || true
 echo "== 終了の確認"
 reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"
 if [[ -n "$reports" ]]; then

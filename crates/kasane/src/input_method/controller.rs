@@ -109,6 +109,7 @@ define_class!(
 
         #[unsafe(method(commitComposition:))]
         fn commit_composition(&self, client: Option<&AnyObject>) {
+            trace("commitComposition");
             self.guard("commitComposition", || self.commit(client));
         }
 
@@ -116,11 +117,13 @@ define_class!(
         fn activate(&self, client: Option<&AnyObject>) {
             // SAFETY: 親クラスのメソッドであり、引数の型が一致する。
             let () = unsafe { msg_send![super(self), activateServer: client] };
+            trace("activateServer");
             self.guard("activateServer", || self.become_active(client));
         }
 
         #[unsafe(method(deactivateServer:))]
         fn deactivate(&self, client: Option<&AnyObject>) {
+            trace("deactivateServer");
             self.guard("deactivateServer", || {
                 self.commit(client);
                 self.resign_active();
@@ -140,6 +143,7 @@ define_class!(
             unsafe {
                 let () = msg_send![super(self), setValue: value, forTag: tag, client: client];
             }
+            trace(&format!("setValue {value:?} {tag}"));
             self.guard("setValue", || {
                 let mode = value.and_then(|value| value.downcast_ref::<NSString>());
                 if tag == INPUT_MODE_TAG
@@ -279,6 +283,7 @@ impl Controller {
             return true;
         }
         let time = press.time;
+        trace(&format!("{input:?} {press:?} {:?} {:?} latin {}", self.ivars().last_mode_key.get(), self.session(&server).borrow().last_commit(), self.ivars().is_latin.get()));
         let ivars = self.ivars();
         let last_mode_key = ivars.last_mode_key.take();
         let is_repeated =
@@ -394,7 +399,9 @@ impl Controller {
         }
         // 入力先を呼び出している間は、変換の状態を借用しない。
         let text = self.session(server).borrow().last_commit()?.to_owned();
-        client.range_before_cursor(&text)
+        let range = client.range_before_cursor(&text);
+        trace(&format!("range {text} {range:?} {:?}", client.text_before_cursor()));
+        range
     }
 
     /// 確定した文字列と、未確定の文字列を入力先に渡す。
@@ -469,6 +476,14 @@ struct Press {
 }
 
 /// 2 回続けて押したと判断する間隔(秒)を返す。システム設定の、ダブルクリックの間隔に従う。
+pub(super) fn trace(text: &str) {
+    use std::io::Write as _;
+    let time = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/kasane-trace.txt") {
+        drop(writeln!(file, "{time:.3} {text}"));
+    }
+}
+
 fn double_press() -> f64 {
     NSEvent::doubleClickInterval()
 }

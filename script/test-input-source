@@ -300,9 +300,8 @@ open_document voiceover.txt
 /System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
 # 最初の起動では、案内を閉じるまで読み上げを始めない。
 expect "VoiceOver の案内を表示する" yes "$tool" shows "VoiceOver Quickstart" "Use VoiceOver"
-"$tool" press "VoiceOver Quickstart" "Use VoiceOver"
-# 読み上げの字幕を表示するプロセスである。
-expect "VoiceOver を起動する" "[1-9]*" "$tool" panels ScreenReaderUIServer
+"$tool" click "VoiceOver Quickstart" "Use VoiceOver"
+expect "VoiceOver が読み上げの字幕を表示する" "[1-9]*" "$tool" panels VoiceOver
 sleep 5
 capture voiceover
 select_kasane TextEdit

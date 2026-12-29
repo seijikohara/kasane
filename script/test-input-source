@@ -166,6 +166,52 @@ expect "かなキーで Kasane に戻る" "$identifier.Japanese" "$tool" current
 expect "かなキーの後に日本語を入力する" "*橋*abc日本語" "$tool" text TextEdit
 capture textedit
 
+# open_document <名前>
+open_document() {
+    touch "$output/$1"
+    open -a TextEdit "$output/$1"
+    expect "$1 を開く" "$1*" "$tool" title TextEdit
+}
+
+# show_candidates <確かめる内容> <候補の一覧がある側>
+#
+# 最後の行に入力し、候補の一覧の位置を確かめる。
+show_candidates() {
+    "$tool" type kawanihashiwokakeru
+    expect "$1で変換する" "*橋*" "$tool" text TextEdit
+    "$tool" key "$space_key"
+    expect "$1で、候補の一覧を表示する側" "$2" "$tool" place Kasane TextEdit
+}
+
+echo "== 候補の一覧の操作と位置"
+open_document candidates.txt
+select_kasane TextEdit
+show_candidates "横書き" below
+expect "候補の一覧を、ウィンドウとして支援技術に公開する" 1 "$tool" windows Kasane
+expect "最初のページに候補がある" yes "$tool" shows Kasane 川に
+"$tool" scroll Kasane -3
+expect "ホイールで次のページに移る" no "$tool" shows Kasane 川に
+capture candidates-next-page
+"$tool" press Kasane 前のページ
+expect "支援技術の「押す」で前のページに戻る" yes "$tool" shows Kasane 川に
+"$tool" press Kasane 川に
+expect "支援技術の「押す」で候補を選ぶ" 川に橋をかける "$tool" text TextEdit
+expect "候補を選ぶと一覧を消す" 0 "$tool" panels Kasane
+# 行を画面の下端まで送る。
+"$tool" key "$return_key"
+for _ in {1..40}; do "$tool" key "$return_key"; done
+show_candidates "画面の下端" above
+capture candidates-bottom
+"$tool" key "$return_key"
+
+echo "== 縦書き"
+open_document vertical.txt
+"$tool" item TextEdit "Make Layout Vertical"
+select_kasane TextEdit
+show_candidates "縦書き" left
+capture candidates-vertical
+"$tool" key "$return_key"
+
 # 入力欄の内容を、ウィンドウの題名に表示するページ。
 cat >"$output/page.html" <<'HTML'
 <!doctype html>
@@ -249,6 +295,41 @@ sleep 2
 "$tool" type nihongo
 expect "起動し直した後に変換する" 日本語 "$tool" text TextEdit
 capture restarted
+
+echo "== VoiceOver"
+open_document voiceover.txt
+/System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
+# 最初の起動では、案内を閉じるまで読み上げを始めない。
+expect "VoiceOver の案内を表示する" yes "$tool" shows "VoiceOver Quickstart" "Use VoiceOver"
+"$tool" click "VoiceOver Quickstart" "Use VoiceOver"
+expect "VoiceOver が読み上げの字幕を表示する" "[1-9]*" "$tool" panels VoiceOver
+sleep 5
+capture voiceover
+select_kasane TextEdit
+show_candidates "VoiceOver の起動中" below
+"$tool" key "$down_key"
+sleep 2
+capture voiceover-candidates
+expect "VoiceOver の起動中に、候補の一覧を表示し続ける" 1 "$tool" panels Kasane
+# 公開すると、VoiceOver のカーソルが入力中の文から一覧に移る。
+expect "VoiceOver の起動中に、候補の一覧をウィンドウとして公開しない" 0 "$tool" windows Kasane
+"$tool" key "$return_key"
+expect "VoiceOver の起動中に確定する" "?に橋を*ける" "$tool" text TextEdit
+pkill -x VoiceOver
+expect "VoiceOver を終了する" "" pgrep -x VoiceOver
+
+# フルスクリーンのウィンドウは別の操作スペースに移るため、最後に試す。
+echo "== フルスクリーン"
+open_document fullscreen.txt
+"$tool" fullscreen TextEdit
+sleep 4
+# フルスクリーンではメニューバーを表示しないため、キーで切り替える。
+"$tool" key "$kana_key"
+expect "フルスクリーンで Kasane を使う" "$identifier.Japanese" "$tool" current
+show_candidates "フルスクリーン" below
+capture candidates-fullscreen
+"$tool" key "$return_key"
+expect "フルスクリーンで確定する" 0 "$tool" panels Kasane
 
 echo "== 終了の確認"
 reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"

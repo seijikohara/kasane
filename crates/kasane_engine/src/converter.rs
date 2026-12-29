@@ -56,7 +56,7 @@ const UNKNOWN_SURFACE_COST: i32 = 8_000;
 const MIN_PREDICTION_LENGTH: usize = 3;
 
 /// 変換結果の文節。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Segment {
     /// 読み。
     pub reading: String,
@@ -105,7 +105,7 @@ impl Segment {
 }
 
 /// 読みの全体の変換結果。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Conversion {
     /// 文節の列。
     pub segments: Vec<Segment>,
@@ -123,7 +123,7 @@ impl Conversion {
 }
 
 /// 文節の候補。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Candidate {
     /// 表記。
     pub surface: String,
@@ -134,17 +134,24 @@ pub struct Candidate {
 
 impl Candidate {
     /// 品詞の情報を持たない候補を作る。
-    pub fn new(surface: impl Into<String>, note: Option<&'static str>) -> Self {
+    pub fn new(surface: impl Into<String>) -> Self {
         Self {
             surface: surface.into(),
-            note,
+            note: None,
             pos: None,
         }
+    }
+
+    /// 表記の種類を加えた候補を返す。
+    #[must_use]
+    pub const fn with_note(mut self, note: &'static str) -> Self {
+        self.note = Some(note);
+        self
     }
 }
 
 /// 続きの予測。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Suggestion {
     /// 全体の読み。
     pub reading: String,
@@ -153,7 +160,7 @@ pub struct Suggestion {
 }
 
 /// 変換の条件。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Request<'a> {
     /// ひらがなの読み。
     pub reading: &'a str,
@@ -162,7 +169,7 @@ pub struct Request<'a> {
 }
 
 /// モデルを使う変換の制限。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Effort {
     /// 1 回の変換で、モデルを呼び出す回数の上限。
     pub max_reviews: usize,
@@ -197,7 +204,7 @@ impl ExtraWords for PersonalWords<'_> {
         self.user_dictionary
             .lookup(reading, self.dictionary.special_pos())
             .chain(self.history.lookup(reading, self.now, |entry| {
-                analyze(self.dictionary, &entry.reading, &entry.surface)
+                analyze(self.dictionary, entry.reading(), entry.surface())
             }))
             .collect()
     }
@@ -266,6 +273,38 @@ impl Converter {
     ///
     /// `reviewed` の末尾の文節を除く表記を固定する。固定すると、言語モデルの結果を待つ間に
     /// 前の文節の表記が元に戻る現象を防げる。固定できない場合は、全体を変換し直す。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kasane_engine::converter::{Conversion, Segment};
+    /// # use kasane_engine::converter::{Converter, Request};
+    /// # use kasane_engine::dictionary::{Dictionary, PosId, builder::DictionaryBuilder};
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let noun = PosId::new(1);
+    /// # let mut builder = DictionaryBuilder::new(2);
+    /// # for (reading, cost, surface) in [("かんじ", 100, "漢字"), ("かんじ", 200, "感じ")] {
+    /// #     builder.add_word(reading, noun, noun, cost, surface)?;
+    /// # }
+    /// # let converter = Converter::new(Dictionary::new(builder.build()?)?);
+    /// let request = Request {
+    ///     reading: "かんじはいいね",
+    ///     ..Request::default()
+    /// };
+    /// assert_eq!(converter.convert(request).surface(), "漢字はいいね");
+    ///
+    /// let reviewed = Conversion {
+    ///     segments: vec![
+    ///         Segment::chosen("かんじ", "感じ"),
+    ///         Segment::unconverted("は"),
+    ///         Segment::unconverted("いい"),
+    ///     ],
+    /// };
+    /// let conversion = converter.convert_continuing(request, &reviewed);
+    /// assert_eq!(conversion.surface(), "感じはいいね");
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn convert_continuing(&self, request: Request<'_>, reviewed: &Conversion) -> Conversion {
         let count = reviewed.segments.len().saturating_sub(UNSTABLE_SEGMENTS);
@@ -306,7 +345,7 @@ impl Converter {
         let words = self.personal_words();
         if let Some(selection) = words.history.selection(request.reading) {
             // 同じ読みに対するユーザーの選択は、モデルの判断より優先する。
-            let surface = selection.surface.clone();
+            let surface = selection.surface().to_owned();
             let constraint = Constraint {
                 prefix: &surface,
                 is_complete: true,
@@ -361,6 +400,34 @@ impl Converter {
     /// 文節の候補を、優先する順に返す。
     ///
     /// 最初の候補は、現在の表記である。`spelling` には、文節に対応するキーの列を渡す。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use kasane_engine::converter::{Converter, Request};
+    /// # use kasane_engine::dictionary::{Dictionary, PosId, builder::DictionaryBuilder};
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let noun = PosId::new(1);
+    /// # let mut builder = DictionaryBuilder::new(2);
+    /// # for (reading, cost, surface) in [("かんじ", 100, "漢字"), ("かんじ", 200, "感じ")] {
+    /// #     builder.add_word(reading, noun, noun, cost, surface)?;
+    /// # }
+    /// # let converter = Converter::new(Dictionary::new(builder.build()?)?);
+    /// let request = Request {
+    ///     reading: "かんじ",
+    ///     ..Request::default()
+    /// };
+    /// let segments = converter.convert(request).segments;
+    /// let now = jiff::civil::date(2026, 1, 1).at(9, 0, 0, 0);
+    /// let candidates = converter.candidates(&segments, 0, "kanji", now);
+    /// assert_eq!(candidates[0].surface, "漢字");
+    /// assert_eq!(candidates[1].surface, "感じ");
+    /// // 文字の種類を変えた候補には、種類の名前が付く。
+    /// let katakana = candidates.iter().find(|candidate| candidate.surface == "カンジ");
+    /// assert!(katakana.is_some_and(|candidate| candidate.note.is_some()));
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn candidates(
         &self,
@@ -415,6 +482,32 @@ impl Converter {
     /// `index` 番目の文節の読みを `length` 文字に変え、後ろの文節を変換し直す。
     ///
     /// 長さを変えられない場合は `None` を返す。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use kasane_engine::converter::{Converter, Request};
+    /// # use kasane_engine::dictionary::{Dictionary, PosId, builder::DictionaryBuilder};
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let noun = PosId::new(1);
+    /// # let mut builder = DictionaryBuilder::new(2);
+    /// # for (reading, cost, surface) in [("きょう", 100, "今日"), ("うは", 100, "右派"), ("きょ", 100, "虚")] {
+    /// #     builder.add_word(reading, noun, noun, cost, surface)?;
+    /// # }
+    /// # let converter = Converter::new(Dictionary::new(builder.build()?)?);
+    /// let request = Request {
+    ///     reading: "きょうは",
+    ///     ..Request::default()
+    /// };
+    /// let segments = converter.convert(request).segments;
+    /// let resized = converter.resize(&segments, 0, 2).ok_or("長さを変えられない")?;
+    /// assert_eq!(resized.segments[0].surface, "虚");
+    /// assert_eq!(resized.segments[1].surface, "右派");
+    ///
+    /// assert_eq!(converter.resize(&segments, 0, 0), None);
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn resize(&self, segments: &[Segment], index: usize, length: usize) -> Option<Conversion> {
         let (fixed, rest) = segments.split_at_checked(index)?;
@@ -459,8 +552,8 @@ impl Converter {
             .predict(reading, unix_time(), limit)
             .into_iter()
             .map(|entry| Suggestion {
-                reading: entry.reading.clone(),
-                surface: entry.surface.clone(),
+                reading: entry.reading().to_owned(),
+                surface: entry.surface().to_owned(),
             })
             .collect();
         if reading.chars().count() < MIN_PREDICTION_LENGTH {
@@ -614,7 +707,7 @@ impl CandidateList {
 
 impl From<Variant> for Candidate {
     fn from(variant: Variant) -> Self {
-        Self::new(variant.surface, Some(variant.note))
+        Self::new(variant.surface).with_note(variant.note)
     }
 }
 

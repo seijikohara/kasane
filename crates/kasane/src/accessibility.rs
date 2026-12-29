@@ -33,6 +33,12 @@ pub fn announce(text: &str, main_thread: MainThreadMarker) {
     }
 }
 
+/// VoiceOver が動いているかどうかを返す。
+#[must_use]
+pub fn is_voice_over_enabled() -> bool {
+    NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+}
+
 /// macOS の「コントラストを上げる」が有効かどうかを返す。
 #[must_use]
 pub fn increases_contrast() -> bool {

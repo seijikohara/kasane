@@ -31,7 +31,7 @@
 use std::{error::Error, ops::Range};
 
 /// モデルに検証を依頼する候補。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ReviewRequest<'a> {
     /// ひらがなの読み。
     pub reading: &'a str,
@@ -39,12 +39,13 @@ pub struct ReviewRequest<'a> {
     pub left_context: &'a str,
     /// 検証する表記。
     pub candidate: &'a str,
-    /// `candidate` の中で、ユーザーが登録または選択した単語の範囲(バイト)。
+    /// `candidate` の中で、ユーザーが登録または選択した単語の範囲(バイト)。両端は、文字の
+    /// 境界にある。モデルの実装は、ほかの位置で panic してよい。
     pub preferred: &'a [Range<usize>],
 }
 
 /// 候補の検証の結果。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Review {
     /// モデルの判断が候補と一致した。
     Accepted,
@@ -58,6 +59,8 @@ pub enum Review {
 }
 
 /// かな漢字変換の言語モデル。
+///
+/// 実装の例は、[モジュールの説明](self)にある。
 pub trait LanguageModel {
     /// 候補を検証する。
     ///

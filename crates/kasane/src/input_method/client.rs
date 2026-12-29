@@ -247,7 +247,9 @@ fn marked_text(view: &View, controller: &IMKInputController) -> Retained<NSAttri
         } else {
             CONVERTED_STYLE
         };
-        // SAFETY: 範囲は文字列の中にある。属性は、macOS が作った辞書か、数値である。
+        // SAFETY: 範囲は文字列の中にある。`markForStyle:atRange:` が返す辞書のキーは、属性の
+        // 名前を表す `NSString` である。`NSMarkedClauseSegment` の値は、AppKit が求める
+        // `NSNumber` である。
         unsafe {
             if let Some(attributes) = controller.markForStyle_atRange(style, range) {
                 let attributes: Retained<NSDictionary<NSString, AnyObject>> =

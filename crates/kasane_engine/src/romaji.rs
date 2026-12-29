@@ -142,7 +142,7 @@ impl Table {
 }
 
 /// 変換できた綴りとかなの組。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Converted {
     /// 入力した綴り。
     pub spelling: String,
@@ -151,7 +151,7 @@ pub struct Converted {
 }
 
 /// 1 文字を追加した結果。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Step {
     /// 変換できた綴り。
     pub converted: Vec<Converted>,

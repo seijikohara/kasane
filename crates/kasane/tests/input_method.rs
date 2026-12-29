@@ -261,6 +261,12 @@ async fn shows_candidates(cx: &AsyncApp) -> Vec<Duration> {
     field.type_text("kisha").await;
     field.type_text("  ").await;
     let window = panel().expect("候補ウィンドウがない");
+    // VoiceOver は、表示したウィンドウをキーボードの操作の対象にしようとする。
+    window.makeKeyWindow();
+    assert!(
+        !window.isKeyWindow() && !window.canBecomeMainWindow(),
+        "候補ウィンドウが、入力先からキーボードの操作の対象を奪う"
+    );
     let frame = window.frame();
     assert!(
         frame.size.width > 100. && frame.size.height > 100.,

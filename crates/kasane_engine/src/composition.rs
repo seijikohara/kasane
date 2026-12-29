@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::romaji;
 
 /// 句点と読点の組み合わせ。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Punctuation {
     /// 「、」と「。」
@@ -55,7 +55,7 @@ impl Punctuation {
 }
 
 /// 数字または記号の文字幅。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Width {
     /// 半角
@@ -66,7 +66,7 @@ pub enum Width {
 }
 
 /// 記号と数字の表記。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TextStyle {
     /// 句読点。
@@ -161,7 +161,7 @@ const fn is_number_separator(character: char) -> bool {
 }
 
 /// 表示する 1 文字。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Element {
     character: char,
     /// 文字の入力に使った綴り。拗音のように複数の文字が 1 つの綴りに対応する場合は、
@@ -175,7 +175,7 @@ struct Element {
 }
 
 /// 1 回の変換の対象になる、入力中の文字列。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Composition {
     elements: Vec<Element>,
     /// 挿入位置。`elements` の添字である。

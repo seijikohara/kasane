@@ -142,9 +142,12 @@ pub enum WordError {
     /// 読みがない。
     #[error("読みを入力する必要がある")]
     MissingReading,
-    /// 読みに漢字が含まれる。キーで入力した読みと一致しない。
-    #[error("読みには、漢字を使えない。ひらがなで入力する必要がある")]
-    Kanji,
+    /// 読みに、キーで入力できない文字が含まれる。
+    #[error("読みに「{0}」を使えない。ひらがなで入力する必要がある")]
+    UnusableCharacter(char),
+    /// 読みの英字が小文字で始まる。入力の時に、ローマ字として扱う。
+    #[error("小文字で始まる英字を、読みに使えない。ひらがなで入力する必要がある")]
+    Romaji,
     /// 読みが、ファイルで注釈の行を表す記号で始まる。
     #[error("読みの先頭には、「#」と「!」を使えない")]
     CommentMark,
@@ -157,26 +160,37 @@ pub enum WordError {
 }
 
 impl UserWord {
-    /// 単語を作る。カタカナの読みは、ひらがなに変換する。
+    /// 単語を作る。読みのカタカナはひらがなに変換し、空白は取り除く。
     ///
     /// # Errors
     ///
     /// 次のいずれかに該当する場合にエラーを返す。
     ///
     /// - 読みまたは表記が空である。
-    /// - 読みが漢字を含む。
+    /// - 読みが、漢字などの、キーで入力できない文字を含む。
+    /// - 読みの英字が小文字で始まる。大文字で始まる英字は、英字のまま入力できる。
     /// - 読みが `#` または `!` で始まる。
     /// - 読みまたは表記が制御文字を含む。
     pub fn new(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
-        if reading.chars().any(kana::is_kanji) {
-            return Err(WordError::Kanji);
+        let word = Self::with_any_reading(reading, surface, class)?;
+        if let Some(character) = word.reading.chars().find(|&character| !is_typed(character)) {
+            return Err(WordError::UnusableCharacter(character));
         }
-        Self::with_any_reading(reading, surface, class)
+        let first_letter = word.reading.chars().find(char::is_ascii_alphabetic);
+        if first_letter.is_some_and(|letter| letter.is_ascii_lowercase()) {
+            return Err(WordError::Romaji);
+        }
+        Ok(word)
     }
 
     /// 読みの文字の種類を調べずに、単語を作る。
     fn with_any_reading(reading: &str, surface: &str, class: WordClass) -> Result<Self, WordError> {
-        let reading = kana::to_hiragana(reading.trim());
+        let reading: String = kana::to_hiragana(&kana::to_full_width_katakana(reading))
+            .trim()
+            .chars()
+            .filter(|&character| character.is_control() || !character.is_whitespace())
+            .map(half_width_letter)
+            .collect();
         let surface = surface.trim().to_owned();
         if reading.is_empty() {
             return Err(WordError::MissingReading);
@@ -197,6 +211,31 @@ impl UserWord {
             comment: String::new(),
         })
     }
+}
+
+/// 全角の英字を半角に変える。英字入力の読みは、半角である。
+fn half_width_letter(character: char) -> char {
+    /// 全角形のブロックと ASCII の符号位置の差。
+    const FULL_WIDTH_OFFSET: u32 = 0xFEE0;
+    match character {
+        'Ａ'..='Ｚ' | 'ａ'..='ｚ' => {
+            char::from_u32(u32::from(character) - FULL_WIDTH_OFFSET).unwrap_or(character)
+        }
+        _ => character,
+    }
+}
+
+/// キーで入力できる文字かどうかを返す。
+const fn is_typed(character: char) -> bool {
+    kana::is_hiragana(character)
+        || character.is_ascii_graphic()
+        || matches!(
+            character,
+            // 記号と数字の表記の設定で変わる文字。
+            '！'..='～' | '、' | '。' | '・' | '「' | '」' | '〜' | '’' | '”' | '￥' | '¥'
+            // `z` で始まる綴りで入力する文字。
+            | '←'..='↓' | '…' | '‥' | '『' | '』'
+        )
 }
 
 /// ユーザーが登録した単語の一覧。
@@ -468,11 +507,37 @@ mod tests {
 
     #[test]
     fn rejects_a_reading_that_cannot_be_typed() {
-        for reading in ["重ね", "佐々木", "〆切", "𠮷だ"] {
-            let word = UserWord::new(reading, "重", WordClass::Noun);
-            assert_eq!(word, Err(WordError::Kanji), "{reading}");
+        let new = |reading| UserWord::new(reading, "重", WordClass::Noun);
+        for (reading, character) in [
+            ("重ね", '重'),
+            ("佐々木", '佐'),
+            ("さ〆", '〆'),
+            ("𠮷だ", '𠮷'),
+            ("かさね😀", '😀'),
+        ] {
+            assert_eq!(new(reading), Err(WordError::UnusableCharacter(character)));
         }
-        assert!(UserWord::new("えーぴーあい2ごう", "API 2 号", WordClass::Noun).is_ok());
+        for reading in ["kasane", "かsaね", "ks", "ｋａｓａｎｅ"] {
+            assert_eq!(new(reading), Err(WordError::Romaji), "{reading}");
+        }
+        for reading in ["えーぴーあい2ごう", "Kasane", "かさね！", "USBめもり"] {
+            let word = new(reading).unwrap_or_else(|error| panic!("{reading}: {error}"));
+            assert_eq!(word.reading, reading);
+        }
+    }
+
+    #[test]
+    fn normalizes_the_reading() {
+        for reading in ["ｶｻﾈ", "か さ　ね", " カサネ "] {
+            let word = UserWord::new(reading, "重", WordClass::Noun).unwrap();
+            assert_eq!(word.reading, "かさね", "{reading}");
+        }
+        let word = UserWord::new("Ｋａｓａｎｅ", "重", WordClass::Noun).unwrap();
+        assert_eq!(word.reading, "Kasane");
+    }
+
+    #[test]
+    fn rejects_a_reading_that_starts_with_a_comment_mark() {
         // ファイルでは注釈の行になり、次の読み込みで失われる。
         for reading in ["#たぐ", " !びっくり"] {
             let word = UserWord::new(reading, "重", WordClass::Noun);

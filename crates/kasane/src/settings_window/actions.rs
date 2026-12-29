@@ -2,7 +2,6 @@
 
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
-use super::word_list::FORM_CONTEXT;
 use crate::ui::text_input;
 
 /// 設定画面のキーの割り当てが有効な範囲。
@@ -31,6 +30,8 @@ actions!(
         FocusPreviousControl,
         /// 単語の編集をやめる。
         Cancel,
+        /// 一覧の検索を始める。
+        Find,
     ]
 );
 
@@ -52,7 +53,8 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, window),
         KeyBinding::new("tab", FocusNextControl, window),
         KeyBinding::new("shift-tab", FocusPreviousControl, window),
-        KeyBinding::new("escape", Cancel, Some(FORM_CONTEXT)),
+        KeyBinding::new("escape", Cancel, window),
+        KeyBinding::new("cmd-f", Find, window),
     ]);
     cx.set_menus([
         Menu::new("Kasane").items([
@@ -74,6 +76,8 @@ pub(super) fn init(cx: &mut App) {
             MenuItem::os_action("コピー", text_input::Copy, OsAction::Copy),
             MenuItem::os_action("ペースト", text_input::Paste, OsAction::Paste),
             MenuItem::os_action("すべてを選択", text_input::SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("検索", Find),
         ]),
         Menu::new("ウインドウ").items([
             MenuItem::action("しまう", Minimize),

@@ -1,8 +1,8 @@
 //! 複数の画面が使う、状態を持たない部品。
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, Hsla, KeyDownEvent, Keystroke, MouseButton, Pixels, Role,
-    SharedString, Stateful, Toggled, Window, div, prelude::*, px, svg,
+    App, BoxShadow, ClickEvent, Div, ElementId, Hsla, KeyDownEvent, Keystroke, MouseButton, Pixels,
+    Role, SharedString, Stateful, StyleRefinement, Toggled, Window, div, prelude::*, px, svg,
 };
 
 use crate::{
@@ -14,6 +14,9 @@ use crate::{
 pub const CONTROL_HEIGHT: Pixels = px(26.);
 
 const CONTROL_RADIUS: Pixels = px(6.);
+
+/// 操作の対象を示す線のうち、部品の外側に描く部分の太さ。
+const FOCUS_RING_WIDTH: Pixels = px(2.);
 
 /// 切り替えスイッチの大きさ。
 const SWITCH_WIDTH: Pixels = px(34.);
@@ -32,6 +35,15 @@ pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
         .text_color(color)
 }
 
+/// キーボードの操作の対象であることを、部品の外側に描く線で示す。部品の色に近い線でも、周りの
+/// 面との違いで見分けられる。
+#[must_use]
+pub fn focus_ring(style: StyleRefinement, color: Hsla) -> StyleRefinement {
+    let mut ring = BoxShadow::new(px(0.), px(0.), color);
+    ring.spread_radius = FOCUS_RING_WIDTH;
+    style.border_color(color).shadow(vec![ring])
+}
+
 /// クリック、Return キー、スペースキーに反応する部品を作る。
 ///
 /// すべての部品は、スクリーンリーダー用の名前と、キーボードの操作の対象を示す枠を持つ。
@@ -41,10 +53,10 @@ pub fn control(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let focus_ring = theme.focus_ring;
+    let color = theme.focus_ring;
     pointer_control(id, role, label)
         .tab_index(0)
-        .focus_visible(move |style| style.border_color(focus_ring))
+        .focus_visible(move |style| focus_ring(style, color))
 }
 
 /// クリックだけに反応する部品を作る。キーボードの操作は、部品を含む群が受け取る。
@@ -225,7 +237,7 @@ impl RenderOnce for Button {
             .text_color(text_color)
             .map(|this| {
                 if self.shows_label {
-                    this.px_3().bg(background)
+                    this.px_3().bg(background).border_color(theme.outline)
                 } else if is_tinted {
                     this
                 } else {
@@ -309,11 +321,16 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         option_label,
         is_enabled,
     } = choice;
-    let (accent, hover, focus_ring) = (theme.accent, theme.hover, theme.focus_ring);
+    let (accent, hover, ring_color) = (theme.accent, theme.hover, theme.focus_ring);
     div()
         .id(label)
         .role(Role::RadioGroup)
-        .aria_label(label)
+        // GPUI には、使えない状態をスクリーンリーダーに伝える機能がない。
+        .aria_label(if is_enabled {
+            SharedString::from(label)
+        } else {
+            format!("{label}、使用不可").into()
+        })
         .flex()
         .flex_wrap()
         .flex_none()
@@ -323,11 +340,11 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         .rounded(px(8.))
         .bg(theme.control)
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(theme.outline)
         .when(is_enabled, |this| {
             let on_select = on_select.clone();
             this.tab_index(0)
-                .focus_visible(move |style| style.border_color(focus_ring))
+                .focus_visible(move |style| focus_ring(style, ring_color))
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {
                     let index = options.iter().position(|&option| option == selected);
                     let next = index_for_key(&event.keystroke, index, options.len());

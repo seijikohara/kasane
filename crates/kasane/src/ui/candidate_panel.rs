@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    App, Div, Hsla, MouseButton, Pixels, Role, ScrollDelta, ScrollEvent, SharedString, Size,
-    Stateful, TextRun, TouchPhase, Window, div, prelude::*, px, size,
+    AccessibleAction, App, Div, Hsla, MouseButton, Pixels, Role, ScrollDelta, ScrollEvent,
+    SharedString, Size, Stateful, TextRun, TouchPhase, Window, div, prelude::*, px, size,
 };
 use kasane_engine::session::{PAGE_SIZE, Panel};
 
@@ -184,7 +184,13 @@ impl CandidatePanel {
                 number + text_width(&row.text, metrics.font_size, window) + note
             })
             .fold(px(0.), Pixels::max);
-        (width + (ROW_PADDING + PADDING + BORDER_WIDTH) * 2.)
+        let footer = if self.position.is_some() {
+            let widest = position_text(self.count, self.count);
+            text_width(&widest, metrics.note_font_size, window) + PAGE_BUTTON_WIDTH * 2.
+        } else {
+            px(0.)
+        };
+        ((width + ROW_PADDING * 2.).max(footer) + (PADDING + BORDER_WIDTH) * 2.)
             .ceil()
             .clamp(MIN_WIDTH, MAX_WIDTH)
     }
@@ -251,7 +257,8 @@ impl CandidatePanel {
             (theme.text, theme.text_muted)
         };
         let (accent, hover) = (theme.accent, theme.hover);
-        let (index, on_action) = (row.index, self.on_action.clone());
+        let action = Action::Choose(row.index);
+        let (on_action, on_press) = (self.on_action.clone(), self.on_action.clone());
         let metrics = self.metrics;
         div()
             .id(row.index)
@@ -273,8 +280,9 @@ impl CandidatePanel {
                     this.hover(move |style| style.bg(hover))
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                on_action(Action::Choose(index), cx);
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| on_action(action, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                on_press(action, cx);
             })
             .when_some(row.number, |this, number| {
                 this.child(
@@ -311,7 +319,8 @@ impl CandidatePanel {
         action: Action,
         theme: &Theme,
     ) -> Stateful<Div> {
-        let (hover, on_action) = (theme.hover, self.on_action.clone());
+        let hover = theme.hover;
+        let (on_action, on_press) = (self.on_action.clone(), self.on_action.clone());
         div()
             .id(label)
             .role(Role::Button)
@@ -322,6 +331,9 @@ impl CandidatePanel {
             .rounded(ROW_CORNER_RADIUS)
             .hover(move |style| style.bg(hover))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| on_action(action, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                on_press(action, cx);
+            })
             .child(symbol)
     }
 }
@@ -456,9 +468,13 @@ fn position(panel: &Panel) -> Option<SharedString> {
     match panel {
         Panel::Candidates {
             items, selected, ..
-        } if items.len() > PAGE_SIZE => Some(format!("{} / {}", selected + 1, items.len()).into()),
+        } if items.len() > PAGE_SIZE => Some(position_text(selected + 1, items.len())),
         _ => None,
     }
+}
+
+fn position_text(number: usize, count: usize) -> SharedString {
+    format!("{number} / {count}").into()
 }
 
 #[cfg(test)]
@@ -565,6 +581,27 @@ mod tests {
         assert!(first.size.width < last.size.width);
         assert_eq!(first.max_size, last.max_size);
         assert_eq!(first.max_size.width, last.size.width);
+    }
+
+    #[gpui::test]
+    fn makes_room_for_the_page_buttons(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
+        view.update_in(cx, |view, window, cx| {
+            let panel = Panel::Candidates {
+                items: vec![Candidate::new("亜", None); 1_000],
+                selected: 0,
+                offset: 0,
+            };
+            let layout = view.show(&panel, CandidateSize::Large, false, window, cx);
+            let position = text_width(
+                &position_text(1_000, 1_000),
+                view.metrics.note_font_size,
+                window,
+            );
+            assert!(layout.size.width >= position + PAGE_BUTTON_WIDTH * 2.);
+        });
     }
 
     #[gpui::test]

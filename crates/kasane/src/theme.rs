@@ -30,6 +30,8 @@ pub struct Theme {
     pub border: Hsla,
     /// 入力欄の枠。
     pub control_border: Hsla,
+    /// ボタンと選択肢の輪郭。「コントラストを上げる」がオンの場合だけ、色を付ける。
+    pub outline: Hsla,
     /// 分類の一覧で、選択した項目の背景。
     pub selection: Hsla,
     /// 本文。
@@ -72,6 +74,7 @@ impl Theme {
     pub const fn with_increased_contrast(self) -> Self {
         Self {
             border: self.control_border,
+            outline: self.control_border,
             control_border: self.text,
             text_muted: self.text,
             on_accent_muted: self.on_accent,
@@ -91,6 +94,7 @@ impl Theme {
             hover: color(0x2F3942),
             border: color(0x3A4650),
             control_border: color(0x728290),
+            outline: gpui::transparent_black(),
             selection: color(0x34404A),
             text: color(0xE9EEF2),
             text_muted: color(0xA3B0BB),
@@ -99,7 +103,7 @@ impl Theme {
             on_accent_muted: color(0xE2F0F7),
             switch_off: color(0x5A6975),
             focus_ring: color(0x6FB9DC),
-            critical: color(0xF5877F),
+            critical: color(0xF8958D),
         }
     }
 
@@ -115,6 +119,7 @@ impl Theme {
             hover: color(0xEDF2F5),
             border: color(0xD5DDE3),
             control_border: color(0x7E8C97),
+            outline: gpui::transparent_black(),
             selection: color(0xCBD7DF),
             text: color(0x18222A),
             text_muted: color(0x55646F),
@@ -221,6 +226,8 @@ mod tests {
                 (theme.on_accent, theme.accent),
                 (theme.on_accent_muted, theme.accent),
                 (theme.critical, theme.surface),
+                (theme.critical, theme.background),
+                (theme.critical, theme.control),
             ] {
                 assert_contrast(text, background, MIN_TEXT_CONTRAST);
             }

@@ -103,29 +103,6 @@ const HALF_WIDTH_KATAKANA: &[(char, &str)] = &[
     ('ポ', "ﾎﾟ"),
 ];
 
-/// 漢字かどうかを返す。「々」「〆」「〇」を含む。
-///
-/// ```
-/// use kasane_engine::kana::is_kanji;
-///
-/// assert!("重々".chars().all(is_kanji));
-/// assert!(!"かさねー2a".chars().any(is_kanji));
-/// ```
-#[must_use]
-pub const fn is_kanji(character: char) -> bool {
-    matches!(
-        character,
-        '々'..='〇'
-            // 拡張 A と、基本の範囲。
-            | '\u{3400}'..='\u{4DBF}'
-            | '\u{4E00}'..='\u{9FFF}'
-            // 互換漢字。
-            | '\u{F900}'..='\u{FAFF}'
-            // 拡張 B 以降。
-            | '\u{20000}'..='\u{3FFFF}'
-    )
-}
-
 /// ひらがなをカタカナへ変換する。他の文字は変わらない。
 ///
 /// ```
@@ -176,6 +153,30 @@ pub fn to_half_width_katakana(text: &str) -> String {
             Some((_, half)) => converted.push_str(half),
             None => converted.push(character),
         }
+    }
+    converted
+}
+
+/// 半角カタカナを全角カタカナへ変換する。他の文字は変わらない。
+///
+/// ```
+/// assert_eq!(kasane_engine::kana::to_full_width_katakana("ｶﾞｸｾｲ"), "ガクセイ");
+/// ```
+#[must_use]
+pub fn to_full_width_katakana(text: &str) -> String {
+    let mut converted = String::new();
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        // 濁点と半濁点を含む対応を優先する。
+        let (full, length) = HALF_WIDTH_KATAKANA
+            .iter()
+            .filter(|(_, half)| rest.starts_with(half))
+            .max_by_key(|(_, half)| half.len())
+            .map_or((character, character.len_utf8()), |(full, half)| {
+                (*full, half.len())
+            });
+        converted.push(full);
+        rest = &rest[length..];
     }
     converted
 }

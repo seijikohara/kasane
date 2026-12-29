@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, KeyDownEvent, MouseButton, PromptButton,
-    PromptLevel, Render, Window, div, prelude::*, px, uniform_list,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
+    PromptButton, PromptLevel, Render, Window, div, prelude::*, px, uniform_list,
 };
 use kasane_engine::history::{History, HistoryEntry};
 
@@ -19,6 +19,9 @@ use crate::{
         text_input::{TextChanged, TextInput},
     },
 };
+
+/// すべての記録の削除を実行するボタンの名前。
+const REMOVE_ALL: &str = "すべて削除";
 
 /// 学習した変換の一覧。
 pub(super) struct HistoryList {
@@ -52,6 +55,11 @@ impl HistoryList {
         };
         this.reload(cx);
         this
+    }
+
+    /// 検索の入力欄を、キーボードの操作の対象にする。
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.focus_handle(cx).focus(window, cx);
     }
 
     fn report(&mut self, kind: Kind, text: String, cx: &mut Context<Self>) {
@@ -173,13 +181,21 @@ impl HistoryList {
             PromptLevel::Warning,
             "すべての学習履歴を削除する",
             Some("削除した履歴は、元に戻せない。"),
-            &[PromptButton::ok("削除"), PromptButton::cancel("キャンセル")],
+            // macOS は、先頭のボタンを Return キーで選ぶ。取り消せない操作を先頭に置かない。
+            &[
+                PromptButton::cancel("キャンセル"),
+                PromptButton::ok(REMOVE_ALL),
+            ],
             cx,
         );
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(0) {
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(1) {
                 // ウィンドウを閉じた後の操作は、結果を使わない。
-                drop(this.update(cx, Self::remove_all));
+                drop(this.update_in(cx, |this, window, cx| {
+                    this.remove_all(cx);
+                    // 押したボタンは、画面から消える。
+                    this.list.focus_handle.focus(window, cx);
+                }));
             }
         })
         .detach();
@@ -220,7 +236,14 @@ impl HistoryList {
                     Icon::Trash,
                 )
                 .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        // 2 回目のクリックは、繰り上がった次の行に届く。
+                        if event.click_count() < 2 {
+                            this.remove(index, window, cx);
+                        }
+                    }),
+                )
                 .into_any_element(),
             ]
         };
@@ -253,9 +276,13 @@ impl Render for HistoryList {
             .min_h_0()
             .gap_3()
             .children(self.notice.as_ref().map(|notice| {
-                notice.render(theme, move |_, cx| {
+                notice.render(theme, move |window, cx| {
                     // ウィンドウを閉じた後の操作は、結果を使わない。
-                    drop(this.update(cx, Self::undo));
+                    drop(this.update(cx, |this, cx| {
+                        this.undo(cx);
+                        // 押したボタンは、画面から消える。
+                        this.list.focus_handle.focus(window, cx);
+                    }));
                 })
             }))
             .child(

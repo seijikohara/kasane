@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     actions::{
-        CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, ShowAbout, WINDOW_CONTEXT,
+        CloseWindow, Find, FocusNextControl, FocusPreviousControl, Minimize, ShowAbout,
+        WINDOW_CONTEXT,
     },
     history_list::HistoryList,
     word_list::WordList,
@@ -56,7 +57,8 @@ const LICENSES: &str = "ThirdPartyLicenses.txt";
 
 /// ウィンドウの大きさ。
 pub const WINDOW_SIZE: Size<Pixels> = size(px(780.), px(560.));
-const MIN_WINDOW_SIZE: Size<Pixels> = size(px(680.), px(440.));
+/// 最小の大きさ。すべての分類の部品が、スクロールせずに収まる。
+pub const MIN_WINDOW_SIZE: Size<Pixels> = size(px(680.), px(560.));
 
 const SIDEBAR_WIDTH: Pixels = px(184.);
 /// ウィンドウのボタンがある領域の高さ。
@@ -242,6 +244,11 @@ impl SettingsWindow {
         .detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        // 操作の対象の部品が画面から消えると、ウィンドウのキーの割り当ても働かなくなる。
+        cx.on_focus_lost(window, |this, window, cx| {
+            this.sidebar_focus.focus(window, cx);
+        })
+        .detach();
         window.set_window_title(section.title());
         let mut this = Self {
             preferences: Preferences::default(),
@@ -380,6 +387,24 @@ impl SettingsWindow {
         }
     }
 
+    /// 一覧の検索を始める。
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        match self.section {
+            Section::Words => self
+                .words
+                .update(cx, |words, cx| words.focus_search(window, cx)),
+            Section::History => self
+                .history
+                .update(cx, |history, cx| history.focus_search(window, cx)),
+            _ => {}
+        }
+    }
+
+    /// 言語モデルを使う設定であり、読み込めない場合に `true` を返す。
+    const fn shows_model_error(&self) -> bool {
+        self.preferences.language_model && self.has_model_error
+    }
+
     /// 設定の値を変える処理を作る。
     fn setter<T: 'static>(
         cx: &Context<Self>,
@@ -398,10 +423,10 @@ impl SettingsWindow {
         let theme = cx.theme();
         let (hover, focus_ring) = (theme.hover, theme.focus_ring);
         // macOS の一覧と同じく、キーボードの操作の対象である時だけ、選択を強調する。
-        let (selection, selected_text, selected_icon) = if self.sidebar_focus.is_focused(window) {
+        let (selection, selected_text, selected_mark) = if self.sidebar_focus.is_focused(window) {
             (theme.accent, theme.on_accent, theme.on_accent)
         } else {
-            (theme.selection, theme.text, theme.text)
+            (theme.selection, theme.text, theme.critical)
         };
         div()
             .flex_none()
@@ -428,7 +453,14 @@ impl SettingsWindow {
                     .gap_0p5()
                     .children(Section::ALL.map(|section| {
                         let is_selected = section == self.section;
-                        pointer_control(section.title(), Role::Tab, section.title())
+                        let has_error =
+                            section == Section::LanguageModel && self.shows_model_error();
+                        let label = if has_error {
+                            format!("{}、エラーあり", section.title()).into()
+                        } else {
+                            SharedString::from(section.title())
+                        };
+                        pointer_control(section.title(), Role::Tab, label)
                             .aria_selected(is_selected)
                             .flex()
                             .items_center()
@@ -451,12 +483,20 @@ impl SettingsWindow {
                             .child(icon(
                                 section.icon(),
                                 if is_selected {
-                                    selected_icon
+                                    selected_text
                                 } else {
                                     theme.text_muted
                                 },
                             ))
                             .child(section.title())
+                            .when(has_error, |this| {
+                                let color = if is_selected {
+                                    selected_mark
+                                } else {
+                                    theme.critical
+                                };
+                                this.child(div().ml_auto().size(px(7.)).rounded_full().bg(color))
+                            })
                     })),
             )
     }
@@ -598,7 +638,7 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .gap_3()
-            .when(preferences.language_model && self.has_model_error, |this| {
+            .when(self.shows_model_error(), |this| {
                 this.child(
                     card(theme)
                         .border_color(theme.critical)
@@ -813,6 +853,7 @@ impl Render for SettingsWindow {
             // 取り消せない時は処理を登録しない。メニューの項目が無効になる。
             .when(can_undo, |this| this.on_action(cx.listener(Self::undo)))
             .when(can_redo, |this| this.on_action(cx.listener(Self::redo)))
+            .when(has_list, |this| this.on_action(cx.listener(Self::find)))
             .flex()
             .size_full()
             .bg(theme.background)
@@ -866,8 +907,12 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+    use kasane_engine::{
+        history::History,
+        user_dictionary::{UserWord, WordClass},
+    };
 
-    use super::*;
+    use super::{actions::Cancel, *};
 
     fn open(
         section: Section,
@@ -941,6 +986,95 @@ mod tests {
         cx.simulate_keystrokes("shift-cmd-z");
         assert_eq!(words(), 1);
         window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
+    }
+
+    #[gpui::test]
+    fn keeps_the_keyboard_working_when_the_focused_control_disappears(cx: &mut TestAppContext) {
+        let (_directory, storage, window, cx) = open(Section::Words, cx);
+        let word = UserWord::new("かさね", "襲", WordClass::Noun).unwrap();
+        storage
+            .change_user_dictionary(|dictionary| assert!(dictionary.add(word)))
+            .unwrap();
+        let is_available = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.is_action_available(&CloseWindow, cx))
+        };
+        let select = |section, cx: &mut VisualTestContext| {
+            window.update_in(cx, |this, window, cx| this.select(section, window, cx));
+        };
+        // 読みの入力欄を操作している間に、分類をクリックで変える。
+        cx.simulate_keystrokes("tab tab");
+        select(Section::General, cx);
+        assert!(is_available(cx));
+        cx.simulate_keystrokes("down");
+        window.read_with(cx, |window, _| {
+            assert_eq!(window.section, Section::LanguageModel);
+        });
+
+        // メニューから、別の分類を開く。
+        select(Section::Words, cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.dispatch_action(ShowAbout);
+        assert!(is_available(cx));
+    }
+
+    #[gpui::test]
+    fn leaves_the_form_from_the_list(cx: &mut TestAppContext) {
+        let (_directory, storage, window, cx) = open(Section::Words, cx);
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_input("かさね");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("襲");
+        cx.simulate_keystrokes("enter tab tab tab tab tab tab tab down enter");
+        let is_available = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.is_action_available(&Cancel, cx))
+        };
+        assert!(is_available(cx));
+        // 編集している間に、検索の入力欄から中止する。
+        cx.simulate_keystrokes("cmd-f escape");
+        assert!(!is_available(cx));
+        cx.simulate_keystrokes("backspace");
+        assert!(storage.user_dictionary().unwrap().words().is_empty());
+        window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
+    }
+
+    #[gpui::test]
+    fn moves_to_the_list_after_using_a_button_that_disappears(cx: &mut TestAppContext) {
+        let (_directory, storage, window, cx) = open(Section::Words, cx);
+        // 登録と削除の後に、「元に戻す」をキーボードで押す。
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_input("かさね");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("襲");
+        cx.simulate_keystrokes("enter tab tab tab tab tab tab tab down backspace");
+        assert!(storage.user_dictionary().unwrap().words().is_empty());
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(storage.user_dictionary().unwrap().words().len(), 1);
+        // 一覧が操作の対象であるため、もう一度削除できる。
+        cx.simulate_keystrokes("down backspace");
+        assert!(storage.user_dictionary().unwrap().words().is_empty());
+
+        let history = r#"{"reading":"あい","surface":"藍","count":1,"last_used":1,"is_selected":true,"is_phrase":false}"#;
+        storage
+            .change_history(|entries| *entries = History::from_json_lines(history))
+            .unwrap();
+        window.update_in(cx, |window, inner, cx| {
+            window.select(Section::History, inner, cx);
+            window.reload(cx);
+        });
+        // 検索の次に、「すべて削除…」がある。
+        cx.simulate_keystrokes("cmd-f tab enter");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        cx.simulate_prompt_answer("すべて削除");
+        cx.run_until_parked();
+        assert!(storage.history().unwrap().is_empty());
+        assert!(cx.update(|window, cx| window.is_action_available(&CloseWindow, cx)));
     }
 
     #[gpui::test]

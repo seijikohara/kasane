@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
     PathPromptOptions, Render, Window, div, prelude::*, px, uniform_list,
 };
-use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordClass};
+use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordClass, WordError};
 
 use super::{
     actions::Cancel,
@@ -17,7 +17,7 @@ use crate::{
     storage::Storage,
     theme::{ActiveTheme as _, Theme},
     ui::{
-        components::{Button, Choice, card, radio_group},
+        components::{Button, Choice, caption, card, radio_group},
         list::{Command, ListState, Row, empty_message},
         text_input::{TextChanged, TextInput, TextSubmitted},
     },
@@ -28,9 +28,6 @@ const EXPORT_NAME: &str = "Kasane ユーザー辞書.txt";
 
 /// UTF-16(リトルエンディアン)のファイルの先頭にある目印。
 const UTF16_MARK: [u8; 2] = [0xFF, 0xFE];
-
-/// 入力欄のキーの割り当てが有効な範囲。
-pub(super) const FORM_CONTEXT: &str = "WordForm";
 
 /// 取り消せる変更。
 #[derive(Debug)]
@@ -71,25 +68,26 @@ impl WordList {
         let search = cx.new(|cx| TextInput::new("検索", "検索", cx).for_search());
         cx.subscribe(&search, |this, _, _: &TextChanged, cx| this.filter(cx))
             .detach();
-        let [reading, surface] = ["読み", "単語"].map(|label| {
-            let input = cx.new(|cx| TextInput::new(label, label, cx));
-            cx.subscribe_in(&input, window, |this, _, _: &TextSubmitted, window, cx| {
-                this.register(window, cx);
-            })
-            .detach();
-            cx.subscribe(&input, |this, _, _: &TextChanged, cx| {
-                // 入力を直し始めたら、エラーを消す。
-                if this
-                    .notice
-                    .take_if(|notice| notice.kind == Kind::Error)
-                    .is_some()
-                {
-                    cx.notify();
-                }
-            })
-            .detach();
-            input
-        });
+        let [reading, surface] =
+            [("読み", "例: かさね"), ("単語", "例: 襲")].map(|(label, example)| {
+                let input = cx.new(|cx| TextInput::new(label, example, cx));
+                cx.subscribe_in(&input, window, |this, _, _: &TextSubmitted, window, cx| {
+                    this.register(window, cx);
+                })
+                .detach();
+                cx.subscribe(&input, |this, _, _: &TextChanged, cx| {
+                    // 入力を直し始めたら、エラーを消す。
+                    if this
+                        .notice
+                        .take_if(|notice| notice.kind == Kind::Error)
+                        .is_some()
+                    {
+                        this.clear_errors(cx);
+                    }
+                })
+                .detach();
+                input
+            });
         let mut this = Self {
             dictionary: UserDictionary::default(),
             storage,
@@ -119,6 +117,19 @@ impl WordList {
     fn report(&mut self, kind: Kind, text: String, cx: &mut Context<Self>) {
         self.notice = Some(Notice::new(kind, text));
         cx.notify();
+    }
+
+    /// 入力欄の誤りの表示を消す。
+    fn clear_errors(&self, cx: &mut Context<Self>) {
+        for input in [&self.reading, &self.surface] {
+            input.update(cx, |input, cx| input.set_invalid(false, cx));
+        }
+        cx.notify();
+    }
+
+    /// 検索の入力欄を、キーボードの操作の対象にする。
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.focus_handle(cx).focus(window, cx);
     }
 
     /// 検索の語を含む単語を選ぶ。新しい単語を先に並べる。
@@ -238,6 +249,16 @@ impl WordList {
         let word = match UserWord::new(reading, surface, self.class) {
             Ok(word) => word,
             Err(error) => {
+                self.clear_errors(cx);
+                let input = if error == WordError::MissingSurface {
+                    &self.surface
+                } else {
+                    &self.reading
+                };
+                input.update(cx, |input, cx| {
+                    input.set_invalid(true, cx);
+                    input.focus_handle(cx).focus(window, cx);
+                });
                 self.report(Kind::Error, format!("{error}。"), cx);
                 return;
             }
@@ -321,6 +342,7 @@ impl WordList {
         for (input, text) in [(&self.reading, reading), (&self.surface, surface)] {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
         }
+        self.clear_errors(cx);
     }
 
     /// 一覧の行の単語を返す。
@@ -401,7 +423,7 @@ impl WordList {
         }
         let excluded = [
             (registered, "登録済みの単語"),
-            (unusable, "読みに漢字を含む単語"),
+            (unusable, "読みを入力できない単語"),
         ]
         .into_iter()
         .filter(|&(count, _)| count > 0)
@@ -446,20 +468,27 @@ impl WordList {
         } else {
             Button::new("register", "登録").icon(Icon::Plus)
         };
+        let field = |label: &'static str, input: &Entity<TextInput>| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(caption(theme).child(label))
+                .child(input.clone())
+        };
         card(theme)
-            .key_context(FORM_CONTEXT)
-            .when(is_editing, |this| {
-                this.on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
-            })
             .flex_none()
             .gap_3()
             .p_4()
             .child(
                 div()
                     .flex()
+                    .items_end()
                     .gap_2()
-                    .child(div().flex_1().child(self.reading.clone()))
-                    .child(div().flex_1().child(self.surface.clone()))
+                    .child(field("読み", &self.reading))
+                    .child(field("単語", &self.surface))
                     .when(is_editing, |this| {
                         this.child(
                             Button::new("cancel", "キャンセル").on_click(
@@ -519,7 +548,14 @@ impl WordList {
                     Icon::Trash,
                 )
                 .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        // 2 回目のクリックは、繰り上がった次の行に届く。
+                        if event.click_count() < 2 {
+                            this.remove(index, window, cx);
+                        }
+                    }),
+                )
                 .into_any_element(),
             ]
         };
@@ -557,11 +593,18 @@ impl Render for WordList {
             .flex_1()
             .min_h_0()
             .gap_3()
+            .when(self.editing.is_some(), |this| {
+                this.on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
+            })
             .child(self.form(theme, cx))
             .children(self.notice.as_ref().map(|notice| {
                 notice.render(theme, move |window, cx| {
                     // ウィンドウを閉じた後の操作は、結果を使わない。
-                    drop(this.update(cx, |this, cx| this.undo(window, cx)));
+                    drop(this.update(cx, |this, cx| {
+                        this.undo(window, cx);
+                        // 押したボタンは、画面から消える。
+                        this.list.focus_handle.focus(window, cx);
+                    }));
                 })
             }))
             .child(
@@ -707,9 +750,13 @@ mod tests {
         add(&list, "重ね", "襲", cx);
         assert!(storage.user_dictionary().unwrap().words().is_empty());
         list.read_with(cx, |list, _| assert!(has_error(list)));
-        // 入力を直し始めると、エラーを消す。
-        cx.simulate_input("ね");
-        list.read_with(cx, |list, _| assert!(!has_error(list)));
+        // 誤りのある欄に移り、入力を直し始めると、エラーを消す。
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("かさね");
+        list.read_with(cx, |list, cx| {
+            assert!(!has_error(list));
+            assert_eq!(list.reading.read(cx).text(), "かさね");
+        });
     }
 
     #[gpui::test]
@@ -733,7 +780,7 @@ mod tests {
         // 編集をやめると、単語は変わらない。
         list.update_in(cx, |list, window, cx| list.edit(1, window, cx));
         cx.simulate_input("x");
-        cx.simulate_keystrokes("escape");
+        cx.dispatch_action(Cancel);
         list.read_with(cx, |list, cx| {
             assert!(list.editing.is_none());
             assert_eq!(list.reading.read(cx).text(), "");
@@ -851,7 +898,7 @@ mod tests {
             assert!(text.contains("1 件の単語を登録した。"), "{text}");
             assert!(text.contains("登録済みの単語を 1 件除いた。"), "{text}");
             assert!(
-                text.contains("読みに漢字を含む単語を 1 件除いた。"),
+                text.contains("読みを入力できない単語を 1 件除いた。"),
                 "{text}"
             );
         });

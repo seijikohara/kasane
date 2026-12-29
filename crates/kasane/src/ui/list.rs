@@ -6,16 +6,21 @@
 use gpui::{
     AnyElement, Context, Div, ElementId, FocusHandle, Hsla, KeyDownEvent, Pixels, Role,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+    relative,
 };
 
 use crate::{
     theme::Theme,
-    ui::components::{caption, card, index_for_key},
+    ui::components::{caption, card, focus_ring, index_for_key},
 };
 
 const ROW_HEIGHT: Pixels = px(34.);
-/// 左の列の幅。
-const LEADING_WIDTH: Pixels = px(170.);
+/// 左の列の、行の幅に対する割合。
+const LEADING_RATIO: f32 = 0.25;
+/// 左の列の幅の上限。
+const MAX_LEADING_WIDTH: Pixels = px(170.);
+/// Page Up キーと Page Down キーで移る行の数。
+const PAGE_ROWS: usize = 10;
 
 /// 一覧の状態。
 #[derive(Debug)]
@@ -77,8 +82,16 @@ impl ListState {
             self.select(Some(index));
             return None;
         }
+        if keystroke.modifiers.modified() {
+            return None;
+        }
         let index = self.selected.filter(|&index| index < count)?;
-        if event.is_held || keystroke.modifiers.modified() {
+        match keystroke.key.as_str() {
+            "pageup" => self.select(Some(index.saturating_sub(PAGE_ROWS))),
+            "pagedown" => self.select(Some((index + PAGE_ROWS).min(count - 1))),
+            _ => {}
+        }
+        if event.is_held {
             return None;
         }
         match keystroke.key.as_str() {
@@ -91,13 +104,13 @@ impl ListState {
     /// 一覧の枠を作る。
     #[must_use]
     pub fn frame(&self, label: &'static str, theme: &Theme) -> Stateful<Div> {
-        let focus_ring = theme.focus_ring;
+        let color = theme.focus_ring;
         card(theme)
             .id(label)
             .role(Role::ListBox)
             .aria_label(label)
             .track_focus(&self.focus_handle)
-            .focus_visible(move |style| style.border_color(focus_ring))
+            .focus_visible(move |style| focus_ring(style, color))
             .flex_1()
             .min_h_0()
             .p_1()
@@ -168,7 +181,8 @@ impl Row {
             })
             .child(
                 div()
-                    .w(LEADING_WIDTH)
+                    .w(relative(LEADING_RATIO))
+                    .max_w(MAX_LEADING_WIDTH)
                     .flex_none()
                     .truncate()
                     .text_color(muted)
@@ -228,7 +242,8 @@ mod tests {
             assert_eq!(press("down"), (Some(1), None));
             assert_eq!(press("enter"), (Some(1), Some(Command::Open(1))));
             assert_eq!(press("backspace"), (Some(1), Some(Command::Remove(1))));
-            assert_eq!(press("end"), (Some(2), None));
+            assert_eq!(press("pageup"), (Some(0), None));
+            assert_eq!(press("pagedown"), (Some(2), None));
             list.limit(2);
             assert_eq!(list.selected(), Some(1));
             list.limit(0);

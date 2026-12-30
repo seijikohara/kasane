@@ -459,7 +459,8 @@ sleep 2
 expect "起動し直した後に変換する" 日本語 "$tool" text TextEdit
 "$tool" key "$space_key"
 expect "暗い外観で、候補の一覧を表示する" 1 "$tool" panels Kasane
-sleep 1
+# ピンクの色相は約 330 度、既定の藍色の色相は約 200 度である。
+expect "選択した候補を、アクセントカラーのピンクで示す" "3[0-9][0-9]" "$tool" hue Kasane
 capture candidates-dark
 "$tool" key "$return_key"
 use_dark_appearance false

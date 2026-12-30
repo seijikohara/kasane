@@ -19,6 +19,8 @@
 //   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
 //   windows <アプリ>                支援技術に公開するウィンドウの数を表示する
 //   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
+//   hue <アプリ>                    panels のウィンドウで最も広い、鮮やかな色の色相(0 から 359)を
+//                                   表示する
 //   menu <アプリ> <メニュー>        メニューバーのメニューにある項目の名前を表示する
 //   item <アプリ> <項目>            メニューバーのメニューの項目を選ぶ
 //   press <アプリ> <文字列>         VoiceOver と同じ「押す」の操作を、要素に送る
@@ -135,6 +137,35 @@ func panels(of name: String) -> [CGRect] {
         $0[kCGWindowOwnerName as String] as? String == name
             && $0[kCGWindowLayer as String] as? Int ?? 0 > 0
     }.compactMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
+}
+
+/// 画面の範囲で最も広い、鮮やかな色の色相を、度の単位で返す。
+func dominantHue(in area: CGRect) -> Int? {
+    /// 背景と文字の色を除く、彩度と明度の下限。
+    let minSaturation: CGFloat = 0.4
+    let minBrightness: CGFloat = 0.3
+    let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let capture = Process()
+    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    let position = [area.minX, area.minY, area.width, area.height].map { "\(Int($0))" }
+    capture.arguments = ["-x", "-R", position.joined(separator: ","), file.path]
+    try? capture.run()
+    capture.waitUntilExit()
+    guard let data = try? Data(contentsOf: file), let image = NSBitmapImageRep(data: data) else {
+        return nil
+    }
+    var counts: [Int: Int] = [:]
+    for y in 0..<image.pixelsHigh {
+        for x in 0..<image.pixelsWide {
+            guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                color.saturationComponent >= minSaturation, color.brightnessComponent >= minBrightness
+            else { continue }
+            counts[Int(color.hueComponent * 360) % 360, default: 0] += 1
+        }
+    }
+    return counts.max { $0.value < $1.value }?.key
 }
 
 /// 複数行の入力欄の、最後の行の先頭の文字の範囲を返す。
@@ -326,6 +357,9 @@ case "title":
     print(window.flatMap { attribute($0.element, kAXTitleAttribute) as? String } ?? "")
 case "panels":
     print(panels(of: argument(1)).count)
+case "hue":
+    guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
+    print(dominantHue(in: panel).map(String.init) ?? "")
 case "windows":
     print(elements(of: argument(1)).filter { role($0.element) == kAXWindowRole }.count)
 case "place":

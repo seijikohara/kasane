@@ -386,19 +386,6 @@ impl Row {
     }
 }
 
-/// 選択している候補を読み上げる文を作る。選択していない場合は `None` を返す。
-#[must_use]
-pub fn announcement(panel: &Panel) -> Option<String> {
-    let row = rows(panel, page(panel))
-        .into_iter()
-        .find(|row| row.is_selected)?;
-    let candidate = format!("{}、{} / {}", row.label(), row.index + 1, count(panel));
-    Some(match notice(panel) {
-        Some(notice) => format!("{notice}、{candidate}"),
-        None => candidate,
-    })
-}
-
 impl Render for CandidatePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -607,19 +594,6 @@ mod tests {
             *forgetting = Some(result);
         }
         panel
-    }
-
-    #[test]
-    fn announces_the_selected_candidate() {
-        let text = |panel| announcement(&panel);
-        assert_eq!(text(candidates(12, 1)).unwrap(), "候補1、ひらがな、2 / 12");
-        assert_eq!(text(candidates(12, 10)).unwrap(), "候補10、11 / 12");
-        assert_eq!(text(suggestions(None)), None);
-        assert_eq!(text(suggestions(Some(1))).unwrap(), "今日中、2 / 2");
-        assert_eq!(
-            text(after_forgetting(candidates(2, 0), Forgetting::Removed)).unwrap(),
-            "学習を削除した、候補0、1 / 2"
-        );
     }
 
     #[gpui::test]

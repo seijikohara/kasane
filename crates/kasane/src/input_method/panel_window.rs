@@ -6,8 +6,6 @@
 //! `NSWindow` の操作は、GPUI の処理を直接呼び出す。GPUI がアプリの状態を更新している間に
 //! 操作すると panic するため、すべての操作を更新の外で行う。
 
-use std::cell::RefCell;
-
 use gpui::{
     AppContext as _, AsyncApp, Bounds, Pixels, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, point, px, size,
@@ -23,7 +21,7 @@ use crate::{
     storage::CandidateSize,
     theme,
     ui::{
-        candidate_panel::{self, Action, CandidatePanel, Layout},
+        candidate_panel::{Action, CandidatePanel, Layout},
         native,
     },
 };
@@ -47,8 +45,6 @@ pub(super) struct PanelWindow {
     window: Retained<NSWindow>,
     view: Retained<NSView>,
     main_thread: MainThreadMarker,
-    /// 最後に読み上げを依頼した文。
-    announced: RefCell<Option<String>>,
 }
 
 impl PanelWindow {
@@ -98,7 +94,6 @@ impl PanelWindow {
             window,
             view,
             main_thread,
-            announced: RefCell::default(),
         };
         this.warm_up();
         Ok(this)
@@ -146,27 +141,14 @@ impl PanelWindow {
         // 描画の前に表示すると、前回の内容が一瞬見える。
         self.draw();
         // VoiceOver のカーソルは、表示したウィンドウに移り、選択の変化に追従しない。ウィンドウを
-        // 支援技術の要素から外すことで入力中の文に留め、選択の変化は `announce` で伝える。
-        // `setAccessibilityHidden` では、カーソルの移動を防げない。VoiceOver を使わない時は、
-        // 音声コントロールのように、画面の部品を操作する支援技術のために公開する。
+        // 支援技術の要素から外し、カーソルを入力中の文に留める。VoiceOver は、選んだ候補を、
+        // 入力中の文の変化として読み上げる。`setAccessibilityHidden` では、カーソルの移動を
+        // 防げない。VoiceOver を使わない時は、音声コントロールのように、画面の部品を操作する
+        // 支援技術のために公開する。
         self.window
             .setAccessibilityElement(!accessibility::is_voice_over_enabled());
         self.window.orderFrontRegardless();
         self.window.invalidateShadow();
-        self.announce(panel);
-    }
-
-    /// 選択している候補が変わった時に、読み上げを依頼する。
-    ///
-    /// 候補ウィンドウはキーボードの操作の対象にならないため、スクリーンリーダーは選択の
-    /// 変化に気付かない。
-    fn announce(&self, panel: &Panel) {
-        let text = candidate_panel::announcement(panel);
-        if self.announced.replace(text.clone()) != text
-            && let Some(text) = text
-        {
-            accessibility::announce(&text, self.main_thread);
-        }
     }
 
     /// 内容を置き換え、内容に合う寸法を返す。
@@ -189,7 +171,6 @@ impl PanelWindow {
 
     /// 非表示にする。
     pub(super) fn hide(&self) {
-        self.announced.take();
         if self.window.isVisible() {
             self.window.orderOut(None);
         }

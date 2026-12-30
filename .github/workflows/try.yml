@@ -1,5 +1,7 @@
 name: Try
-on: workflow_dispatch
+on:
+  push:
+    branches: [feat/ui-quality]
 permissions:
   contents: read
 concurrency:

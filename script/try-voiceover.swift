@@ -49,22 +49,17 @@ struct Trial {
 }
 
 let trials = [
-    Trial(name: "NSApp(パネルなし)", word: "apricot") { announce(NSApp!, "apricot") },
-    Trial(name: "パネルを表示する", word: "shown") { panel.orderFrontRegardless() },
+    Trial(name: "支援技術から外したパネルを表示する", word: "shown") {
+        panel.setAccessibilityElement(false)
+        panel.orderFrontRegardless()
+    },
+    Trial(name: "NSApp", word: "apricot") { announce(NSApp!, "apricot") },
     Trial(name: "ウィンドウ", word: "blueberry") { announce(panel, "blueberry") },
     Trial(name: "ビュー", word: "cherry") { announce(panel.contentView!, "cherry") },
     Trial(name: "表の選択の変更", word: "banana") {
         table.selectRowIndexes([1], byExtendingSelection: false)
         NSAccessibility.post(element: table, notification: .selectedRowsChanged)
     },
-    Trial(name: "表の焦点の変化", word: "guava") {
-        table.selectRowIndexes([2], byExtendingSelection: false)
-        NSAccessibility.post(element: table, notification: .focusedUIElementChanged)
-    },
-    Trial(name: "NSApp の焦点の変化", word: "appfocus") {
-        NSAccessibility.post(element: NSApp!, notification: .focusedUIElementChanged)
-    },
-    Trial(name: "NSApp(パネルあり)", word: "damson") { announce(NSApp!, "damson") },
     Trial(name: "手前に移した後の NSApp(比較の基準)", word: "elderberry") {
         app.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { announce(NSApp!, "elderberry") }

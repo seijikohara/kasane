@@ -78,6 +78,8 @@ on_exit() {
     if [[ "$is_complete" != true ]]; then
         save_crash_reports || true
         capture failure
+        # キーに応答しない原因が、Kasane の停止かどうかを区別する。
+        sample "$(input_method)" 1 -file "$output/sample.txt" >/dev/null 2>&1 || true
         for name in "$settings" "$kasane_settings"; do
             "$tool" dump "$name" >"$output/elements-${name// /-}.txt" || true
         done

@@ -78,6 +78,8 @@ on_exit() {
     if [[ "$is_complete" != true ]]; then
         save_crash_reports || true
         capture failure
+        # キーに応答しない原因が、Kasane の停止かどうかを区別する。
+        sample "$(input_method)" 1 -file "$output/sample.txt" >/dev/null 2>&1 || true
         for name in "$settings" "$kasane_settings"; do
             "$tool" dump "$name" >"$output/elements-${name// /-}.txt" || true
         done
@@ -189,58 +191,24 @@ expect "案内を消した後も、設定画面が動いている" "?*" settings
 capture guide-closed
 
 # ここから、一時的な調査
-cat >"$output/flags.swift" <<'SWIFT'
+cat >"$output/tap.swift" <<'SWIFT'
+// セッションに届いた Return キーを、時刻とともに記録する
 import CoreGraphics
-let click = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)!
-func hex(_ flags: CGEventFlags) -> String { String(flags.rawValue, radix: 16) }
-print("session=\(hex(CGEventSource.flagsState(.combinedSessionState))) hid=\(hex(CGEventSource.flagsState(.hidSystemState))) click=\(hex(click.flags))")
+import Foundation
+let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+guard let tap = CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask,
+    callback: { _, _, event, _ in
+        if event.getIntegerValueField(.keyboardEventKeycode) == 36 {
+            print("\(Date().timeIntervalSince1970) return pid=\(event.getIntegerValueField(.eventTargetUnixProcessID))")
+            fflush(stdout)
+        }
+        return Unmanaged.passUnretained(event)
+    }, userInfo: nil) else { print("tap を作れない"); exit(1) }
+CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+CFRunLoopRun()
 SWIFT
-swiftc -o "$output/flags" "$output/flags.swift"
-sed 's/^        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?$/        let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)/; s/^            \.post(tap: \.cghidEventTap)$/        event?.flags = []; event?.post(tap: .cghidEventTap)/' \
-    script/input-source/tool.swift >"$output/cleared.swift"
-diff script/input-source/tool.swift "$output/cleared.swift" || true
-swiftc -O -o "$output/cleared" "$output/cleared.swift"
-
-# try_choose <説明> <道具>: 入力メニューで U.S. を選べるかを、最大 12 秒調べる
-try_choose() {
-    local start=$SECONDS pid
-    "$2" choose U.S. >"$output/choose.txt" 2>&1 &
-    pid=$!
-    while kill -0 "$pid" 2>/dev/null && ((SECONDS - start < 12)); do sleep 0.5; done
-    if kill -0 "$pid" 2>/dev/null; then
-        capture "menu-stuck"
-        kill "$pid"
-        echo "PROBE menu $1: 選べない"
-    else
-        echo "PROBE menu $1: $((SECONDS - start)) 秒で選んだ"
-    fi
-}
-
-echo "== PROBE 修飾キー"
-touch "$output/document.txt"
-open -a TextEdit "$output/document.txt"
-expect "書類を開く" "document.txt*" "$tool" title TextEdit
-echo "PROBE flags 始め: $("$output/flags")"
-try_choose "修飾なし" "$tool"
-for round in 1 2; do
-    open -a Finder "$output"
-    sleep 2
-    "$tool" key "command+$w_key"
-    sleep 1
-    echo "PROBE flags ⌘W の後($round): $("$output/flags")"
-    open -a TextEdit "$output/document.txt"
-    sleep 1
-    if [[ $round == 1 ]]; then
-        try_choose "⌘W の後、修飾を消す道具" "$output/cleared"
-        echo "PROBE flags 消す道具の後: $("$output/flags")"
-    fi
-    try_choose "⌘W の後、現在の道具($round)" "$tool"
-    "$tool" key "$return_key"
-    echo "PROBE flags return の後: $("$output/flags")"
-    try_choose "return の後" "$tool"
-done
-
-echo "== PROBE Chrome"
+swiftc -o "$output/tap" "$output/tap.swift"
+"$output/tap" >"$output/tap.txt" 2>&1 &
 cat >"$output/page.html" <<'HTML'
 <!doctype html>
 <meta charset="utf-8">
@@ -256,33 +224,54 @@ cat >"$output/page.html" <<'HTML'
   area.focus();
 </script>
 HTML
-for delay in 6 8 9 10 11 12 14 10 11; do
+lost=0
+# type_in_browser <アプリ> <プロセス>
+type_in_browser() {
+    expect "$1 でページを開く" "*ready*" "$tool" title "$1"
+    select_kasane "$1"
+    "$tool" type "$sentence"
+    expect "$1 でライブ変換を表示する" "*\[$converted\]*" "$tool" title "$1"
+    "$tool" key "$space_key"
+    expect "$1 で候補の一覧を表示する" 1 "$tool" panels Kasane
+    sleep 1
+    capture "browser"
+    "$tool" key "$return_key"
+    sleep 1.5
+    if [[ "$("$tool" panels Kasane)" != 0 ]]; then
+        lost=$((lost + 1))
+        echo "PROBE LOST $1($round): title=$("$tool" title "$1") front=$("$tool" front) current=$("$tool" current)"
+        tail -3 "$output/tap.txt"
+        capture lost
+        sample "$(input_method)" 1 -file "$output/sample-kasane-$step.txt" >/dev/null 2>&1 || true
+        sample "$2" 1 -file "$output/sample-app-$step.txt" >/dev/null 2>&1 || true
+        "$tool" key "$return_key"
+        sleep 1.5
+        echo "PROBE 2 回目の return: panels=$("$tool" panels Kasane) title=$("$tool" title "$1")"
+        "$tool" key "$return_key"
+        sleep 1.5
+        echo "PROBE 3 回目の return: panels=$("$tool" panels Kasane) title=$("$tool" title "$1")"
+    fi
+    "$tool" key "control+$delete_key"
+    sleep 1
+    "$tool" key "$space_key" "$return_key"
+    sleep 1
+    echo "PROBE $1($round) 終わり: panels=$("$tool" panels Kasane) title=$("$tool" title "$1")"
+}
+deadline=$((SECONDS + 660))
+round=0
+while ((SECONDS < deadline)); do
+    round=$((round + 1))
+    open -a Safari "$output/page.html"
+    type_in_browser Safari "$(pgrep -x Safari)"
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run \
         --no-default-browser-check --user-data-dir="$(mktemp -d)" "file://$output/page.html" \
         >"$output/chrome.log" 2>&1 &
     chrome=$!
-    expect "ページを開く" "*ready*" "$tool" title "Google Chrome"
-    start="$(date +%s)"
-    select_kasane "Google Chrome"
-    "$tool" type "$sentence"
-    expect "ライブ変換を表示する" "*\[$converted\]*" "$tool" title "Google Chrome"
-    "$tool" key "$space_key"
-    expect "候補の一覧を表示する" 1 "$tool" panels Kasane
-    while (($(date +%s) - start < delay)); do sleep 0.1; done
-    "$tool" key "$return_key"
-    sleep 1.5
-    panels="$("$tool" panels Kasane)"
-    echo "PROBE chrome $delay 秒: panels=$panels title=$("$tool" title "Google Chrome") front=$("$tool" front) flags=$("$output/flags")"
-    if [[ "$panels" != 0 ]]; then
-        capture "lost-$delay"
-        sample "$(input_method)" 1 -file "$output/sample-kasane-$step.txt" >/dev/null 2>&1 || true
-        sample "$chrome" 1 -file "$output/sample-chrome-$step.txt" >/dev/null 2>&1 || true
-        "$tool" key "$return_key"
-        sleep 1.5
-        echo "PROBE chrome 2 回目の return: panels=$("$tool" panels Kasane) title=$("$tool" title "Google Chrome")"
-    fi
+    type_in_browser "Google Chrome" "$chrome"
     kill "$chrome"
     wait "$chrome" 2>/dev/null || true
+    kill "$(pgrep -x Safari)" || true
     sleep 2
 done
+echo "PROBE 合計: $round 回、失われた回数 $lost"
 is_complete=true

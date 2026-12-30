@@ -10,6 +10,8 @@
 //                                   要素の位置を、続けてクリックする。番号は 0 から数え、-1 は最後を
 //                                   表す
 //   hover <アプリ> <文字列>         ポインタを要素の中央に移す
+//   drag <アプリ> <文字列> <右> <下>
+//                                   アプリを手前に移さずに、要素をドラッグする
 //   activate <アプリ>               アプリを手前に表示する
 //   front                           手前のアプリの名前を表示する
 //   text <アプリ>                   複数行の入力欄の内容を表示する。改行を「⏎」で表す
@@ -303,6 +305,17 @@ case "hover":
         fail("\(argument(1)) に「\(argument(2))」がない")
     }
     sendMouse([.mouseMoved], at: center(element))
+case "drag":
+    guard let element = matches(argument(1), argument(2)).first else {
+        fail("\(argument(1)) に「\(argument(2))」がない")
+    }
+    guard let right = Double(argument(3)), let down = Double(argument(4)) else {
+        fail("距離ではない: \(argument(3)) \(argument(4))")
+    }
+    let start = center(element)
+    let end = CGPoint(x: start.x + right, y: start.y + down)
+    sendMouse([.mouseMoved, .leftMouseDown], at: start)
+    sendMouse([.leftMouseDragged, .leftMouseDragged, .leftMouseUp], at: end)
 case "activate":
     activate(argument(1))
 case "front":

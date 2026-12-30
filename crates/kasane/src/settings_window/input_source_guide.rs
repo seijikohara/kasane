@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use anyhow::Context as _;
 use gpui::{
     AppContext as _, AsyncApp, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Render, Size,
     WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
@@ -333,10 +334,15 @@ pub(super) async fn follow(
                 .update(cx, |view, _, cx| view.show(guide.stage, cx))
                 .is_ok()
                 .then_some(panel),
-            None if shows_panel => open(settings.clone(), guide.stage, cx)
-                .await
-                .inspect_err(|error| log::error!("案内のパネルを開けない: {error:#}"))
-                .ok(),
+            None if shows_panel => match open(settings.clone(), guide.stage, cx).await {
+                Ok(panel) => Some(panel),
+                Err(error) => {
+                    log::error!("案内のパネルを開けない: {error:#}");
+                    // 失敗を繰り返さない。設定画面の案内は残る。
+                    drop(settings.update(cx, |settings, _| settings.set_guide_panel(false)));
+                    None
+                }
+            },
             _ => {
                 close(panel, cx);
                 None
@@ -384,24 +390,35 @@ async fn open(
             cx.new(|cx| GuidePanel::new(settings, stage, window, cx))
         })
         .await?;
-    if let Some(main_thread) = MainThreadMarker::new() {
-        let view = panel.update(cx, |_, window, _| native::view(window))??;
-        if let Some(window) = view.window() {
-            // パネルを表示する間、手前のアプリはシステム設定である。
-            window.setHidesOnDeactivate(false);
-            if let Some(screen) = NSScreen::mainScreen(main_thread) {
-                let (visible, frame) = (screen.visibleFrame(), window.frame());
-                window.setFrameOrigin(NSPoint::new(
-                    (visible.size.width - frame.size.width)
-                        .mul_add(0.5, visible.origin.x)
-                        .round(),
-                    visible.origin.y + PANEL_MARGIN,
-                ));
-            }
-            window.orderFrontRegardless();
-        }
+    if let Err(error) = show(panel, cx) {
+        close(Some(panel), cx);
+        return Err(error);
     }
     Ok(panel)
+}
+
+/// パネルを、手前のアプリの操作を妨げずに表示する。
+fn show(panel: WindowHandle<GuidePanel>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    // 単体テストは、メインスレッド以外で動き、AppKit のウィンドウを持たない。
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return Ok(());
+    };
+    let view = panel.update(cx, |_, window, _| native::view(window))??;
+    let window = view.window().context("ビューがウィンドウにない")?;
+    // パネルを表示する間、手前のアプリはシステム設定である。
+    window.setHidesOnDeactivate(false);
+    native::refuse_keyboard_focus(&window)?;
+    if let Some(screen) = NSScreen::mainScreen(main_thread) {
+        let (visible, frame) = (screen.visibleFrame(), window.frame());
+        window.setFrameOrigin(NSPoint::new(
+            (visible.size.width - frame.size.width)
+                .mul_add(0.5, visible.origin.x)
+                .round(),
+            visible.origin.y + PANEL_MARGIN,
+        ));
+    }
+    window.orderFrontRegardless();
+    Ok(())
 }
 
 #[cfg(test)]

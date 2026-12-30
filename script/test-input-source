@@ -145,8 +145,12 @@ else
     capture guide-panel
     "$tool" click "$settings" Add
     "$tool" click "$settings" "Use keyword to filter input sources"
+    # パネルがキーボードの操作の対象になると、続く入力がシステム設定に届かない。
+    "$tool" drag "$kasane_settings" "1. 「Input Sources」の「Edit…」を押す。" -200 0
     "$tool" type japanese
+    expect "パネルを動かした後も、システム設定に入力する" yes "$tool" shows "$settings" japanese
     sleep 2
+    capture guide-panel-moved
     "$tool" click "$settings" Japanese -1
     sleep 1
     "$tool" click "$settings" "Hiragana (Kasane)"

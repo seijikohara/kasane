@@ -202,7 +202,7 @@ impl Row {
     }
 }
 
-/// 列に収まらない文字列の末尾を省略し、全文を吹き出しで表示する列を作る。
+/// 列に収まらない文字列の末尾を省略し、続きを吹き出しで表示する列を作る。
 fn shortened_text(id: &'static str, text: SharedString) -> Stateful<Div> {
     let content = StyledText::new(text.clone());
     let layout = content.layout().clone();

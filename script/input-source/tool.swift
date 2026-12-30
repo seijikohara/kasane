@@ -41,6 +41,8 @@ import Carbon
 /// 要素が現れるまで待つ回数と間隔。
 let attempts = 20
 let interval: useconds_t = 500_000
+/// 開いたメニューに、項目が現れるまで待つ回数。
+let menuAttempts = 4
 /// キーを押す間隔。速い入力に近い値とする。
 let keyInterval: useconds_t = 60_000
 
@@ -272,17 +274,24 @@ func chooseFromInputMenu(_ title: String) -> Bool {
         let button = (attribute(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement])?.first
     else { return false }
     click(center(button))
-    usleep(interval)
-    let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first
-    let items = menu.flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
-    guard let item = items.first(where: { labels($0).contains(title) && frame($0).width > 0 }) else {
-        print("入力メニュー: \(items.map(labels))")
-        press(CGKeyCode(kVK_Escape))
-        return false
+    var items: [AXUIElement] = []
+    // macOS は、メニューを開いた後に項目を加える。
+    for _ in 0..<menuAttempts {
+        usleep(interval)
+        let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first
+        items = menu.flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
+        if let item = items.first(where: { labels($0).contains(title) && frame($0).width > 0 }) {
+            click(center(item))
+            usleep(interval)
+            return true
+        }
     }
-    click(center(item))
-    usleep(interval)
-    return true
+    print("入力メニュー: \(items.map(labels))")
+    // Esc キーは、メニューが閉じている場合に、手前のアプリに届く。
+    if let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first {
+        AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+    }
+    return false
 }
 
 // MARK: - プロセスの測定

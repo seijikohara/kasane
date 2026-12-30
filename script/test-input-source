@@ -481,10 +481,10 @@ capture voiceover
 select_kasane TextEdit
 show_candidates "VoiceOver の起動中" below
 "$tool" key "$down_key"
-# 字幕は、直前の文を読み終えた後に変わる。
-for _ in {1..3}; do
-    sleep 1
+# 字幕は、直前の文を読み終えた後に選んだ候補に変わり、続いて操作の案内に変わる。
+for _ in {1..4}; do
     capture voiceover-candidates
+    sleep 0.5
 done
 expect "VoiceOver の起動中に、候補の一覧を表示し続ける" 1 "$tool" panels Kasane
 # 公開すると、VoiceOver のカーソルが入力中の文から一覧に移る。

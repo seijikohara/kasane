@@ -1,0 +1,30 @@
+name: Try menu
+on:
+  push:
+    branches: [feat/ui-quality]
+permissions:
+  contents: read
+concurrency:
+  group: try-menu
+  cancel-in-progress: true
+jobs:
+  menu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          app="$RUNNER_TEMP/M.app/Contents"
+          mkdir -p "$app/MacOS"
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.menu</string><key>CFBundleExecutable</key><string>M</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleDevelopmentRegion</key><string>ja</string><key>CFBundleLocalizations</key><array><string>ja</string></array></dict></plist>' >"$app/Info.plist"
+          swiftc -o "$app/MacOS/M" script/try-menu.swift
+          "$app/MacOS/M" gpu none
+          for defaults in none register set; do
+            for mode in none own before after nodelegate; do "$app/MacOS/M" "$mode" "$defaults" 2>/dev/null; done
+          done

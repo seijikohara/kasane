@@ -21,7 +21,8 @@ final class D: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let w = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 300, height: 200), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
     w.collectionBehavior = [.fullScreenPrimary]; w.makeKeyAndOrderFront(nil); window = w
     NSApp.activate(ignoringOtherApps: true)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.show("3s"); exit(0) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show("0.5s") }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.show("3s \(Bundle.main.preferredLocalizations)"); exit(0) }
   }
 }
 if CommandLine.arguments[1] == "gpu" {

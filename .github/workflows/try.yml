@@ -34,7 +34,10 @@ jobs:
           path: Kasane-arm64.zip
           retention-days: 3
           compression-level: 0
-      - run: cargo test --release --package kasane --test input_method --locked
+      - run: |
+          cargo test --release --package kasane --test input_method --locked
+          binary="$(cargo test --release --package kasane --test input_method --locked --no-run 2>&1 | sed -n 's/.*(\(.*input_method-[0-9a-f]*\))/\1/p')"
+          cd crates/kasane && /usr/bin/time -l "$GITHUB_WORKSPACE/${binary#"$GITHUB_WORKSPACE/"}"
   input-source:
     name: Test
     needs: build

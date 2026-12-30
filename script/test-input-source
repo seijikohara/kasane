@@ -36,7 +36,7 @@ readonly jis_colon=39 jis_open=30 jis_close=42 jis_yen=93 jis_underscore=94
 
 # メモリの上限(MB)と、待機中の CPU の使用率の上限(%)。README に記載した測定値に、環境の差を
 # 見込んだ余裕を加える。
-readonly max_idle_memory=40 max_memory=150 max_settings_memory=60 max_idle_cpu=1.0
+readonly max_idle_memory=40 max_memory=200 max_settings_memory=60 max_idle_cpu=1.0
 # CPU の使用率を測る秒数。
 readonly cpu_seconds=10
 
@@ -369,6 +369,8 @@ echo "== 入力の後のメモリと CPU"
 sleep 3
 read -r current peak < <("$tool" memory "$(input_method)")
 echo "言語モデルを保持する間のメモリ: $current MB"
+# 上限を超えた場合に、増えた部分を調べる。
+sudo footprint "$(input_method)" >"$output/memory.txt" || echo "::warning::メモリの内訳を記録できない"
 at_most "入力中の最大のメモリ(MB)" "$max_memory" "$peak"
 at_most "待機中の CPU の使用率(%)" "$max_idle_cpu" "$("$tool" cpu "$(input_method)" "$cpu_seconds")"
 

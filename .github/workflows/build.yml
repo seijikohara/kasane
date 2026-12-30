@@ -54,6 +54,9 @@ jobs:
         run: script/fetch-assets
       - name: 言語モデルのテストを実行する
         run: cargo test --release --package kasane_neural --locked -- --ignored
+      # キー入力の応答時間が上限を超えた場合も失敗する。
+      - name: 入力先を模した統合テストを実行する
+        run: cargo test --release --package kasane --test input_method --locked
       - name: アプリのバンドルを作成する
         env:
           KASANE_VERSION: ${{ inputs.version }}

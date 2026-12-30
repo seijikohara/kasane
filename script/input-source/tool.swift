@@ -19,7 +19,10 @@
 //   scroll <アプリ> <行数>          ウィンドウの上で、マウスのホイールを回す。正は上を表す
 //   fullscreen <アプリ>             ウィンドウをフルスクリーンにする
 //   type <英小文字>                 キーを順に押す
-//   key <キーコード>...             キーを順に押す。「control+shift+15」のように修飾を付けられる
+//   key <キーコード>...             キーを順に押す。「control+shift+15」のように修飾を付けられる。
+//                                   「jis+39」のように書くと、JIS キーボードのキーになる
+//   memory <プロセス ID>            メモリの現在の値と最大の値(MB)を表示する
+//   cpu <プロセス ID> <秒数>        測定した秒数の間の、CPU の使用率(%)を表示する
 //   dump <アプリ>                   すべての要素を表示する。テストの失敗の調査に使う
 
 import AppKit
@@ -153,13 +156,17 @@ let letters: [CGKeyCode] = [
 
 let modifiers: [String: CGEventFlags] = ["control": .maskControl, "shift": .maskShift]
 
+/// JIS キーボードを表す種類の番号。`KBGetLayoutType` が JIS と判定する。
+let jisKeyboard: CGEventSourceKeyboardType = 42
+
 /// キーを押して離す。
 ///
 /// イベントの発生元は、直前に送ったキーの修飾を次のキーに引き継ぐ。矢印キーの Fn が残ると「e」が
 /// 絵文字の画面を開く Fn+E になり、⌃⌫ の Control が残ると F10 が ⌃F10 になる。修飾を残さない
 /// ため、システムの状態と分けた発生元をキーごとに作る。
-func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
+func press(_ code: CGKeyCode, _ flags: CGEventFlags = [], isJIS: Bool = false) {
     let keyboard = CGEventSource(stateID: .privateState)
+    if isJIS { keyboard?.keyboardType = jisKeyboard }
     for isDown in [true, false] {
         let event = CGEvent(keyboardEventSource: keyboard, virtualKey: code, keyDown: isDown)
         if !flags.isEmpty { event?.flags = flags }
@@ -175,11 +182,12 @@ func press(_ description: String) {
         fail("キーコードではない: \(description)")
     }
     var flags: CGEventFlags = []
-    for name in parts.dropLast() {
+    let isJIS = parts.first == "jis"
+    for name in parts.dropFirst(isJIS ? 1 : 0).dropLast() {
         guard let flag = modifiers[name] else { fail("不明な修飾である: \(name)") }
         flags.insert(flag)
     }
-    press(code, flags)
+    press(code, flags, isJIS: isJIS)
 }
 
 func click(_ point: CGPoint) {
@@ -216,6 +224,29 @@ func chooseFromInputMenu(_ title: String) -> Bool {
     click(center(item))
     usleep(interval)
     return true
+}
+
+// MARK: - プロセスの測定
+
+/// 文字列で指定したプロセスの、起動してからの資源の使用量を返す。
+func usage(of process: String) -> rusage_info_v4 {
+    var info = rusage_info_v4()
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid_t(process) ?? -1, RUSAGE_INFO_V4, $0)
+        }
+    }
+    guard result == 0 else { fail("プロセスを測定できない: \(process)") }
+    return info
+}
+
+/// CPU を使った時間(秒)を返す。macOS は、`mach_absolute_time` の単位で記録する。
+func cpuTime(of process: String) -> Double {
+    var timebase = mach_timebase_info()
+    mach_timebase_info(&timebase)
+    let info = usage(of: process)
+    let ticks = Double(info.ri_user_time + info.ri_system_time)
+    return ticks * Double(timebase.numer) / Double(timebase.denom) / Double(NSEC_PER_SEC)
 }
 
 // MARK: - 操作
@@ -325,6 +356,18 @@ case "type":
     }
 case "key":
     arguments.dropFirst().forEach { press($0) }
+case "memory":
+    let info = usage(of: argument(1))
+    let megabytes = [info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint].map {
+        String(format: "%.0f", Double($0) / 1_000_000)
+    }
+    print(megabytes.joined(separator: " "))
+case "cpu":
+    guard let seconds = UInt32(argument(2)), seconds > 0 else { fail("秒数ではない: \(argument(2))") }
+    let start = cpuTime(of: argument(1))
+    sleep(seconds)
+    let used = cpuTime(of: argument(1)) - start
+    print(String(format: "%.1f", used / Double(seconds) * 100))
 case "dump":
     for (element, depth) in elements(of: argument(1)) {
         print(String(repeating: "  ", count: depth) + role(element), labels(element), frame(element))

@@ -30,6 +30,14 @@ readonly converted="今日はいい天気です"
 
 # キーコード
 readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 f10_key=109 quote_key=39
+# JIS キーボードの「:」「[」「]」「¥」「_」。「:」は、英字の配列の「'」と同じ位置にある。
+readonly jis_colon=39 jis_open=30 jis_close=42 jis_yen=93 jis_underscore=94
+
+# メモリの上限(MB)と、待機中の CPU の使用率の上限(%)。README に記載した測定値に、環境の差を
+# 見込んだ余裕を加える。
+readonly max_idle_memory=40 max_memory=150 max_settings_memory=60 max_idle_cpu=1.0
+# CPU の使用率を測る秒数。
+readonly cpu_seconds=10
 
 cd "$(dirname "$0")/.."
 tool="$(mktemp -d)/tool"
@@ -84,6 +92,19 @@ expect() {
     return 1
 }
 
+# at_most <確かめる内容> <上限> <測定した値>
+at_most() {
+    if awk -v value="$3" -v limit="$2" 'BEGIN { exit !(value != "" && value + 0 <= limit + 0) }'; then
+        echo "ok: $1: $3(上限 $2)"
+    else
+        echo "::error::$1: 上限は「$2」、実際は「$3」" >&2
+        return 1
+    fi
+}
+
+input_method() { pgrep -f "/Kasane.app/Contents/MacOS/kasane$"; }
+settings_process() { pgrep -x kasane-settings; }
+
 select_kasane() {
     "$tool" activate "$1"
     "$tool" choose "Hiragana (Kasane)"
@@ -136,6 +157,11 @@ expect "入力ソースに追加する" "*$identifier.Japanese*" "$tool" added "
 expect "追加の手順を消す" no "$tool" shows "$kasane_settings" "$guide"
 osascript -e "quit app \"$settings\""
 capture guide-closed
+
+echo "== 入力の前のメモリ"
+expect "Kasane が動いている" "?*" input_method
+read -r current _ < <("$tool" memory "$(input_method)")
+at_most "入力の前のメモリ(MB)" "$max_idle_memory" "$current"
 
 echo "== テキストエディット"
 touch "$output/document.txt"
@@ -244,6 +270,20 @@ show_candidates "縦書き" left
 capture candidates-vertical
 "$tool" key "$return_key"
 
+echo "== JIS キーボード"
+open_document jis.txt
+select_kasane TextEdit
+"$tool" key "jis+$jis_open"
+"$tool" type nihongo
+"$tool" key "jis+$jis_close"
+expect "JIS キーボードのかぎ括弧を入力する" 「日本語」 "$tool" text TextEdit
+"$tool" key "$return_key" "$return_key" "jis+$jis_yen" "jis+shift+$jis_underscore" "$return_key" "$return_key"
+expect "JIS キーボードだけにあるキーで入力する" "「日本語」⏎￥＿⏎" "$tool" text TextEdit
+"$tool" type kanji
+"$tool" key "jis+control+$jis_colon"
+expect "JIS キーボードの ⌃: で英字に変える" "「日本語」⏎￥＿⏎kanji" "$tool" text TextEdit
+"$tool" key "$return_key"
+
 # 入力欄の内容を、ウィンドウの題名に表示するページ。
 cat >"$output/page.html" <<'HTML'
 <!doctype html>
@@ -308,8 +348,15 @@ capture terminal-reverted
 "$tool" key "$return_key" "$return_key"
 expect "ターミナルで読みに戻す" 日本語$'\n'にほんご cat "$output/terminal.txt"
 
+echo "== 入力の後のメモリと CPU"
+# 言語モデルは、最後の変換から 3 分が経過するまでメモリに残る。
+sleep 3
+read -r current peak < <("$tool" memory "$(input_method)")
+echo "言語モデルを保持する間のメモリ: $current MB"
+at_most "入力中の最大のメモリ(MB)" "$max_memory" "$peak"
+at_most "待機中の CPU の使用率(%)" "$max_idle_cpu" "$("$tool" cpu "$(input_method)" "$cpu_seconds")"
+
 echo "== 設定画面"
-settings_process() { pgrep -x kasane-settings; }
 expect "手前のアプリはターミナルである" Terminal "$tool" front
 "$tool" choose "設定…"
 expect "入力メニューで、設定画面を手前に表示する" "$kasane_settings" "$tool" front
@@ -320,10 +367,12 @@ select_kasane Terminal
 "$tool" choose "設定…"
 expect "入力メニューで、設定画面を開く" "$kasane_settings" "$tool" front
 capture settings
+sleep 3
+read -r current _ < <("$tool" memory "$(settings_process)")
+at_most "設定画面のメモリ(MB)" "$max_settings_memory" "$current"
 
 echo "== 起動し直した後の入力"
 # 設定画面が動く間も、macOS は入力メソッドを起動して接続する。
-input_method() { pgrep -f "/Kasane.app/Contents/MacOS/kasane$"; }
 expect "Kasane が動き続ける" "?*" input_method
 expect "設定画面が動いている" "?*" settings_process
 kill "$(input_method)"

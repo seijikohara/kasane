@@ -62,12 +62,6 @@ const MIN_WIDTH: Pixels = px(120.);
 /// 長い予測は、末尾を省略して表示する。
 const MAX_WIDTH: Pixels = px(480.);
 
-/// 表示していないページのうち、幅を測る候補の数。すべてを測ると時間がかかるため、幅の見積もりが
-/// 大きい候補だけを測る。
-const MEASURED_CANDIDATES: usize = 4;
-/// 漢字とかなの幅を 1 とした時の、英字と半角の文字の幅の見積もり。
-const NARROW_WIDTH: f32 = 0.55;
-
 /// 予測を選ぶキーの表示。
 const SUGGESTION_HINT: &str = "tab";
 
@@ -167,16 +161,14 @@ impl CandidatePanel {
         self.metrics = Metrics::new(size);
         self.scrolled = px(0.);
         cx.notify();
-        self.layout(&widest_rows(panel, self.metrics), window)
+        self.layout(&rows(panel, 0..self.count), window)
     }
 
-    /// 表示しているページと `others` の行が収まる、ウィンドウの幅を返す。
-    fn width(&self, others: &[Row], window: &Window) -> Pixels {
+    /// 行が収まるウィンドウの幅を返す。
+    fn width(&self, rows: &[Row], window: &Window) -> Pixels {
         let metrics = self.metrics;
-        let width = self
-            .rows
+        let width = rows
             .iter()
-            .chain(others)
             .map(|row| {
                 let number = if row.number.is_some() {
                     metrics.number_width
@@ -203,8 +195,8 @@ impl CandidatePanel {
             .clamp(MIN_WIDTH, MAX_WIDTH)
     }
 
-    /// `others` は、表示していないページにある、幅の広い行である。
-    fn layout(&self, others: &[Row], window: &Window) -> Layout {
+    /// すべてのページの行から、寸法を求める。
+    fn layout(&self, rows: &[Row], window: &Window) -> Layout {
         let metrics = self.metrics;
         let frame = (PADDING + BORDER_WIDTH) * 2.;
         let footer = if self.position.is_some() || self.notice.is_some() {
@@ -220,7 +212,7 @@ impl CandidatePanel {
             px(0.)
         };
         Layout {
-            size: size(self.width(others, window), height),
+            size: size(self.width(rows, window), height),
             text_inset: PADDING + BORDER_WIDTH + ROW_PADDING + number,
         }
     }
@@ -425,44 +417,6 @@ fn text_width(text: &SharedString, font_size: Pixels, window: &Window) -> Pixels
         .text_system()
         .shape_line(text, font_size, &[run], None)
         .width()
-}
-
-/// 幅の見積もりが大きい順に、候補の行を返す。1 ページに収まる場合は、空の一覧を返す。
-fn widest_rows(panel: &Panel, metrics: Metrics) -> Vec<Row> {
-    let Panel::Candidates { items, .. } = panel else {
-        return Vec::new();
-    };
-    if items.len() <= PAGE_SIZE {
-        return Vec::new();
-    }
-    let mut widths: Vec<(usize, Pixels)> = items
-        .iter()
-        .map(|candidate| {
-            let note = candidate.note.map_or(px(0.), |note| {
-                GAP + estimated_width(note, metrics.note_font_size)
-            });
-            estimated_width(&candidate.surface, metrics.font_size) + note
-        })
-        .enumerate()
-        .collect();
-    widths.sort_by(|(_, a), (_, b)| b.as_f32().total_cmp(&a.as_f32()));
-    widths
-        .iter()
-        .take(MEASURED_CANDIDATES)
-        .flat_map(|&(index, _)| rows(panel, index..index + 1))
-        .collect()
-}
-
-/// 文字の種類から、文字列の幅を見積もる。
-fn estimated_width(text: &str, font_size: Pixels) -> Pixels {
-    let units: f32 = text
-        .chars()
-        .map(|character| match character {
-            '\0'..='\u{FF}' | '\u{FF61}'..='\u{FF9F}' => NARROW_WIDTH,
-            _ => 1.,
-        })
-        .sum();
-    font_size * units
 }
 
 /// 現在のページにある候補の、添字の範囲を返す。

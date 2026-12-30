@@ -250,8 +250,11 @@ func press(_ description: String) {
 
 func sendMouse(_ types: [CGEventType], at point: CGPoint) {
     for type in types {
-        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-            .post(tap: .cghidEventTap)
+        let event = CGEvent(
+            mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+        // 直前に送ったキーの修飾は、離した後も残る。⌘ が残ると、メニューバーの項目が開かない。
+        event?.flags = []
+        event?.post(tap: .cghidEventTap)
         usleep(keyInterval)
     }
 }

@@ -59,8 +59,8 @@ actions!(
 
 /// macOS が、フルスクリーンの項目をメニューに加えることを防ぐ。アプリを起動する前に呼び出す。
 ///
-/// GPUI はメニューに delegate を設定する。delegate があるメニューには、同じ働きの項目が
-/// ある場合も、macOS が項目を加える。
+/// GPUI で作ったメニューには、同じ働きの項目がある場合も macOS が項目を加え、同じ名前の項目が
+/// 2 つ並ぶ。
 pub(super) fn disable_automatic_full_screen_item() {
     NSUserDefaults::standardUserDefaults()
         .setBool_forKey(false, ns_string!("NSFullScreenMenuItemEverywhere"));

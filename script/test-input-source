@@ -422,7 +422,7 @@ use_dark_appearance() {
         echo "::warning::外観を切り替えられない"
 }
 use_dark_appearance true
-# 起動し直したアプリは、新しいアクセントカラーを使う。
+# 起動し直した設定画面と入力メソッドは、新しいアクセントカラーを使う。
 defaults write -g AppleAccentColor -int 6
 kill "$(settings_process)"
 expect "設定画面を終了する" "" settings_process
@@ -441,7 +441,6 @@ capture settings-dark-words
 "$tool" item "$kasane_settings" "拡大/縮小"
 sleep 2
 capture settings-zoomed
-defaults delete -g AppleAccentColor
 
 echo "== 起動し直した後の入力"
 # 設定画面が動く間も、macOS は入力メソッドを起動して接続する。
@@ -464,6 +463,7 @@ sleep 1
 capture candidates-dark
 "$tool" key "$return_key"
 use_dark_appearance false
+defaults delete -g AppleAccentColor
 
 echo "== VoiceOver"
 open_document voiceover.txt
@@ -502,7 +502,7 @@ expect "フルスクリーンで確定する" 0 "$tool" panels Kasane
 "$tool" activate "$kasane_settings"
 "$tool" item "$kasane_settings" フルスクリーンにする
 # macOS は、表示の状態に合わせて項目の名前を変える。
-expect "設定画面をフルスクリーンにする" "フルスクリーン[!に]*" "$tool" menu "$kasane_settings" 表示
+expect "設定画面をフルスクリーンにする" "フルスクリーンを*" "$tool" menu "$kasane_settings" 表示
 sleep 2
 capture settings-fullscreen
 

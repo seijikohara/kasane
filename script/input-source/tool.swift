@@ -19,6 +19,9 @@
 //   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
 //   windows <アプリ>                支援技術に公開するウィンドウの数を表示する
 //   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
+//   left <アプリ>                   panels のウィンドウの左端の位置を表示する
+//   hue <アプリ>                    ウィンドウで最も広い、鮮やかな色の色相(0 から 359)を表示する。
+//                                   panels のウィンドウを優先する。鮮やかな色がない場合は none になる
 //   menu <アプリ> <メニュー>        メニューバーのメニューにある項目の名前を表示する
 //   item <アプリ> <項目>            メニューバーのメニューの項目を選ぶ
 //   press <アプリ> <文字列>         VoiceOver と同じ「押す」の操作を、要素に送る
@@ -38,6 +41,8 @@ import Carbon
 /// 要素が現れるまで待つ回数と間隔。
 let attempts = 20
 let interval: useconds_t = 500_000
+/// 開いたメニューに、項目が現れるまで待つ回数。
+let menuAttempts = 4
 /// キーを押す間隔。速い入力に近い値とする。
 let keyInterval: useconds_t = 60_000
 
@@ -137,6 +142,35 @@ func panels(of name: String) -> [CGRect] {
     }.compactMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
 }
 
+/// 画面の範囲で最も広い、鮮やかな色の色相を、度の単位で返す。鮮やかな色がない場合は nil を返す。
+func dominantHue(in area: CGRect) -> Int? {
+    /// 背景と文字の色を除く、彩度と明度の下限。
+    let minSaturation: CGFloat = 0.4
+    let minBrightness: CGFloat = 0.3
+    let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let capture = Process()
+    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    let position = [area.minX, area.minY, area.width, area.height].map { "\(Int($0))" }
+    capture.arguments = ["-x", "-R", position.joined(separator: ","), file.path]
+    try? capture.run()
+    capture.waitUntilExit()
+    guard let data = try? Data(contentsOf: file), let image = NSBitmapImageRep(data: data) else {
+        fail("画面を撮影できない")
+    }
+    var counts: [Int: Int] = [:]
+    for y in 0..<image.pixelsHigh {
+        for x in 0..<image.pixelsWide {
+            guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                color.saturationComponent >= minSaturation, color.brightnessComponent >= minBrightness
+            else { continue }
+            counts[Int(color.hueComponent * 360) % 360, default: 0] += 1
+        }
+    }
+    return counts.max { $0.value < $1.value }?.key
+}
+
 /// 複数行の入力欄の、最後の行の先頭の文字の範囲を返す。
 func lastLine(of name: String) -> CGRect? {
     guard let area = elements(of: name).first(where: { role($0.element) == kAXTextAreaRole })?.element,
@@ -176,7 +210,9 @@ let letters: [CGKeyCode] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ]
 
-let modifiers: [String: CGEventFlags] = ["control": .maskControl, "shift": .maskShift]
+let modifiers: [String: CGEventFlags] = [
+    "command": .maskCommand, "control": .maskControl, "shift": .maskShift,
+]
 
 /// JIS キーボードを表す種類の番号。`KBGetLayoutType` が JIS と判定する。
 let jisKeyboard: CGEventSourceKeyboardType = 42
@@ -240,17 +276,24 @@ func chooseFromInputMenu(_ title: String) -> Bool {
         let button = (attribute(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement])?.first
     else { return false }
     click(center(button))
-    usleep(interval)
-    let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first
-    let items = menu.flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
-    guard let item = items.first(where: { labels($0).contains(title) && frame($0).width > 0 }) else {
-        print("入力メニュー: \(items.map(labels))")
-        press(CGKeyCode(kVK_Escape))
-        return false
+    var items: [AXUIElement] = []
+    // macOS は、メニューを開いた後に項目を加える。
+    for _ in 0..<menuAttempts {
+        usleep(interval)
+        let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first
+        items = menu.flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
+        if let item = items.first(where: { labels($0).contains(title) && frame($0).width > 0 }) {
+            click(center(item))
+            usleep(interval)
+            return true
+        }
     }
-    click(center(item))
-    usleep(interval)
-    return true
+    print("入力メニュー: \(items.map(labels))")
+    // Esc キーは、メニューが閉じている場合に、手前のアプリに届く。
+    if let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first {
+        AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+    }
+    return false
 }
 
 // MARK: - プロセスの測定
@@ -326,6 +369,15 @@ case "title":
     print(window.flatMap { attribute($0.element, kAXTitleAttribute) as? String } ?? "")
 case "panels":
     print(panels(of: argument(1)).count)
+case "left":
+    guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
+    print(Int(panel.minX))
+case "hue":
+    let window = elements(of: argument(1)).first { role($0.element) == kAXWindowRole }
+    guard let area = panels(of: argument(1)).first ?? window.map({ frame($0.element) }) else {
+        fail("ウィンドウがない")
+    }
+    print(dominantHue(in: area).map(String.init) ?? "none")
 case "windows":
     print(elements(of: argument(1)).filter { role($0.element) == kAXWindowRole }.count)
 case "place":

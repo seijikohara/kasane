@@ -1,14 +1,17 @@
 //! 操作の結果の表示。
 
-use std::io;
+use std::{io, rc::Rc};
 
-use gpui::{App, Div, SharedString, Window, div, prelude::*, text};
+use gpui::{App, Div, Role, SharedString, Window, div, prelude::*, text};
 use objc2_foundation::MainThreadMarker;
 
 use crate::{
     accessibility,
     theme::Theme,
-    ui::components::{Button, CONTROL_HEIGHT, caption},
+    ui::{
+        components::{Button, CONTROL_HEIGHT, caption},
+        shortened_text::shortened_text,
+    },
 };
 
 /// ユーザーのデータの保存場所。失敗の説明で使う。
@@ -79,6 +82,22 @@ impl Notice {
             .text_color(color)
             .child(text!(self.text.clone()))
     }
+
+    /// 結果の文を 1 行で表示する。収まらない場合は、「」で囲んだ対象だけを省略し、操作を残す。
+    fn line(&self, theme: &Theme) -> impl IntoElement + use<> {
+        let (target, action) = self
+            .text
+            .split_at(self.text.rfind('」').unwrap_or(self.text.len()));
+        div()
+            .id("notice")
+            .role(Role::Label)
+            .aria_label(self.text.clone())
+            .flex_1()
+            .min_w_0()
+            .h(CONTROL_HEIGHT)
+            .text_color(theme.text)
+            .child(shortened_text(target, action, Rc::default()))
+    }
 }
 
 /// 一覧の下の行を作る。操作の結果がない間は、一覧の件数を表示する。
@@ -99,9 +118,11 @@ pub(super) fn footer(
         .min_h(CONTROL_HEIGHT)
         .child(match notice {
             // 長い単語の削除でも、行の高さを変えない。
-            Some(notice) if is_removal => notice.text(theme).flex_1().truncate(),
-            Some(notice) => notice.text(theme).flex_1(),
-            None => caption(theme).child(text!(format!("{count} 件"))),
+            Some(notice) if is_removal => notice.line(theme).into_any_element(),
+            Some(notice) => notice.text(theme).flex_1().into_any_element(),
+            None => caption(theme)
+                .child(text!(format!("{count} 件")))
+                .into_any_element(),
         })
         .when(is_removal, |this| {
             this.child(

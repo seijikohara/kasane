@@ -320,13 +320,11 @@ impl CandidatePanel {
                         .child(number.to_string()),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(shortened_text(&row.text, Rc::default())),
-            )
+            .child(div().flex_1().min_w_0().h_full().child(shortened_text(
+                &row.text,
+                "",
+                Rc::default(),
+            )))
             .when_some(row.note.clone(), |this, text| {
                 this.child(note(muted, metrics).ml(GAP).child(text))
             })

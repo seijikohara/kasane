@@ -214,7 +214,7 @@ fn column(id: &'static str, text: SharedString) -> Stateful<Div> {
     div()
         .id(id)
         .h_full()
-        .child(shortened_text(&text, is_shortened.clone()))
+        .child(shortened_text(&text, "", is_shortened.clone()))
         .tooltip(move |_, cx| {
             // GPUI は、吹き出しを出さないことを選べない。省略していない時は、何も描かない。
             if is_shortened.get() {

@@ -1,4 +1,4 @@
-//! 幅に収まらない文字列の末尾を省略する要素。
+//! 幅に収まらない文字列を省略する要素。
 //!
 //! GPUI の `truncate` は、1 文字ずつ測った幅の合計から、省略する位置を決める。macOS 27 では、
 //! 句読点を含む文字列の合計が、組んだ後の幅より小さくなり、「…」が範囲の外に切れる。この要素は、
@@ -15,14 +15,15 @@ const ELLIPSIS: &str = "…";
 /// 文字列の幅に合わせて決めた範囲との差の上限。GPUI は、要素の範囲を画面の画素に合わせて丸める。
 const ROUNDING: Pixels = px(1.);
 
-/// 文字列を 1 行で描く要素を作る。親の要素の全体を使い、上下の中央に描く。描く時に、省略したか
-/// どうかを `is_shortened` に書く。
-pub fn shortened_text(text: &str, is_shortened: Rc<Cell<bool>>) -> Canvas<ShapedLine> {
-    let text = in_one_line(text);
+/// `text` と `tail` を続けて 1 行で描く要素を作る。収まらない場合は `text` の末尾を省略し、`tail` は
+/// 常に描く。親の要素の全体を使い、上下の中央に描く。描く時に、省略したかどうかを `is_shortened` に
+/// 書く。
+pub fn shortened_text(text: &str, tail: &str, is_shortened: Rc<Cell<bool>>) -> Canvas<ShapedLine> {
+    let (text, tail) = (in_one_line(text), in_one_line(tail));
     canvas(
         move |bounds, window, _| {
-            let line = shorten(&text, bounds.size.width, window);
-            is_shortened.set(*line.text != *text);
+            let (line, is_short) = shorten(&text, &tail, bounds.size.width, window);
+            is_shortened.set(is_short);
             line
         },
         |bounds, line, window, cx| {
@@ -59,17 +60,21 @@ pub fn shape(text: &str, font_size: Pixels, window: &Window) -> ShapedLine {
         .shape_line(in_one_line(text).into(), font_size, &[run], None)
 }
 
-/// `max_width` に収まる行を組む。収まらない場合は、末尾を「…」に替える。
-fn shorten(text: &str, max_width: Pixels, window: &Window) -> ShapedLine {
+/// `max_width` に収まる行を組む。収まらない場合は、`text` の末尾を「…」に替え、`true` を返す。
+fn shorten(text: &str, tail: &str, max_width: Pixels, window: &Window) -> (ShapedLine, bool) {
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
-    let line = shape(text, font_size, window);
+    let line = shape(&format!("{text}{tail}"), font_size, window);
     if line.width() <= max_width + ROUNDING {
-        return line;
+        return (line, false);
     }
-    let shape_until = |end: usize| shape(&format!("{}{ELLIPSIS}", &text[..end]), font_size, window);
+    let shape_until = |end: usize| {
+        let line = format!("{}{ELLIPSIS}{tail}", &text[..end]);
+        shape(&line, font_size, window)
+    };
     let ends: Vec<usize> = text.grapheme_indices(true).map(|(end, _)| end).collect();
     let count = ends.partition_point(|&end| shape_until(end).width() <= max_width);
-    shape_until(count.checked_sub(1).map_or(0, |index| ends[index]))
+    let end = count.checked_sub(1).map_or(0, |index| ends[index]);
+    (shape_until(end), true)
 }
 
 #[cfg(test)]
@@ -83,18 +88,26 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         cx.update(|window, _| {
             let text = "いつもお世話になっております。先日の、お打ち合わせ";
-            let full = shorten(text, Pixels::MAX, window);
-            assert_eq!(full.text, text);
-            assert_eq!(shorten(text, full.width() - px(0.9), window).text, text);
-            for width in [px(20.), px(60.), full.width() - px(2.)] {
-                let line = shorten(text, width, window);
-                let kept = line.text.strip_suffix(ELLIPSIS).unwrap();
-                assert!(text.starts_with(kept), "{kept}");
-                assert!(line.width() <= width, "{} > {width}", line.width());
+            for tail in ["", "」を削除した。"] {
+                let (full, is_shortened) = shorten(text, tail, Pixels::MAX, window);
+                assert_eq!(full.text, format!("{text}{tail}"));
+                assert!(!is_shortened);
+                let (rounded, is_shortened) = shorten(text, tail, full.width() - px(0.9), window);
+                assert_eq!(rounded.text, full.text);
+                assert!(!is_shortened);
+                let minimum = shorten(text, tail, px(0.), window).0.width();
+                for width in [minimum, minimum + px(60.), full.width() - px(2.)] {
+                    let (line, is_shortened) = shorten(text, tail, width, window);
+                    let kept = line.text.strip_suffix(tail).unwrap();
+                    let kept = kept.strip_suffix(ELLIPSIS).unwrap();
+                    assert!(is_shortened);
+                    assert!(text.starts_with(kept), "{kept}");
+                    assert!(line.width() <= width, "{} > {width}", line.width());
+                }
             }
             // 「…」も収まらない場合は、「…」だけを描く。
-            assert_eq!(shorten(text, px(0.), window).text, ELLIPSIS);
-            assert_eq!(shorten("1\n2", Pixels::MAX, window).text, "1 2");
+            assert_eq!(shorten(text, "", px(0.), window).0.text, ELLIPSIS);
+            assert_eq!(shorten("1\n2", "", Pixels::MAX, window).0.text, "1 2");
         });
     }
 }

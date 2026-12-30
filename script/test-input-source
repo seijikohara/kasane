@@ -80,6 +80,9 @@ on_exit() {
         capture failure
         # キーに応答しない原因が、Kasane の停止かどうかを区別する。
         sample "$(input_method)" 1 -file "$output/sample.txt" >/dev/null 2>&1 || true
+        for name in Safari "Google Chrome"; do
+            echo "$name の題名: $("$tool" title "$name" || true)"
+        done
         for name in "$settings" "$kasane_settings"; do
             "$tool" dump "$name" >"$output/elements-${name// /-}.txt" || true
         done
@@ -331,7 +334,15 @@ cat >"$output/page.html" <<'HTML'
 <textarea autofocus rows="8" cols="60"></textarea>
 <script>
   const area = document.querySelector("textarea");
-  area.addEventListener("input", () => { document.title = `[${area.value}]`; });
+  // 届いた Return キーの数を題名に加える。応答しない時に、キーが届いたかどうかを区別する。
+  let returns = 0;
+  const show = () => { document.title = `[${area.value}] return: ${returns}`; };
+  area.addEventListener("input", show);
+  area.addEventListener("keydown", (event) => {
+    if (event.code !== "Enter") return;
+    returns += 1;
+    show();
+  });
   area.focus();
 </script>
 HTML

@@ -21,7 +21,7 @@
 //   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
 //   left <アプリ>                   panels のウィンドウの左端の位置を表示する
 //   hue <アプリ>                    ウィンドウで最も広い、鮮やかな色の色相(0 から 359)を表示する。
-//                                   panels のウィンドウを優先する。鮮やかな色がない場合は空になる
+//                                   panels のウィンドウを優先する。鮮やかな色がない場合は none になる
 //   menu <アプリ> <メニュー>        メニューバーのメニューにある項目の名前を表示する
 //   item <アプリ> <項目>            メニューバーのメニューの項目を選ぶ
 //   press <アプリ> <文字列>         VoiceOver と同じ「押す」の操作を、要素に送る
@@ -142,7 +142,7 @@ func panels(of name: String) -> [CGRect] {
     }.compactMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
 }
 
-/// 画面の範囲で最も広い、鮮やかな色の色相を、度の単位で返す。
+/// 画面の範囲で最も広い、鮮やかな色の色相を、度の単位で返す。鮮やかな色がない場合は nil を返す。
 func dominantHue(in area: CGRect) -> Int? {
     /// 背景と文字の色を除く、彩度と明度の下限。
     let minSaturation: CGFloat = 0.4
@@ -157,7 +157,7 @@ func dominantHue(in area: CGRect) -> Int? {
     try? capture.run()
     capture.waitUntilExit()
     guard let data = try? Data(contentsOf: file), let image = NSBitmapImageRep(data: data) else {
-        return nil
+        fail("画面を撮影できない")
     }
     var counts: [Int: Int] = [:]
     for y in 0..<image.pixelsHigh {
@@ -210,7 +210,9 @@ let letters: [CGKeyCode] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ]
 
-let modifiers: [String: CGEventFlags] = ["control": .maskControl, "shift": .maskShift]
+let modifiers: [String: CGEventFlags] = [
+    "command": .maskCommand, "control": .maskControl, "shift": .maskShift,
+]
 
 /// JIS キーボードを表す種類の番号。`KBGetLayoutType` が JIS と判定する。
 let jisKeyboard: CGEventSourceKeyboardType = 42
@@ -375,7 +377,7 @@ case "hue":
     guard let area = panels(of: argument(1)).first ?? window.map({ frame($0.element) }) else {
         fail("ウィンドウがない")
     }
-    print(dominantHue(in: area).map(String.init) ?? "")
+    print(dominantHue(in: area).map(String.init) ?? "none")
 case "windows":
     print(elements(of: argument(1)).filter { role($0.element) == kAXWindowRole }.count)
 case "place":

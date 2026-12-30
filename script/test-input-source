@@ -30,7 +30,7 @@ readonly sentence="kyouhaiitenkidesu"
 readonly converted="今日はいい天気です"
 
 # キーコード
-readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 tab_key=48 f10_key=109 quote_key=39
+readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 w_key=13 tab_key=48 f10_key=109 quote_key=39
 # JIS キーボードの「:」「[」「]」「¥」「_」。「:」は、英字の配列の「'」と同じ位置にある。
 readonly jis_colon=39 jis_open=30 jis_close=42 jis_yen=93 jis_underscore=94
 
@@ -448,10 +448,16 @@ capture settings-dark-words
 "$tool" item "$kasane_settings" "拡大/縮小"
 sleep 2
 capture settings-zoomed
-# 「読み」の欄は、キーボードの操作の対象のままである。Finder は、ウィンドウを開いていない。
 expect "設定画面を、アクセントカラーのピンクで示す" "3[0-9][0-9]" "$tool" hue "$kasane_settings"
-"$tool" activate Finder
-expect "手前にない設定画面では、強調の色を使わない" "" "$tool" hue "$kasane_settings"
+# 「読み」の欄を操作の対象にしたまま、別のアプリを手前にする。ウィンドウがない Finder は手前に
+# 移せないため、開いてから閉じる。
+open -a Finder "$output"
+expect "Finder でフォルダを開く" "$(basename "$output")" "$tool" title Finder
+expect "Finder を手前に表示する" Finder "$tool" front
+"$tool" key "command+$w_key"
+expect "Finder のウィンドウを閉じる" "" "$tool" title Finder
+expect "Finder が手前のままである" Finder "$tool" front
+expect "手前にない設定画面では、強調の色を使わない" none "$tool" hue "$kasane_settings"
 capture settings-inactive
 
 echo "== 起動し直した後の入力"

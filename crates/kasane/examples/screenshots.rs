@@ -151,7 +151,7 @@ impl Render for Editor {
                     .children(self.view.clauses.iter().map(|clause| {
                         div()
                             .mr(px(1.))
-                            .border_color(theme.focus_ring)
+                            .border_color(theme.focus_ring.unwrap_or(theme.text))
                             .map(|this| {
                                 if clause.is_focused {
                                     this.border_b_2()

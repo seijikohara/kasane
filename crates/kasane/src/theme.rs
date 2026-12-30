@@ -67,7 +67,7 @@ pub struct Theme {
     /// スイッチのつまみ。
     pub knob: Hsla,
     /// キーボードの操作の対象を囲む線。
-    pub focus_ring: Hsla,
+    pub focus_ring: Option<Hsla>,
     /// 削除などの、取り消せない操作。
     pub critical: Hsla,
 }
@@ -114,7 +114,9 @@ impl Theme {
         Self {
             accent,
             on_accent_muted,
-            focus_ring: with_luminance(color, luminance(self.focus_ring)),
+            focus_ring: self
+                .focus_ring
+                .map(|ring| with_luminance(color, luminance(ring))),
             ..self
         }
     }
@@ -123,7 +125,10 @@ impl Theme {
     #[must_use]
     pub fn inactive(self) -> Self {
         let gray = self.switch_off;
-        self.with_accent(gray)
+        Self {
+            focus_ring: None,
+            ..self.with_accent(gray)
+        }
     }
 
     /// 面と部品の境界と、補足の文字を見分けやすくする。
@@ -162,7 +167,7 @@ impl Theme {
             on_accent_muted: color(0x1A2126),
             switch_off: color(0x728290),
             knob: color(0xFFFFFF),
-            focus_ring: color(0xA9DCF2),
+            focus_ring: Some(color(0xA9DCF2)),
             critical: color(0xF8958D),
         }
     }
@@ -189,7 +194,7 @@ impl Theme {
             on_accent_muted: color(0xCFE3ED),
             switch_off: color(0x84929D),
             knob: color(0xFFFFFF),
-            focus_ring: color(0x2F86B0),
+            focus_ring: Some(color(0x2F86B0)),
             critical: color(0xB3352C),
         }
     }
@@ -340,7 +345,7 @@ mod tests {
         let blue = color(0x007AFF);
         for theme in [Theme::dark(), Theme::light()] {
             let theme = theme.with_accent(blue);
-            for color in [theme.accent, theme.focus_ring] {
+            for color in [theme.accent, theme.focus_ring.unwrap()] {
                 assert!((color.h - blue.h).abs() < 0.01, "{color}");
             }
         }
@@ -384,14 +389,16 @@ mod tests {
                 (theme.accent, theme.control),
                 (theme.accent, theme.surface),
                 (theme.accent, theme.sidebar),
-                (theme.focus_ring, theme.background),
-                (theme.focus_ring, theme.surface),
-                (theme.focus_ring, theme.sidebar),
                 (theme.control_border, theme.field),
                 (theme.control_border, theme.surface),
                 (theme.control_border, theme.background),
             ] {
                 assert_contrast(part, background, MIN_CONTROL_CONTRAST);
+            }
+            if let Some(ring) = theme.focus_ring {
+                for background in [theme.background, theme.surface, theme.sidebar] {
+                    assert_contrast(ring, background, MIN_CONTROL_CONTRAST);
+                }
             }
         }
     }

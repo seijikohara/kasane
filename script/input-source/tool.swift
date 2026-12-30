@@ -20,8 +20,8 @@
 //   windows <アプリ>                支援技術に公開するウィンドウの数を表示する
 //   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
 //   left <アプリ>                   panels のウィンドウの左端の位置を表示する
-//   hue <アプリ>                    panels のウィンドウで最も広い、鮮やかな色の色相(0 から 359)を
-//                                   表示する
+//   hue <アプリ>                    ウィンドウで最も広い、鮮やかな色の色相(0 から 359)を表示する。
+//                                   panels のウィンドウを優先する。鮮やかな色がない場合は空になる
 //   menu <アプリ> <メニュー>        メニューバーのメニューにある項目の名前を表示する
 //   item <アプリ> <項目>            メニューバーのメニューの項目を選ぶ
 //   press <アプリ> <文字列>         VoiceOver と同じ「押す」の操作を、要素に送る
@@ -371,8 +371,11 @@ case "left":
     guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
     print(Int(panel.minX))
 case "hue":
-    guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
-    print(dominantHue(in: panel).map(String.init) ?? "")
+    let window = elements(of: argument(1)).first { role($0.element) == kAXWindowRole }
+    guard let area = panels(of: argument(1)).first ?? window.map({ frame($0.element) }) else {
+        fail("ウィンドウがない")
+    }
+    print(dominantHue(in: area).map(String.init) ?? "")
 case "windows":
     print(elements(of: argument(1)).filter { role($0.element) == kAXWindowRole }.count)
 case "place":

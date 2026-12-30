@@ -406,6 +406,10 @@ select_kasane Terminal
 "$tool" choose "設定…"
 expect "入力メニューで、設定画面を開く" "$kasane_settings" "$tool" front
 capture settings
+"$tool" click "$kasane_settings" 入力
+"$tool" key "$tab_key"
+sleep 1
+capture settings-focus
 sleep 3
 read -r current _ < <("$tool" memory "$(settings_process)")
 at_most "設定画面のメモリ(MB)" "$max_settings_memory" "$current"
@@ -444,6 +448,11 @@ capture settings-dark-words
 "$tool" item "$kasane_settings" "拡大/縮小"
 sleep 2
 capture settings-zoomed
+# 「読み」の欄は、キーボードの操作の対象のままである。Finder は、ウィンドウを開いていない。
+expect "設定画面を、アクセントカラーのピンクで示す" "3[0-9][0-9]" "$tool" hue "$kasane_settings"
+"$tool" activate Finder
+expect "手前にない設定画面では、強調の色を使わない" "" "$tool" hue "$kasane_settings"
+capture settings-inactive
 
 echo "== 起動し直した後の入力"
 # 設定画面が動く間も、macOS は入力メソッドを起動して接続する。

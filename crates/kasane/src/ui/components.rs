@@ -52,27 +52,39 @@ pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
 }
 
 /// キーボードの操作の対象であることを、部品の外側に描く線で示す。部品の色に近い線でも、周りの
-/// 面との違いで見分けられる。
+/// 面との違いで見分けられる。`color` が `None` の場合は描かない。
+///
+/// GPUI は、影を部品の内側にも塗る。内側を隠すため、部品の背景を `background` で必ず塗る。背景を
+/// 持たない部品では、部品を置く面の色を渡す。
 #[must_use]
-pub fn focus_ring(style: StyleRefinement, color: Hsla) -> StyleRefinement {
+pub fn focus_ring(
+    style: StyleRefinement,
+    color: Option<Hsla>,
+    background: Hsla,
+) -> StyleRefinement {
+    let Some(color) = color else {
+        return style;
+    };
     let mut ring = BoxShadow::new(px(0.), px(0.), color);
     ring.spread_radius = FOCUS_RING_WIDTH;
-    style.border_color(color).shadow(vec![ring])
+    style.bg(background).border_color(color).shadow(vec![ring])
 }
 
 /// クリック、Return キー、スペースキーに反応する部品を作る。
 ///
 /// すべての部品は、スクリーンリーダー用の名前と、キーボードの操作の対象を示す枠を持つ。
+/// `background` は、[`focus_ring`] に渡す背景の色である。
 pub fn control(
     id: impl Into<ElementId>,
     role: Role,
     label: impl Into<SharedString>,
     theme: &Theme,
+    background: Hsla,
 ) -> Stateful<Div> {
     let color = theme.focus_ring;
     pointer_control(id, role, label)
         .tab_index(0)
-        .focus_visible(move |style| focus_ring(style, color))
+        .focus_visible(move |style| focus_ring(style, color, background))
 }
 
 /// クリックだけに反応する部品を作る。キーボードの操作は、部品を含む群が受け取る。
@@ -241,7 +253,12 @@ impl RenderOnce for Button {
         let base = if self.is_in_list {
             pointer_control(self.id, Role::Button, label)
         } else {
-            control(self.id, Role::Button, label, theme)
+            let background = if self.shows_label {
+                background
+            } else {
+                theme.surface
+            };
+            control(self.id, Role::Button, label, theme, background)
         };
         base.flex()
             .flex_none()
@@ -321,7 +338,7 @@ pub fn switch(
     let knob = SWITCH_HEIGHT - (SWITCH_BORDER + SWITCH_INSET) * 2.;
     let on_position = SWITCH_WIDTH - SWITCH_BORDER * 2. - SWITCH_INSET - knob;
     let (off_color, on_color, knob_color) = (theme.switch_off, theme.accent, theme.knob);
-    control(label, Role::Switch, label, theme)
+    control(label, Role::Switch, label, theme, theme.surface)
         .aria_toggled(Toggled::from(is_on))
         .flex_none()
         .p(px(1.))
@@ -383,7 +400,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         option_label,
         is_enabled,
     } = choice;
-    let (accent, ring_color) = (theme.accent, theme.focus_ring);
+    let (accent, ring_color, background) = (theme.accent, theme.focus_ring, theme.control);
     div()
         .id(label)
         .role(Role::RadioGroup)
@@ -400,14 +417,14 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         .p(px(1.))
         .gap_0p5()
         .rounded(px(8.))
-        .bg(theme.control)
+        .bg(background)
         .border_1()
         .border_color(theme.outline)
         .when(!is_enabled, |this| this.opacity(DISABLED_OPACITY))
         .when(is_enabled, |this| {
             let on_select = on_select.clone();
             this.tab_index(0)
-                .focus_visible(move |style| focus_ring(style, ring_color))
+                .focus_visible(move |style| focus_ring(style, ring_color, background))
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {
                     let index = options.iter().position(|&option| option == selected);
                     let next = index_for_key(&event.keystroke, index, options.len());

@@ -12,7 +12,7 @@ use super::notice::{Kind, Notice, STORAGE, failure, footer};
 use crate::{
     assets::Icon,
     storage::Storage,
-    theme::{self, ActiveTheme as _, tabular_digits},
+    theme::{self, tabular_digits},
     ui::{
         components::Button,
         list::{Command, ListState, Row, empty_message},
@@ -308,8 +308,8 @@ fn identity(entry: &HistoryEntry) -> (&str, &str) {
 }
 
 impl Render for HistoryList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &*theme::for_window(window, cx);
         let this = cx.weak_entity();
         let empty_text = if self.is_history_empty {
             "学習した変換はない。"

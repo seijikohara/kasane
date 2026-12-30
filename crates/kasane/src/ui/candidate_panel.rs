@@ -8,13 +8,14 @@ use std::{
 
 use gpui::{
     AccessibleAction, App, Div, Hsla, MouseButton, Pixels, Role, ScrollDelta, ScrollEvent,
-    SharedString, Size, Stateful, TextRun, TouchPhase, Window, div, prelude::*, px, size,
+    SharedString, Size, Stateful, TouchPhase, Window, div, prelude::*, px, size,
 };
 use kasane_engine::session::{Forgetting, PAGE_SIZE, Panel};
 
 use crate::{
     storage::CandidateSize,
     theme::{self, ActiveTheme as _, Theme, tabular_digits},
+    ui::shortened_text::{shape, shortened_text},
 };
 
 /// 候補の文字の大きさで決まる寸法。
@@ -216,7 +217,7 @@ impl CandidatePanel {
             px(0.)
         };
         let notice = self.notice.map_or(px(0.), |notice| {
-            ROW_PADDING * 2. + text_width(&notice.into(), metrics.note_font_size, window)
+            ROW_PADDING * 2. + text_width(notice, metrics.note_font_size, window)
         });
         ((width + ROW_PADDING * 2.).max(notice + pager) + frame())
             .ceil()
@@ -319,7 +320,13 @@ impl CandidatePanel {
                         .child(number.to_string()),
                 )
             })
-            .child(div().flex_1().min_w_0().truncate().child(row.text.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(shortened_text(&row.text, Rc::default())),
+            )
             .when_some(row.note.clone(), |this, text| {
                 this.child(note(muted, metrics).ml(GAP).child(text))
             })
@@ -424,22 +431,8 @@ fn note(color: Hsla, metrics: Metrics) -> Div {
         .text_color(color)
 }
 
-fn text_width(text: &SharedString, font_size: Pixels, window: &Window) -> Pixels {
-    // 改行を含む候補は、描画の時に 1 行で表示する。
-    let text: SharedString = text.replace('\n', " ").into();
-    let style = window.text_style();
-    let run = TextRun {
-        len: text.len(),
-        font: style.font(),
-        color: style.color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(text, font_size, &[run], None)
-        .width()
+fn text_width(text: &str, font_size: Pixels, window: &Window) -> Pixels {
+    shape(text, font_size, window).width()
 }
 
 /// 現在のページにある候補の、添字の範囲を返す。

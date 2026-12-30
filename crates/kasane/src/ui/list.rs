@@ -3,15 +3,20 @@
 //! 一覧の全体を、Tab キーで移る 1 つの部品として扱う。行は矢印キーで選ぶ。行の数だけ Tab
 //! キーを押す必要がなく、画面の外にある行にも届く。
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     AnyElement, Context, Div, ElementId, EmptyView, FocusHandle, Hsla, KeyDownEvent, Pixels, Role,
-    ScrollStrategy, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, div,
-    prelude::*, px, relative,
+    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+    relative,
 };
 
 use crate::{
     theme::Theme,
-    ui::components::{Tooltip, caption, card, focus_ring, index_for_key},
+    ui::{
+        components::{Tooltip, caption, card, focus_ring, index_for_key},
+        shortened_text::shortened_text,
+    },
 };
 
 const ROW_HEIGHT: Pixels = px(34.);
@@ -109,13 +114,13 @@ impl ListState {
     /// 一覧の枠を作る。
     #[must_use]
     pub fn frame(&self, label: &'static str, theme: &Theme) -> Stateful<Div> {
-        let color = theme.focus_ring;
+        let (color, background) = (theme.focus_ring, theme.surface);
         card(theme)
             .id(label)
             .role(Role::ListBox)
             .aria_label(label)
             .track_focus(&self.focus_handle)
-            .focus_visible(move |style| focus_ring(style, color))
+            .focus_visible(move |style| focus_ring(style, color, background))
             .flex_1()
             .min_h_0()
             .p_1()
@@ -149,7 +154,8 @@ impl Row {
     ) -> Stateful<Div> {
         let is_selected = list.selected == Some(self.index);
         // macOS の一覧と同じく、キーボードの操作の対象である時だけ、選択を強調する。
-        let is_emphasized = is_selected && list.focus_handle.is_focused(window);
+        let is_emphasized =
+            is_selected && window.is_window_active() && list.focus_handle.is_focused(window);
         let (text, muted) = if is_emphasized {
             (theme.on_accent, theme.on_accent_muted)
         } else if is_selected {
@@ -185,13 +191,13 @@ impl Row {
                 }
             })
             .child(
-                shortened_text("leading", self.leading)
+                column("leading", self.leading)
                     .w(relative(LEADING_RATIO))
                     .max_w(MAX_LEADING_WIDTH)
                     .flex_none()
                     .text_color(muted),
             )
-            .child(shortened_text("text", self.text).flex_1().min_w_0())
+            .child(column("text", self.text).flex_1().min_w_0())
             .child(caption(theme).text_color(muted).child(self.note))
             .child(
                 div()
@@ -203,19 +209,18 @@ impl Row {
 }
 
 /// 列に収まらない文字列の末尾を省略し、続きを吹き出しで表示する列を作る。
-fn shortened_text(id: &'static str, text: SharedString) -> Stateful<Div> {
-    let content = StyledText::new(text.clone());
-    let layout = content.layout().clone();
+fn column(id: &'static str, text: SharedString) -> Stateful<Div> {
+    let is_shortened = Rc::new(Cell::new(false));
     div()
         .id(id)
-        .truncate()
-        .child(content)
+        .h_full()
+        .child(shortened_text(&text, is_shortened.clone()))
         .tooltip(move |_, cx| {
             // GPUI は、吹き出しを出さないことを選べない。省略していない時は、何も描かない。
-            if layout.text() == text.as_str() {
-                cx.new(|_| EmptyView).into()
-            } else {
+            if is_shortened.get() {
                 Tooltip::view(text.clone(), cx)
+            } else {
+                cx.new(|_| EmptyView).into()
             }
         })
 }

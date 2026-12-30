@@ -474,8 +474,8 @@ impl SettingsWindow {
     }
 
     fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let ring_color = theme.focus_ring;
+        let theme = &*theme::for_window(window, cx);
+        let (ring_color, background) = (theme.focus_ring, theme.sidebar);
         // システム設定と同じく、ウィンドウが手前にある間は、選択を強調する。
         let (selection, selected_text, selected_mark) = if window.is_window_active() {
             (theme.accent, theme.on_accent, theme.on_accent)
@@ -488,7 +488,7 @@ impl SettingsWindow {
             .h_full()
             .pt(TITLE_BAR_HEIGHT)
             .px_2()
-            .bg(theme.sidebar)
+            .bg(background)
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -501,7 +501,7 @@ impl SettingsWindow {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus_visible(move |style| focus_ring(style, ring_color))
+                    .focus_visible(move |style| focus_ring(style, ring_color, background))
                     .flex()
                     .flex_col()
                     .gap_0p5()

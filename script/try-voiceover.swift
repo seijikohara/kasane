@@ -2,7 +2,6 @@
 //
 //   try-voiceover <記録のディレクトリ>
 import AppKit
-import Vision
 
 let output = CommandLine.arguments[1]
 let app = NSApplication.shared
@@ -16,7 +15,13 @@ final class Rows: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-let panel = NSPanel(
+/// Kasane の候補ウィンドウと同じく、キーボードの操作の対象にならないパネル。
+final class RefusingPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+let panel = RefusingPanel(
     contentRect: NSRect(x: 700, y: 500, width: 200, height: 120),
     styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
 panel.level = .popUpMenu
@@ -44,22 +49,22 @@ struct Trial {
 }
 
 let trials = [
-    Trial(name: "手前でない NSApp", word: "apricot") { announce(NSApp!, "apricot") },
-    Trial(name: "パネルを表示する", word: "guava") { panel.orderFrontRegardless() },
-    Trial(name: "手前でないウィンドウ", word: "blueberry") { announce(panel, "blueberry") },
-    Trial(name: "手前でないビュー", word: "cherry") { announce(panel.contentView!, "cherry") },
+    Trial(name: "NSApp(パネルなし)", word: "apricot") { announce(NSApp!, "apricot") },
+    Trial(name: "パネルを表示する", word: "shown") { panel.orderFrontRegardless() },
+    Trial(name: "ウィンドウ", word: "blueberry") { announce(panel, "blueberry") },
+    Trial(name: "ビュー", word: "cherry") { announce(panel.contentView!, "cherry") },
     Trial(name: "表の選択の変更", word: "banana") {
         table.selectRowIndexes([1], byExtendingSelection: false)
         NSAccessibility.post(element: table, notification: .selectedRowsChanged)
     },
-    Trial(name: "焦点の変化の通知", word: "guava") {
+    Trial(name: "表の焦点の変化", word: "guava") {
         table.selectRowIndexes([2], byExtendingSelection: false)
         NSAccessibility.post(element: table, notification: .focusedUIElementChanged)
     },
-    Trial(name: "パネルをキーウィンドウにして表示した後の NSApp", word: "damson") {
-        panel.makeKeyAndOrderFront(nil)
-        announce(NSApp!, "damson")
+    Trial(name: "NSApp の焦点の変化", word: "appfocus") {
+        NSAccessibility.post(element: NSApp!, notification: .focusedUIElementChanged)
     },
+    Trial(name: "NSApp(パネルあり)", word: "damson") { announce(NSApp!, "damson") },
     Trial(name: "手前に移した後の NSApp(比較の基準)", word: "elderberry") {
         app.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { announce(NSApp!, "elderberry") }
@@ -74,28 +79,18 @@ func capture(_ file: String) {
     process.waitUntilExit()
 }
 
-func recognize(_ file: String) -> [String] {
-    let request = VNRecognizeTextRequest()
-    request.recognitionLanguages = ["en-US"]
-    try? VNImageRequestHandler(url: URL(fileURLWithPath: file)).perform([request])
-    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-}
-
 DispatchQueue.global().async {
     sleep(2)
     for (index, trial) in trials.enumerated() {
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
         DispatchQueue.main.async { trial.action() }
-        var files: [String] = []
-        for step in 0..<8 {
+        for step in 0..<10 {
             usleep(300_000)
             let file = "\(output)/\(index)-\(trial.word)-\(step).png"
             capture(file)
-            files.append(file)
         }
-        let texts = Set(files.flatMap(recognize))
-        let found = texts.filter { $0.localizedCaseInsensitiveContains(trial.word) }
-        print("\(trial.name)(手前は \(front)): \(found.isEmpty ? "読まない" : "読む \(found)")")
+        let after = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+        print("\(index) \(trial.word) \(trial.name): 手前は \(front) → \(after)")
         sleep(2)
     }
     exit(0)

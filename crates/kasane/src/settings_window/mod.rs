@@ -10,7 +10,7 @@ mod input_source_guide;
 mod notice;
 mod word_list;
 
-use std::{io, time::Duration};
+use std::{io, mem, time::Duration};
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels,
@@ -230,6 +230,8 @@ pub struct SettingsWindow {
     history: Entity<HistoryList>,
     /// 入力ソースに追加する手順の案内。
     guide: Option<Guide>,
+    /// 追加の完了を、まだ読み上げていないかどうか。
+    awaits_announcement: bool,
     /// 設定の読み書きの失敗の説明。
     error: Option<Notice>,
     /// 入力メソッドが、言語モデルを読み込めなかったかどうか。
@@ -263,6 +265,7 @@ impl SettingsWindow {
             if window.is_window_active() {
                 theme::refresh(window.appearance(), cx);
                 this.reload(cx);
+                this.announce_addition();
             }
         })
         .detach();
@@ -281,6 +284,7 @@ impl SettingsWindow {
             storage,
             section,
             guide: None,
+            awaits_announcement: false,
             error: None,
             has_model_error: false,
             focus_handle,
@@ -314,12 +318,23 @@ impl SettingsWindow {
                 stage: Stage::Added,
                 uses_panel: true,
             };
-            if let Some(main_thread) = MainThreadMarker::new() {
-                accessibility::announce(&input_source_guide::announcement(), main_thread);
+            self.awaits_announcement = true;
+            // 利用者が追加した時は、システム設定が手前にある。
+            if MainThreadMarker::new().is_some_and(accessibility::can_announce) {
+                self.announce_addition();
             }
             cx.notify();
         }
         self.guide
+    }
+
+    /// 追加の完了の読み上げを、1 回だけ依頼する。
+    fn announce_addition(&mut self) {
+        if mem::take(&mut self.awaits_announcement)
+            && let Some(main_thread) = MainThreadMarker::new()
+        {
+            accessibility::announce(&input_source_guide::announcement(), main_thread);
+        }
     }
 
     /// システム設定が手前にある間に、案内のパネルを表示するかどうかを変える。
@@ -1146,7 +1161,13 @@ mod tests {
         assert_eq!(state(cx), (Some(Stage::Adding), 1));
         // 追加した後は、閉じたパネルも開き、次の操作を示す。
         is_added.set(true);
+        cx.deactivate_window();
         assert_eq!(state(cx), (Some(Stage::Added), 2));
+        // 手前にない間は、読み上げを依頼しても届かない。
+        assert!(window.read_with(cx, |window, _| window.awaits_announcement));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(!window.read_with(cx, |window, _| window.awaits_announcement));
         is_covered.set(false);
         assert_eq!(state(cx), (Some(Stage::Added), 1));
         window.update(cx, SettingsWindow::close_guide);

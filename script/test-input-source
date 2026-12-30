@@ -158,7 +158,10 @@ else
     "$tool" click "$settings" Add
     "$tool" click "$settings" "Use keyword to filter input sources"
     # パネルがキーボードの操作の対象になると、続く入力がシステム設定に届かない。
+    left="$("$tool" left "$kasane_settings")"
     "$tool" drag "$kasane_settings" "1. 「Input Sources」の「Edit…」を押す。" -200 0
+    moved_left() { echo "$((left - $("$tool" left "$kasane_settings")))"; }
+    expect "パネルを左に動かす" "[12][0-9][0-9]" moved_left
     "$tool" type japanese
     expect "パネルを動かした後も、システム設定に入力する" yes "$tool" shows "$settings" japanese
     sleep 2

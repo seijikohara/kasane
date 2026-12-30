@@ -19,6 +19,7 @@
 //   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
 //   windows <アプリ>                支援技術に公開するウィンドウの数を表示する
 //   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
+//   left <アプリ>                   panels のウィンドウの左端の位置を表示する
 //   hue <アプリ>                    panels のウィンドウで最も広い、鮮やかな色の色相(0 から 359)を
 //                                   表示する
 //   menu <アプリ> <メニュー>        メニューバーのメニューにある項目の名前を表示する
@@ -357,6 +358,9 @@ case "title":
     print(window.flatMap { attribute($0.element, kAXTitleAttribute) as? String } ?? "")
 case "panels":
     print(panels(of: argument(1)).count)
+case "left":
+    guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
+    print(Int(panel.minX))
 case "hue":
     guard let panel = panels(of: argument(1)).first else { fail("ウィンドウがない") }
     print(dominantHue(in: panel).map(String.init) ?? "")

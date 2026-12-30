@@ -8,10 +8,18 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSDictionary, NSNumber, NSString};
 
-/// 文の読み上げを依頼する。
+/// 読み上げの依頼が、スクリーンリーダーに届くかどうかを返す。
+///
+/// VoiceOver は、手前のアプリの依頼だけを読み上げる。
+#[must_use]
+pub fn can_announce(main_thread: MainThreadMarker) -> bool {
+    NSApplication::sharedApplication(main_thread).isActive()
+}
+
+/// 文の読み上げを依頼する。[`can_announce`] が `false` の間は届かない。
 ///
 /// キーボードの操作の対象ではない部分が変わった時に使う。GPUI は、内容の変化を通知する方法を
-/// 持たない。VoiceOver は、手前のアプリの依頼だけを読み上げる。入力メソッドの依頼は読み上げない。
+/// 持たない。
 pub fn announce(text: &str, main_thread: MainThreadMarker) {
     let text = NSString::from_str(text);
     let priority = NSNumber::new_isize(NSAccessibilityPriorityLevel::High.0);

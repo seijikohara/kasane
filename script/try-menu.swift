@@ -22,7 +22,7 @@ final class D: NSObject, NSApplicationDelegate, NSMenuDelegate {
     w.collectionBehavior = [.fullScreenPrimary]; w.makeKeyAndOrderFront(nil); window = w
     NSApp.activate(ignoringOtherApps: true)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show("0.5s") }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.show("3s \(Bundle.main.preferredLocalizations)"); exit(0) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.show("5s \(Bundle.main.preferredLocalizations)"); exit(0) }
   }
 }
 if CommandLine.arguments[1] == "gpu" {

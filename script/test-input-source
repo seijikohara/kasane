@@ -375,6 +375,7 @@ read -r current peak < <("$tool" memory "$(input_method)")
 echo "言語モデルを保持する間のメモリ: $current MB"
 # 上限を超えた場合に、増えた部分を調べる。
 sudo footprint "$(input_method)" | tee "$output/memory.txt" >/dev/null || echo "::warning::メモリの内訳を記録できない"
+sudo vmmap "$(input_method)" >"$output/vmmap.txt" || true
 at_most "入力中の最大のメモリ(MB)" "$max_memory" "$peak"
 at_most "待機中の CPU の使用率(%)" "$max_idle_cpu" "$("$tool" cpu "$(input_method)" "$cpu_seconds")"
 

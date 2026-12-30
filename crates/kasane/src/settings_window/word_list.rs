@@ -15,7 +15,7 @@ use super::{
 use crate::{
     assets::Icon,
     storage::Storage,
-    theme::{ActiveTheme as _, Theme},
+    theme::{self, Theme},
     ui::{
         components::{Button, Choice, caption, card, radio_group},
         list::{Command, ListState, Row, empty_message},
@@ -597,7 +597,7 @@ impl WordList {
                 .into_any_element(),
             ]
         };
-        row.render(&self.list, window, cx.theme(), buttons)
+        row.render(&self.list, window, &theme::for_window(window, cx), buttons)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -617,8 +617,8 @@ impl WordList {
 }
 
 impl Render for WordList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &*theme::for_window(window, cx);
         let this = cx.weak_entity();
         let empty_text = if self.dictionary.words().is_empty() {
             "登録した単語はない。"

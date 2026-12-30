@@ -12,7 +12,7 @@ use super::notice::{Kind, Notice, STORAGE, failure, footer};
 use crate::{
     assets::Icon,
     storage::Storage,
-    theme::{ActiveTheme as _, tabular_digits},
+    theme::{self, ActiveTheme as _, tabular_digits},
     ui::{
         components::Button,
         list::{Command, ListState, Row, empty_message},
@@ -289,7 +289,7 @@ impl HistoryList {
                 .into_any_element(),
             ]
         };
-        row.render(&self.list, window, cx.theme(), buttons)
+        row.render(&self.list, window, &theme::for_window(window, cx), buttons)
             .font_features(tabular_digits())
             .on_mouse_down(
                 MouseButton::Left,

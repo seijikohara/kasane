@@ -9,8 +9,8 @@
 use std::cell::RefCell;
 
 use gpui::{
-    AppContext as _, AsyncApp, Bounds, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, point, px, size,
+    AppContext as _, AsyncApp, Bounds, Pixels, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use kasane_engine::{converter::Suggestion, session::Panel};
 use objc2::rc::Retained;
@@ -90,6 +90,7 @@ impl PanelWindow {
         let main_thread =
             MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("メインスレッドではない"))?;
         window.setHidesOnDeactivate(false);
+        native::remove_title_bar(&window);
         native::refuse_keyboard_focus(&window)?;
         let this = Self {
             app,
@@ -113,7 +114,10 @@ impl PanelWindow {
             }],
             selected: None,
         };
-        if self.update(&sample, CandidateSize::default()).is_some() {
+        if self
+            .update(&sample, CandidateSize::default(), Pixels::MAX)
+            .is_some()
+        {
             self.draw();
         }
     }
@@ -124,9 +128,6 @@ impl PanelWindow {
             self.app
                 .update(|cx| theme::refresh(cx.window_appearance(), cx));
         }
-        let Some(layout) = self.update(panel, size) else {
-            return;
-        };
         let screens: Vec<Screen> = NSScreen::screens(self.main_thread)
             .iter()
             .map(|screen| Screen {
@@ -134,10 +135,14 @@ impl PanelWindow {
                 visible: screen.visibleFrame(),
             })
             .collect();
+        let area = area(&line, &screens);
+        let Some(layout) = self.update(panel, size, max_height(&line, area)) else {
+            return;
+        };
         self.window
             .setLevel(NSPopUpMenuWindowLevel.max(level.saturating_add(1)));
         self.window
-            .setFrame_display(place(line, &layout, &screens), false);
+            .setFrame_display(place(&line, &layout, area), false);
         // 描画の前に表示すると、前回の内容が一瞬見える。
         self.draw();
         // VoiceOver のカーソルは、表示したウィンドウに移り、選択の変化に追従しない。ウィンドウを
@@ -165,11 +170,12 @@ impl PanelWindow {
     }
 
     /// 内容を置き換え、内容に合う寸法を返す。
-    fn update(&self, panel: &Panel, size: CandidateSize) -> Option<Layout> {
+    fn update(&self, panel: &Panel, size: CandidateSize, max_height: Pixels) -> Option<Layout> {
         self.app
             .update(|cx| {
-                self.handle
-                    .update(cx, |view, window, cx| view.show(panel, size, window, cx))
+                self.handle.update(cx, |view, window, cx| {
+                    view.show(panel, size, max_height, window, cx)
+                })
             })
             .inspect_err(|error| log::error!("候補ウィンドウを更新できない: {error:#}"))
             .ok()
@@ -190,19 +196,14 @@ impl PanelWindow {
     }
 }
 
-/// ウィンドウの範囲を決める。
-///
-/// 横書きでは行の下に、縦書きでは行の左に置く。次の行がある側である。画面に収まらない場合は、
-/// 行の反対側に置く。
-fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
-    let size = NSSize::new(layout.size.width.to_f64(), layout.size.height.to_f64());
-    let NSRect {
-        origin,
-        size: line_size,
-    } = line.rect;
-    let (right, top) = (origin.x + line_size.width, origin.y + line_size.height);
+/// ウィンドウを置ける範囲の、左下と右上の位置。
+type Area = (NSPoint, NSPoint);
+
+/// 行がある画面のうち、ウィンドウを置ける範囲を返す。
+fn area(line: &Line, screens: &[Screen]) -> Area {
+    let origin = line.rect.origin;
     // 行は、Dock やメニューバーの横にあることもある。
-    let area = screens
+    let visible = screens
         .iter()
         .find(|screen| {
             let NSRect { origin: min, size } = screen.frame;
@@ -210,7 +211,7 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
                 && (min.y..min.y + size.height).contains(&origin.y)
         })
         .map(|screen| screen.visible);
-    let (min, max) = area.map_or(
+    visible.map_or(
         (
             NSPoint::new(f64::MIN, f64::MIN),
             NSPoint::new(f64::MAX, f64::MAX),
@@ -219,7 +220,32 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
             let max = NSPoint::new(origin.x + size.width, origin.y + size.height);
             (origin, max)
         },
-    );
+    )
+}
+
+/// 行に重ならずに置ける、ウィンドウの高さの上限を返す。横書きでは、行の下と上の広い側を使う。
+fn max_height(line: &Line, (min, max): Area) -> Pixels {
+    let height = if line.is_vertical {
+        max.y - min.y
+    } else {
+        let bottom = line.rect.origin.y;
+        let top = bottom + line.rect.size.height;
+        (bottom - min.y).max(max.y - top) - LINE_GAP
+    };
+    height.into()
+}
+
+/// ウィンドウの範囲を決める。
+///
+/// 横書きでは行の下に、縦書きでは行の左に置く。次の行がある側である。画面に収まらない場合は、
+/// 行の反対側に置く。
+fn place(line: &Line, layout: &Layout, (min, max): Area) -> NSRect {
+    let size = NSSize::new(layout.size.width.to_f64(), layout.size.height.to_f64());
+    let NSRect {
+        origin,
+        size: line_size,
+    } = line.rect;
+    let (right, top) = (origin.x + line_size.width, origin.y + line_size.height);
     let position = if line.is_vertical {
         let x = if origin.x - LINE_GAP - size.width >= min.x {
             origin.x - LINE_GAP - size.width
@@ -274,8 +300,22 @@ mod tests {
             rect: NSRect::new(NSPoint::new(x, y), NSSize::new(1., 20.)),
             is_vertical: false,
         };
-        let frame = place(line, &LAYOUT, &[SCREEN]);
+        let frame = place(&line, &LAYOUT, area(&line, &[SCREEN]));
         (frame.origin.x, frame.origin.y)
+    }
+
+    #[test]
+    fn uses_the_larger_side_of_the_line() {
+        let height = |y, is_vertical| {
+            let line = Line {
+                rect: NSRect::new(NSPoint::new(300., y), NSSize::new(1., 20.)),
+                is_vertical,
+            };
+            max_height(&line, area(&line, &[SCREEN]))
+        };
+        assert_eq!(height(500., false), px(416.));
+        assert_eq!(height(300., false), px(456.));
+        assert_eq!(height(300., true), px(700.));
     }
 
     #[test]
@@ -306,7 +346,7 @@ mod tests {
                 rect: NSRect::new(NSPoint::new(x, y), NSSize::new(20., 1.)),
                 is_vertical: true,
             };
-            let frame = place(line, &LAYOUT, &[SCREEN]);
+            let frame = place(&line, &LAYOUT, area(&line, &[SCREEN]));
             (frame.origin.x, frame.origin.y)
         };
         assert_eq!(origin(500., 400.), (296., 301.));

@@ -9,7 +9,7 @@ use objc2::{
     runtime::{AnyObject, Bool, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSPanel, NSView, NSWindow};
+use objc2_app_kit::{NSPanel, NSView, NSWindow, NSWindowStyleMask};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// GPUI が描画するビューを返す。
@@ -31,6 +31,14 @@ pub fn view(window: &gpui::Window) -> anyhow::Result<Retained<NSView>> {
     // 所有するメインスレッドで動く。
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     Ok(view.retain())
+}
+
+/// GPUI のパネルから、表示していないタイトルバーを除く。
+///
+/// macOS は、タイトルバーを持つウィンドウの角を切り取る。角の丸みは macOS の版で異なるため、
+/// パネルが描く枠線が角で途切れる。
+pub fn remove_title_bar(window: &NSWindow) {
+    window.setStyleMask(window.styleMask() - NSWindowStyleMask::Titled);
 }
 
 /// GPUI のパネルが、キーボードの操作の対象になることを拒む。プロセスのすべてのパネルに適用する。

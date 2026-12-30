@@ -83,7 +83,7 @@ type ActionHandler = Rc<dyn Fn(Action, &mut App)>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// すべてのページが収まる大きさ。ページを移動するボタンを続けてクリックできるように、
-    /// ページを移動しても変えない。
+    /// ページを移動しても変えない。高さは、指定した上限を超えない。
     pub size: Size<Pixels>,
     /// ウィンドウの左端から、候補の文字までの距離。
     pub text_inset: Pixels,
@@ -106,7 +106,7 @@ pub struct CandidatePanel {
     rows: Vec<Row>,
     /// 候補の総数。
     count: usize,
-    /// 選択している候補の位置と、候補の総数。1 ページに収まる場合は表示しない。
+    /// 選択している候補の位置と、候補の総数。すべての候補を表示する場合は `None` になる。
     position: Option<SharedString>,
     /// 直前の操作の結果。
     notice: Option<&'static str>,
@@ -152,17 +152,44 @@ impl CandidatePanel {
         &mut self,
         panel: &Panel,
         size: CandidateSize,
+        max_height: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Layout {
-        self.rows = rows(panel, page(panel));
         self.count = count(panel);
-        self.position = position(panel);
         self.notice = notice(panel);
         self.metrics = Metrics::new(size);
+        let row_count = self.row_count(max_height);
+        self.position = position(panel, row_count);
+        self.rows = rows(panel, visible(panel, row_count));
         self.scrolled = px(0.);
         cx.notify();
-        self.layout(&rows(panel, 0..self.count), window)
+        self.layout(&rows(panel, 0..self.count), row_count, window)
+    }
+
+    /// 1 ページに表示する行の数を返す。画面が低く、`max_height` に 1 ページのすべての行が
+    /// 収まらない場合は、行を減らす。
+    fn row_count(&self, max_height: Pixels) -> usize {
+        let count = self.count.min(PAGE_SIZE);
+        let row_height = self.metrics.row_height;
+        let fits = |rows: usize, footer| row_height * rows + footer + frame() <= max_height;
+        let footer = if self.has_pages() || self.notice.is_some() {
+            FOOTER_HEIGHT
+        } else {
+            px(0.)
+        };
+        if fits(count, footer) {
+            return count;
+        }
+        // 表示しない行があることを、件数で示す。
+        (1..count)
+            .rev()
+            .find(|&rows| fits(rows, FOOTER_HEIGHT))
+            .unwrap_or(1)
+    }
+
+    const fn has_pages(&self) -> bool {
+        self.count > PAGE_SIZE
     }
 
     /// 行が収まるウィンドウの幅を返す。
@@ -191,21 +218,20 @@ impl CandidatePanel {
         let notice = self.notice.map_or(px(0.), |notice| {
             ROW_PADDING * 2. + text_width(&notice.into(), metrics.note_font_size, window)
         });
-        ((width + ROW_PADDING * 2.).max(notice + pager) + (PADDING + BORDER_WIDTH) * 2.)
+        ((width + ROW_PADDING * 2.).max(notice + pager) + frame())
             .ceil()
             .clamp(MIN_WIDTH, MAX_WIDTH)
     }
 
     /// すべてのページの行から、寸法を求める。
-    fn layout(&self, rows: &[Row], window: &Window) -> Layout {
+    fn layout(&self, rows: &[Row], row_count: usize, window: &Window) -> Layout {
         let metrics = self.metrics;
-        let frame = (PADDING + BORDER_WIDTH) * 2.;
         let footer = if self.position.is_some() || self.notice.is_some() {
             FOOTER_HEIGHT
         } else {
             px(0.)
         };
-        let height = metrics.row_height * self.count.min(PAGE_SIZE) + footer + frame;
+        let height = metrics.row_height * row_count + footer + frame();
         let is_numbered = self.rows.iter().any(|row| row.number.is_some());
         let number = if is_numbered {
             metrics.number_width
@@ -223,7 +249,7 @@ impl CandidatePanel {
     /// トラックパッドの 1 回の操作では、1 ページだけ移動する。指を離した後も慣性で続く
     /// スクロールが、目的のページを通り過ぎないためである。
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.position.is_none() {
+        if !self.has_pages() {
             return;
         }
         let is_trackpad = matches!(event.delta, ScrollDelta::Pixels(_));
@@ -314,9 +340,13 @@ impl CandidatePanel {
                 this.child(div().flex_1().px(ROW_PADDING).child(notice))
             })
             .when_some(self.position.clone(), |this, position| {
-                this.child(self.page_button("前のページ", "‹", Action::PreviousPage, theme))
-                    .child(position)
-                    .child(self.page_button("次のページ", "›", Action::NextPage, theme))
+                if self.has_pages() {
+                    this.child(self.page_button("前のページ", "‹", Action::PreviousPage, theme))
+                        .child(position)
+                        .child(self.page_button("次のページ", "›", Action::NextPage, theme))
+                } else {
+                    this.child(div().px(ROW_PADDING).child(position))
+                }
             })
     }
 
@@ -394,6 +424,11 @@ impl Render for CandidatePanel {
     }
 }
 
+/// 枠と余白が占める、上下または左右の合計を返す。
+fn frame() -> Pixels {
+    (PADDING + BORDER_WIDTH) * 2.
+}
+
 /// 補足の文字の要素を作る。
 fn note(color: Hsla, metrics: Metrics) -> Div {
     div()
@@ -430,6 +465,17 @@ fn page(panel: &Panel) -> Range<usize> {
         }
         Panel::Suggestions { .. } => 0..count,
     }
+}
+
+/// 現在のページのうち、表示する候補の添字の範囲を返す。選択している候補を必ず含める。
+fn visible(panel: &Panel, row_count: usize) -> Range<usize> {
+    let page = page(panel);
+    let selected = match panel {
+        Panel::Candidates { selected, .. } => *selected,
+        Panel::Suggestions { selected, .. } => selected.unwrap_or(page.start),
+    };
+    let start = page.start.max((selected + 1).saturating_sub(row_count));
+    start..(start + row_count).min(page.end)
 }
 
 /// `range` にある候補の行を作る。
@@ -473,13 +519,15 @@ const fn count(panel: &Panel) -> usize {
     }
 }
 
-fn position(panel: &Panel) -> Option<SharedString> {
-    match panel {
-        Panel::Candidates {
-            items, selected, ..
-        } if items.len() > PAGE_SIZE => Some(position_text(selected + 1, items.len())),
-        _ => None,
-    }
+/// 選択している候補の位置を表す文を返す。`row_count` の行にすべての候補が収まる場合は `None` を
+/// 返す。
+fn position(panel: &Panel, row_count: usize) -> Option<SharedString> {
+    let count = count(panel);
+    let selected = match panel {
+        Panel::Candidates { selected, .. } => *selected,
+        Panel::Suggestions { selected, .. } => selected.unwrap_or(0),
+    };
+    (count > row_count).then(|| position_text(selected + 1, count))
 }
 
 /// 直前の操作の結果を説明する文を返す。
@@ -534,7 +582,7 @@ mod tests {
         };
         assert_eq!(notes(suggestions(None)), [true, false]);
         assert_eq!(notes(suggestions(Some(1))), [false, false]);
-        assert_eq!(position(&suggestions(None)), None);
+        assert_eq!(position(&suggestions(None), PAGE_SIZE), None);
     }
 
     fn candidates(count: usize, selected: usize) -> Panel {
@@ -586,7 +634,8 @@ mod tests {
             ]
             .map(|panel| {
                 view.update_in(cx, |view, window, cx| {
-                    view.show(&panel, CandidateSize::Small, window, cx).size
+                    view.show(&panel, CandidateSize::Small, Pixels::MAX, window, cx)
+                        .size
                 })
             });
             assert!(after.width >= before.width);
@@ -603,7 +652,7 @@ mod tests {
             cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
         let mut height = |count, size| {
             view.update_in(cx, |view, window, cx| {
-                view.show(&candidates(count, 0), size, window, cx)
+                view.show(&candidates(count, 0), size, Pixels::MAX, window, cx)
                     .size
                     .height
             })
@@ -612,6 +661,40 @@ mod tests {
         let many = height(9, CandidateSize::Medium);
         assert!(few < many);
         assert!(many < height(9, CandidateSize::Large));
+    }
+
+    #[test]
+    fn keeps_the_selected_candidate_visible() {
+        let visible = |count, selected| visible(&candidates(count, selected), 4);
+        assert_eq!(visible(20, 0), 0..4);
+        assert_eq!(visible(20, 3), 0..4);
+        assert_eq!(visible(20, 4), 1..5);
+        assert_eq!(visible(20, 8), 5..9);
+        // 次のページの行を混ぜない。
+        assert_eq!(visible(20, 9), 9..13);
+        assert_eq!(visible(20, 19), 18..20);
+        assert_eq!(visible(2, 1), 0..2);
+    }
+
+    #[gpui::test]
+    fn shows_fewer_rows_on_a_short_screen(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
+        let mut show = |count, max_height| {
+            view.update_in(cx, |view, window, cx| {
+                let panel = candidates(count, 8);
+                let layout = view.show(&panel, CandidateSize::Medium, max_height, window, cx);
+                assert!(view.rows.iter().any(|row| row.is_selected));
+                (layout.size.height, view.rows.len(), view.position.is_some())
+            })
+        };
+        // 9 行の高さは、件数の行がない場合に 262、ある場合に 286 である。
+        assert_eq!(show(9, px(262.)), (px(262.), 9, false));
+        assert_eq!(show(9, px(261.)), (px(258.), 8, true));
+        assert_eq!(show(20, px(286.)), (px(286.), 9, true));
+        assert_eq!(show(20, px(200.)), (px(174.), 5, true));
+        assert_eq!(show(20, px(10.)), (px(62.), 1, true));
     }
 
     #[gpui::test]
@@ -636,7 +719,13 @@ mod tests {
         };
         let [first, second, last] = [0, 9, 19].map(|selected| {
             view.update_in(cx, |view, window, cx| {
-                view.show(&panel(selected), CandidateSize::Medium, window, cx)
+                view.show(
+                    &panel(selected),
+                    CandidateSize::Medium,
+                    Pixels::MAX,
+                    window,
+                    cx,
+                )
             })
         });
         assert_eq!(first, second);
@@ -655,7 +744,7 @@ mod tests {
                 offset: 0,
                 forgetting: None,
             };
-            let layout = view.show(&panel, CandidateSize::Large, window, cx);
+            let layout = view.show(&panel, CandidateSize::Large, Pixels::MAX, window, cx);
             let position = text_width(
                 &position_text(1_000, 1_000),
                 view.metrics.note_font_size,
@@ -682,7 +771,7 @@ mod tests {
         let show = |count, cx: &mut VisualTestContext| {
             view.update_in(cx, |view, window, cx| {
                 let panel = candidates(count, 0);
-                view.show(&panel, CandidateSize::Medium, window, cx);
+                view.show(&panel, CandidateSize::Medium, Pixels::MAX, window, cx);
             });
         };
         let scroll = |delta, touch_phase, cx: &mut VisualTestContext| {

@@ -7,6 +7,8 @@
     reason = "色は、赤・緑・青を 2 桁ずつ並べて書く"
 )]
 
+use std::borrow::Cow;
+
 use gpui::{
     App, Context, FontFeatures, Global, Hsla, Rgba, Subscription, Window, WindowAppearance, rgb,
 };
@@ -36,8 +38,10 @@ pub struct Theme {
     pub sidebar: Hsla,
     /// 候補ウィンドウの背景。
     pub floating: Hsla,
-    /// ボタンと入力欄の背景。
+    /// ボタンと選択肢の背景。
     pub control: Hsla,
+    /// 入力欄の背景。ボタンと見分けるため、面より沈んだ色か、面と同じ色にする。
+    pub field: Hsla,
     /// ポインタの下の項目の背景。
     pub hover: Hsla,
     /// 境界線。
@@ -98,7 +102,9 @@ impl Theme {
         } else {
             MAX_LUMINANCE_UNDER_LIGHT_KNOB
         };
-        let target = luminance(color).clamp(luminance(self.accent), max);
+        // 強調の色を続けて替えると、計算の誤差で、現在の相対輝度が上限をわずかに超える。
+        let min = luminance(self.accent).min(max);
+        let target = luminance(color).clamp(min, max);
         let accent = with_luminance(color, target);
         let on_accent_muted = if contrast(self.on_accent_muted, accent) < MIN_TEXT_CONTRAST {
             self.on_accent
@@ -111,6 +117,13 @@ impl Theme {
             focus_ring: with_luminance(color, luminance(self.focus_ring)),
             ..self
         }
+    }
+
+    /// 手前にないウィンドウの配色を返す。macOS の標準の部品と同じく、強調の色を灰色に替える。
+    #[must_use]
+    pub fn inactive(self) -> Self {
+        let gray = self.switch_off;
+        self.with_accent(gray)
     }
 
     /// 面と部品の境界と、補足の文字を見分けやすくする。
@@ -135,6 +148,7 @@ impl Theme {
             sidebar: color(0x161B1F),
             floating: color(0x252D34),
             control: color(0x34404A),
+            field: color(0x1B2126),
             hover: color(0x2F3942),
             border: color(0x3A4650),
             control_border: color(0x728290),
@@ -162,6 +176,7 @@ impl Theme {
             sidebar: color(0xECF0F2),
             floating: color(0xFFFFFF),
             control: color(0xE4EAEE),
+            field: color(0xFFFFFF),
             hover: color(0xEDF2F5),
             border: color(0xD5DDE3),
             control_border: color(0x7E8C97),
@@ -189,6 +204,17 @@ pub trait ActiveTheme {
 impl ActiveTheme for App {
     fn theme(&self) -> &Theme {
         self.global::<Theme>()
+    }
+}
+
+/// ウィンドウが手前にあるかどうかに合う配色を返す。
+#[must_use]
+pub fn for_window<'a>(window: &Window, cx: &'a App) -> Cow<'a, Theme> {
+    let theme = cx.theme();
+    if window.is_window_active() {
+        Cow::Borrowed(theme)
+    } else {
+        Cow::Owned(theme.clone().inactive())
     }
 }
 
@@ -305,6 +331,7 @@ mod tests {
                 std::iter::once(theme).chain(chosen)
             })
             .flat_map(|theme| [theme.clone(), theme.with_increased_contrast()])
+            .flat_map(|theme| [theme.clone(), theme.inactive()])
             .collect()
     }
 
@@ -330,6 +357,8 @@ mod tests {
                 (theme.text_muted, theme.surface),
                 (theme.text_muted, theme.sidebar),
                 (theme.text, theme.control),
+                (theme.text, theme.field),
+                (theme.text_muted, theme.field),
                 (theme.text, theme.selection),
                 (theme.on_accent, theme.accent),
                 (theme.on_accent_muted, theme.accent),
@@ -358,6 +387,7 @@ mod tests {
                 (theme.focus_ring, theme.background),
                 (theme.focus_ring, theme.surface),
                 (theme.focus_ring, theme.sidebar),
+                (theme.control_border, theme.field),
                 (theme.control_border, theme.surface),
                 (theme.control_border, theme.background),
             ] {

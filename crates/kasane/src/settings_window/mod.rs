@@ -13,9 +13,9 @@ mod word_list;
 use std::{io, time::Duration};
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, KeyDownEvent, Pixels, Render, Role,
-    ScrollHandle, SharedString, Size, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    img, point, prelude::*, px, relative, size, text,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels,
+    Render, Role, ScrollHandle, SharedString, Size, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, img, point, prelude::*, px, relative, size, text,
 };
 use kasane_engine::{
     composition::{Punctuation, Width},
@@ -44,8 +44,8 @@ use crate::{
     theme::{self, ActiveTheme as _, Theme},
     ui::{
         components::{
-            Button, Choice, caption, card, divider, icon, index_for_key, pointer_control,
-            radio_group, setting_row, switch,
+            Button, Choice, caption, card, divider, focus_ring, icon, index_for_key,
+            pointer_control, radio_group, setting_row, switch,
         },
         text_input::{Redo, Undo},
     },
@@ -460,7 +460,7 @@ impl SettingsWindow {
 
     fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
-        let (hover, focus_ring) = (theme.hover, theme.focus_ring);
+        let ring_color = theme.focus_ring;
         // システム設定と同じく、ウィンドウが手前にある間は、選択を強調する。
         let (selection, selected_text, selected_mark) = if window.is_window_active() {
             (theme.accent, theme.on_accent, theme.on_accent)
@@ -486,7 +486,7 @@ impl SettingsWindow {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus_visible(move |style| style.border_color(focus_ring))
+                    .focus_visible(move |style| focus_ring(style, ring_color))
                     .flex()
                     .flex_col()
                     .gap_0p5()
@@ -513,7 +513,7 @@ impl SettingsWindow {
                                         .text_color(selected_text)
                                         .aria_active_descendant()
                                 } else {
-                                    this.hover(move |style| style.bg(hover))
+                                    this
                                 }
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -540,20 +540,20 @@ impl SettingsWindow {
             )
     }
 
-    fn general(&self, cx: &Context<Self>) -> Div {
+    fn general(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         div()
             .flex()
             .flex_col()
             .gap_4()
             .children(
                 self.guide
-                    .map(|guide| input_source_guide::guide_card(guide.stage, cx.theme(), cx)),
+                    .map(|guide| input_source_guide::guide_card(guide.stage, theme, cx)),
             )
-            .child(self.input(cx))
+            .child(self.input(theme, cx))
     }
 
-    fn input(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn input(&self, theme: &Theme, cx: &Context<Self>) -> Div {
         let input = self.preferences.input;
         card(theme)
             .child(setting_row(
@@ -644,8 +644,8 @@ impl SettingsWindow {
             ))
     }
 
-    fn language_model(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn language_model(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         let preferences = self.preferences;
         div()
             .flex()
@@ -698,8 +698,8 @@ impl SettingsWindow {
             )))
     }
 
-    fn text_style(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn text_style(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         let style = self.preferences.input.text_style;
         let width = |label, value, set: fn(&mut Preferences, Width)| {
             radio_group(
@@ -779,8 +779,8 @@ impl SettingsWindow {
             ))
     }
 
-    fn learning(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn learning(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         div()
             .flex()
             .flex_col()
@@ -844,11 +844,11 @@ impl Render for SettingsWindow {
         let theme = cx.theme();
         let (can_undo, can_redo) = self.can_undo_and_redo(cx);
         let content = match self.section {
-            Section::General => self.general(cx).into_any_element(),
-            Section::LanguageModel => self.language_model(cx).into_any_element(),
-            Section::TextStyle => self.text_style(cx).into_any_element(),
+            Section::General => self.general(window, cx).into_any_element(),
+            Section::LanguageModel => self.language_model(window, cx).into_any_element(),
+            Section::TextStyle => self.text_style(window, cx).into_any_element(),
             Section::Words => self.words.clone().into_any_element(),
-            Section::History => self.learning(cx).into_any_element(),
+            Section::History => self.learning(window, cx).into_any_element(),
             Section::About => Self::about(cx).into_any_element(),
         };
         // 一覧がある分類では、一覧だけをスクロールする。
@@ -890,6 +890,7 @@ impl Render for SettingsWindow {
                             .h(TITLE_BAR_HEIGHT)
                             .px_6()
                             .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(text!(self.section.title())),
                     )
                     .children(

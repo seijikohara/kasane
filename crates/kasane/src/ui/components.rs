@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::{
     assets::Icon,
-    theme::{ActiveTheme as _, Theme},
+    theme::{self, ActiveTheme as _, Theme},
 };
 
 /// ボタンと入力欄の高さ。
@@ -34,6 +34,8 @@ const DISABLED_OPACITY: f32 = 0.5;
 
 /// 吹き出しの幅の上限。
 const MAX_TOOLTIP_WIDTH: Pixels = px(360.);
+/// ポインタと吹き出しの間隔。吹き出しが、対象の行を隠さないようにする。
+const TOOLTIP_OFFSET: Pixels = px(18.);
 /// 吹き出しの行の数の上限。
 const MAX_TOOLTIP_LINES: usize = 12;
 
@@ -219,8 +221,8 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = &*theme::for_window(window, cx);
         let text_color = self.tint.unwrap_or(match self.role {
             ButtonRole::Destructive => theme.critical,
             ButtonRole::Primary => theme.on_accent,
@@ -292,18 +294,20 @@ impl Tooltip {
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        caption(theme)
-            .max_w(MAX_TOOLTIP_WIDTH)
-            .px_2()
-            .py_1()
-            .rounded(CONTROL_RADIUS)
-            .bg(theme.floating)
-            .border_1()
-            .border_color(theme.border)
-            .shadow_md()
-            .text_color(theme.text)
-            .line_clamp(MAX_TOOLTIP_LINES)
-            .child(self.text.clone())
+        div().pt(TOOLTIP_OFFSET).child(
+            caption(theme)
+                .max_w(MAX_TOOLTIP_WIDTH)
+                .px_2()
+                .py_1()
+                .rounded(CONTROL_RADIUS)
+                .bg(theme.floating)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_md()
+                .text_color(theme.text)
+                .line_clamp(MAX_TOOLTIP_LINES)
+                .child(self.text.clone()),
+        )
     }
 }
 
@@ -379,7 +383,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         option_label,
         is_enabled,
     } = choice;
-    let (accent, hover, ring_color) = (theme.accent, theme.hover, theme.focus_ring);
+    let (accent, ring_color) = (theme.accent, theme.focus_ring);
     div()
         .id(label)
         .role(Role::RadioGroup)
@@ -434,10 +438,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
                     }
                 })
                 .when(is_enabled, |this| {
-                    this.when(!is_selected, |this| {
-                        this.hover(move |style| style.bg(hover))
-                    })
-                    .on_click(move |_, _, cx| on_select(option, cx))
+                    this.on_click(move |_, _, cx| on_select(option, cx))
                 })
                 .child(label)
         }))

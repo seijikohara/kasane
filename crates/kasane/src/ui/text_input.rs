@@ -772,7 +772,7 @@ impl Render for TextInput {
             .h(CONTROL_HEIGHT)
             .px_2()
             .rounded(px(6.))
-            .bg(theme.control)
+            .bg(theme.field)
             .border_1()
             .border_color(border)
             .focus(move |style| focus_ring(style, ring_color))

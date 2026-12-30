@@ -39,6 +39,7 @@ async fn closes_a_panel(cx: &mut AsyncApp) {
         .unwrap()
         .unwrap();
     let window = view.window().unwrap();
+    native::remove_title_bar(&window);
     native::refuse_keyboard_focus(&window).unwrap();
     assert!(!window.canBecomeKeyWindow());
     assert!(!window.canBecomeMainWindow());

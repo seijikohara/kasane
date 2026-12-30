@@ -101,7 +101,7 @@ pub(super) fn footer(
             // 長い単語の削除でも、行の高さを変えない。
             Some(notice) if is_removal => notice.text(theme).flex_1().truncate(),
             Some(notice) => notice.text(theme).flex_1(),
-            None => caption(theme).child(format!("{count} 件")),
+            None => caption(theme).child(text!(format!("{count} 件"))),
         })
         .when(is_removal, |this| {
             this.child(

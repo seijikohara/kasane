@@ -165,6 +165,13 @@ const fn title(stage: Stage) -> &'static str {
     }
 }
 
+/// 案内の題名を作る。
+fn heading(stage: Stage) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text!(title(stage)))
+}
+
 /// 設定画面に表示する案内を作る。
 pub(super) fn guide_card(stage: Stage, theme: &Theme, cx: &Context<SettingsWindow>) -> Div {
     let names = Names::for_system();
@@ -184,7 +191,7 @@ pub(super) fn guide_card(stage: Stage, theme: &Theme, cx: &Context<SettingsWindo
             );
             card.child(
                 div()
-                    .child(text!(title(stage)))
+                    .child(heading(stage))
                     .child(caption(theme).child(text!(permission))),
             )
             .child(
@@ -213,7 +220,7 @@ pub(super) fn guide_card(stage: Stage, theme: &Theme, cx: &Context<SettingsWindo
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(text!(title(stage)))
+                    .child(heading(stage))
                     .child(caption(theme).child(text!(names.next_step()))),
             )
             .child(
@@ -282,11 +289,7 @@ impl Render for GuidePanel {
                     .flex_col()
                     .justify_center()
                     .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(text!(title(self.stage))),
-                    )
+                    .child(heading(self.stage))
                     .children(
                         lines
                             .into_iter()
@@ -410,6 +413,7 @@ fn show(panel: WindowHandle<GuidePanel>, cx: &mut AsyncApp) -> anyhow::Result<()
     let window = view.window().context("ビューがウィンドウにない")?;
     // パネルを表示する間、手前のアプリはシステム設定である。
     window.setHidesOnDeactivate(false);
+    native::remove_title_bar(&window);
     native::refuse_keyboard_focus(&window)?;
     if let Some(screen) = NSScreen::mainScreen(main_thread) {
         let (visible, frame) = (screen.visibleFrame(), window.frame());

@@ -136,6 +136,7 @@ pub fn run() -> anyhow::Result<()> {
         Storage::for_user().ok_or_else(|| anyhow::anyhow!("ホームディレクトリが不明である"))?;
     let main_thread =
         MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("メインスレッドではない"))?;
+    actions::disable_automatic_full_screen_item();
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {

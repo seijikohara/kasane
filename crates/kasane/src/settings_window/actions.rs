@@ -8,7 +8,7 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use objc2::sel;
 use objc2_app_kit::NSApplication;
-use objc2_foundation::{MainThreadMarker, NSString};
+use objc2_foundation::{MainThreadMarker, NSString, NSUserDefaults, ns_string};
 
 use crate::ui::text_input;
 
@@ -56,6 +56,15 @@ actions!(
         Find,
     ]
 );
+
+/// macOS が、フルスクリーンの項目をメニューに加えることを防ぐ。アプリを起動する前に呼び出す。
+///
+/// GPUI はメニューに delegate を設定する。delegate があるメニューには、同じ働きの項目が
+/// ある場合も、macOS が項目を加える。
+pub(super) fn disable_automatic_full_screen_item() {
+    NSUserDefaults::standardUserDefaults()
+        .setBool_forKey(false, ns_string!("NSFullScreenMenuItemEverywhere"));
+}
 
 /// コマンド、キーの割り当て、メニューを登録する。
 pub(super) fn init(cx: &mut App) {
@@ -121,8 +130,7 @@ pub(super) fn init(cx: &mut App) {
 ///
 /// - ウインドウのメニューに、macOS がウィンドウの一覧と配置の項目を加える。
 /// - ヘルプのメニューに、macOS が検索の入力欄を加える。
-/// - フルスクリーンの項目がない場合は、macOS が項目を加える。独自の項目と重複しないように、
-///   標準のメソッドを割り当てる。項目の名前も、表示の状態に合わせて macOS が変える。
+/// - フルスクリーンの項目の名前を、表示の状態に合わせて macOS が変える。
 ///
 /// GPUI は、英語の名前のウインドウのメニューだけを伝える。
 fn assign_system_menus(main_thread: MainThreadMarker) {

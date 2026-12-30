@@ -1,4 +1,4 @@
-//! スクリーンリーダーへの通知。
+//! スクリーンリーダーへの通知と、macOS のアクセシビリティの設定。
 
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
@@ -8,7 +8,15 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSDictionary, NSNumber, NSString};
 
-/// 文の読み上げを依頼する。
+/// 読み上げの依頼が、スクリーンリーダーに届くかどうかを返す。
+///
+/// VoiceOver は、手前のアプリの依頼だけを読み上げる。
+#[must_use]
+pub fn can_announce(main_thread: MainThreadMarker) -> bool {
+    NSApplication::sharedApplication(main_thread).isActive()
+}
+
+/// 文の読み上げを依頼する。[`can_announce`] が `false` の間は届かない。
 ///
 /// キーボードの操作の対象ではない部分が変わった時に使う。GPUI は、内容の変化を通知する方法を
 /// 持たない。
@@ -43,4 +51,10 @@ pub fn is_voice_over_enabled() -> bool {
 #[must_use]
 pub fn increases_contrast() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+}
+
+/// macOS の「視差効果を減らす」が有効かどうかを返す。
+#[must_use]
+pub fn reduces_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }

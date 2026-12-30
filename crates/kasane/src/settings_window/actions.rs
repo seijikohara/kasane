@@ -6,11 +6,22 @@
 )]
 
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use objc2::sel;
+use objc2_app_kit::NSApplication;
+use objc2_foundation::{MainThreadMarker, NSString, NSUserDefaults, ns_string};
 
 use crate::ui::text_input;
 
 /// 設定画面のキーの割り当てが有効な範囲。
 pub(super) const WINDOW_CONTEXT: &str = "Settings";
+
+/// ユーザーガイドの場所。
+const GUIDE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/guide.md");
+
+const VIEW_MENU: &str = "表示";
+const FULL_SCREEN_ITEM: &str = "フルスクリーンにする";
+const WINDOW_MENU: &str = "ウインドウ";
+const HELP_MENU: &str = "ヘルプ";
 
 actions!(
     settings,
@@ -29,6 +40,12 @@ actions!(
         CloseWindow,
         /// ウィンドウを Dock に入れる。
         Minimize,
+        /// ウィンドウの大きさを、画面に合う大きさと元の大きさの間で切り替える。
+        Zoom,
+        /// フルスクリーンの表示を切り替える。
+        ToggleFullScreen,
+        /// ユーザーガイドを開く。
+        OpenGuide,
         /// 次の部品を、キーボードの操作の対象にする。
         FocusNextControl,
         /// 前の部品を、キーボードの操作の対象にする。
@@ -40,6 +57,15 @@ actions!(
     ]
 );
 
+/// macOS が、フルスクリーンの項目をメニューに加えることを防ぐ。アプリを起動する前に呼び出す。
+///
+/// GPUI で作ったメニューには、同じ働きの項目がある場合も macOS が項目を加え、同じ名前の項目が
+/// 2 つ並ぶ。
+pub(super) fn disable_automatic_full_screen_item() {
+    NSUserDefaults::standardUserDefaults()
+        .setBool_forKey(false, ns_string!("NSFullScreenMenuItemEverywhere"));
+}
+
 /// コマンド、キーの割り当て、メニューを登録する。
 pub(super) fn init(cx: &mut App) {
     text_input::init(cx);
@@ -48,6 +74,7 @@ pub(super) fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &OpenGuide, cx| cx.open_url(GUIDE));
 
     let window = Some(WINDOW_CONTEXT);
     cx.bind_keys([
@@ -56,6 +83,7 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, window),
         KeyBinding::new("tab", FocusNextControl, window),
         KeyBinding::new("shift-tab", FocusPreviousControl, window),
         KeyBinding::new("escape", Cancel, window),
@@ -84,10 +112,46 @@ pub(super) fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("検索", Find),
         ]),
-        Menu::new("ウインドウ").items([
+        Menu::new(VIEW_MENU).items([MenuItem::action(FULL_SCREEN_ITEM, ToggleFullScreen)]),
+        Menu::new(WINDOW_MENU).items([
             MenuItem::action("しまう", Minimize),
+            MenuItem::action("拡大/縮小", Zoom),
             MenuItem::separator(),
             MenuItem::action("閉じる", CloseWindow),
         ]),
+        Menu::new(HELP_MENU).items([MenuItem::action("Kasane ユーザーガイド", OpenGuide)]),
     ]);
+    if let Some(main_thread) = MainThreadMarker::new() {
+        assign_system_menus(main_thread);
+    }
+}
+
+/// 標準の役割を持つメニューと項目を、macOS に伝える。
+///
+/// - ウインドウのメニューに、macOS がウィンドウの一覧と配置の項目を加える。
+/// - ヘルプのメニューに、macOS が検索の入力欄を加える。
+/// - フルスクリーンの項目の名前を、表示の状態に合わせて macOS が変える。
+///
+/// GPUI は、英語の名前のウインドウのメニューだけを伝える。
+fn assign_system_menus(main_thread: MainThreadMarker) {
+    let application = NSApplication::sharedApplication(main_thread);
+    let Some(menu) = application.mainMenu() else {
+        return;
+    };
+    let submenu = |title: &str| {
+        menu.itemWithTitle(&NSString::from_str(title))
+            .and_then(|item| item.submenu())
+    };
+    application.setWindowsMenu(submenu(WINDOW_MENU).as_deref());
+    application.setHelpMenu(submenu(HELP_MENU).as_deref());
+    if let Some(item) = submenu(VIEW_MENU)
+        .and_then(|menu| menu.itemWithTitle(&NSString::from_str(FULL_SCREEN_ITEM)))
+    {
+        // SAFETY: `toggleFullScreen:` は、送信元の項目だけを引数に取る。対象を指定しないため、
+        // macOS が手前のウィンドウに送る。
+        unsafe {
+            item.setTarget(None);
+            item.setAction(Some(sel!(toggleFullScreen:)));
+        }
+    }
 }

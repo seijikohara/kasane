@@ -46,8 +46,13 @@ objc2-app-kit = { workspace = true, features = ["NSGraphicsContext"] }
 tempfile.workspace = true
 
 # 画面と GPU を使い、メインスレッドで動く。明示して実行する:
-#   cargo test --release --package kasane --test input_method
+#   cargo test --release --package kasane --test input_method --test panel_window
 [[test]]
 name = "input_method"
+harness = false
+test = false
+
+[[test]]
+name = "panel_window"
 harness = false
 test = false

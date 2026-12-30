@@ -74,7 +74,9 @@ pub enum AutoCommit {
 }
 
 impl AutoCommit {
-    const fn threshold(self) -> Option<usize> {
+    /// 先頭の文節の変換が、何回続けて同じである時に確定するかを返す。
+    #[must_use]
+    pub const fn threshold(self) -> Option<usize> {
         match self {
             Self::Off => None,
             Self::Late => Some(16),

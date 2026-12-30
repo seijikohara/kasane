@@ -24,7 +24,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     assets::Icon,
-    theme::ActiveTheme as _,
+    theme,
     ui::components::{CONTROL_HEIGHT, focus_ring, icon},
 };
 
@@ -724,11 +724,12 @@ impl EntityInputHandler for TextInput {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.text_muted;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &*theme::for_window(window, cx);
+        let (muted, background) = (theme.text_muted, theme.field);
         let (border, ring_color) = if self.is_invalid {
-            (theme.critical, theme.critical)
+            let critical = theme.critical;
+            (critical, theme.focus_ring.map(|_| critical))
         } else {
             (theme.control_border, theme.focus_ring)
         };
@@ -772,10 +773,10 @@ impl Render for TextInput {
             .h(CONTROL_HEIGHT)
             .px_2()
             .rounded(px(6.))
-            .bg(theme.control)
+            .bg(background)
             .border_1()
             .border_color(border)
-            .focus(move |style| focus_ring(style, ring_color))
+            .focus(move |style| focus_ring(style, ring_color, background))
             .children(self.icon.map(|name| icon(name, muted)))
             .child(
                 div()
@@ -808,7 +809,8 @@ struct TextLinePrepaint {
     /// 文字列の範囲。欄に収まらない文字列では、見えない部分を含む。
     bounds: Bounds<Pixels>,
     scrolled: Pixels,
-    highlight: PaintQuad,
+    /// 選択範囲、または挿入位置。欄がキーボードの操作の対象ではない場合は `None` になる。
+    highlight: Option<PaintQuad>,
 }
 
 impl Element for TextLine {
@@ -845,12 +847,13 @@ impl Element for TextLine {
         window: &mut Window,
         cx: &mut App,
     ) -> TextLinePrepaint {
-        let theme = cx.theme();
-        let (placeholder_color, caret_color) = (theme.text_muted, theme.focus_ring);
+        let theme = theme::for_window(window, cx);
         let input = self.input.read(cx);
+        let is_focused = input.focus_handle.is_focused(window);
+        let caret_color = theme.focus_ring.filter(|_| is_focused);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            (input.placeholder.clone(), placeholder_color)
+            (input.placeholder.clone(), theme.text_muted)
         } else {
             (input.content.clone(), style.color)
         };
@@ -882,7 +885,7 @@ impl Element for TextLine {
             .shape_line(text, font_size, &runs, None);
 
         // 操作の対象ではない欄は、文字列の先頭を表示する。
-        let scrolled = if input.focus_handle.is_focused(window) {
+        let scrolled = if is_focused {
             scroll_to_caret(
                 line.x_for_index(input.cursor_offset()),
                 input.scrolled,
@@ -898,19 +901,21 @@ impl Element for TextLine {
         );
         let left = |index| bounds.left() + line.x_for_index(index);
         let selected = &input.selected_range;
-        let highlight = if selected.is_empty() {
-            let caret = Bounds::new(
-                point(left(input.cursor_offset()), bounds.top()),
-                size(CARET_WIDTH, bounds.size.height),
-            );
-            fill(caret, caret_color)
-        } else {
-            let selection = Bounds::from_corners(
-                point(left(selected.start), bounds.top()),
-                point(left(selected.end), bounds.bottom()),
-            );
-            fill(selection, caret_color.opacity(0.3))
-        };
+        let highlight = caret_color.map(|color| {
+            if selected.is_empty() {
+                let caret = Bounds::new(
+                    point(left(input.cursor_offset()), bounds.top()),
+                    size(CARET_WIDTH, bounds.size.height),
+                );
+                fill(caret, color)
+            } else {
+                let selection = Bounds::from_corners(
+                    point(left(selected.start), bounds.top()),
+                    point(left(selected.end), bounds.bottom()),
+                );
+                fill(selection, color.opacity(0.3))
+            }
+        });
         TextLinePrepaint {
             line,
             bounds,
@@ -936,8 +941,8 @@ impl Element for TextLine {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if focus_handle.is_focused(window) {
-            window.paint_quad(prepaint.highlight.clone());
+        if let Some(highlight) = prepaint.highlight.take() {
+            window.paint_quad(highlight);
         }
         let line = prepaint.line.clone();
         if let Err(error) = line.paint(

@@ -1,14 +1,15 @@
 //! 複数の画面が使う、状態を持たない部品。
 
 use gpui::{
-    AnyView, App, AppContext as _, BoxShadow, ClickEvent, Context, Div, ElementId, Hsla,
-    KeyDownEvent, Keystroke, MouseButton, Pixels, Role, SharedString, Stateful, StyleRefinement,
-    Toggled, Window, div, prelude::*, px, svg,
+    AnimationExt as _, AnyView, App, AppContext as _, BoxShadow, ClickEvent, Context, Div,
+    ElementId, Hsla, KeyDownEvent, Keystroke, MouseButton, Pixels, Role, SharedString,
+    SpringAnimation, SpringConfig, Stateful, StyleRefinement, Toggled, Window, div, prelude::*, px,
+    svg,
 };
 
 use crate::{
     assets::Icon,
-    theme::{ActiveTheme as _, Theme},
+    theme::{self, ActiveTheme as _, Theme},
 };
 
 /// ボタンと入力欄の高さ。
@@ -22,13 +23,21 @@ const FOCUS_RING_WIDTH: Pixels = px(2.);
 /// 切り替えスイッチの大きさ。
 const SWITCH_WIDTH: Pixels = px(34.);
 const SWITCH_HEIGHT: Pixels = px(20.);
-const SWITCH_INSET: Pixels = px(2.);
+const SWITCH_BORDER: Pixels = px(1.);
+/// 枠とつまみの間隔。
+const SWITCH_INSET: Pixels = px(1.);
+/// つまみの動き。行き過ぎずに、約 0.2 秒で止まる。
+const SWITCH_SPRING: SpringConfig = SpringConfig::new(900., 60., 1.);
 
 /// 使えない部品の濃さ。
 const DISABLED_OPACITY: f32 = 0.5;
 
 /// 吹き出しの幅の上限。
-const MAX_TOOLTIP_WIDTH: Pixels = px(280.);
+const MAX_TOOLTIP_WIDTH: Pixels = px(360.);
+/// ポインタと吹き出しの間隔。吹き出しが、対象の行を隠さないようにする。
+const TOOLTIP_OFFSET: Pixels = px(18.);
+/// 吹き出しの行の数の上限。
+const MAX_TOOLTIP_LINES: usize = 12;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -43,27 +52,39 @@ pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
 }
 
 /// キーボードの操作の対象であることを、部品の外側に描く線で示す。部品の色に近い線でも、周りの
-/// 面との違いで見分けられる。
+/// 面との違いで見分けられる。`color` が `None` の場合は描かない。
+///
+/// GPUI は、影を部品の内側にも塗る。内側を隠すため、部品の背景を `background` で必ず塗る。背景を
+/// 持たない部品では、部品を置く面の色を渡す。
 #[must_use]
-pub fn focus_ring(style: StyleRefinement, color: Hsla) -> StyleRefinement {
+pub fn focus_ring(
+    style: StyleRefinement,
+    color: Option<Hsla>,
+    background: Hsla,
+) -> StyleRefinement {
+    let Some(color) = color else {
+        return style;
+    };
     let mut ring = BoxShadow::new(px(0.), px(0.), color);
     ring.spread_radius = FOCUS_RING_WIDTH;
-    style.border_color(color).shadow(vec![ring])
+    style.bg(background).border_color(color).shadow(vec![ring])
 }
 
 /// クリック、Return キー、スペースキーに反応する部品を作る。
 ///
 /// すべての部品は、スクリーンリーダー用の名前と、キーボードの操作の対象を示す枠を持つ。
+/// `background` は、[`focus_ring`] に渡す背景の色である。
 pub fn control(
     id: impl Into<ElementId>,
     role: Role,
     label: impl Into<SharedString>,
     theme: &Theme,
+    background: Hsla,
 ) -> Stateful<Div> {
     let color = theme.focus_ring;
     pointer_control(id, role, label)
         .tab_index(0)
-        .focus_visible(move |style| focus_ring(style, color))
+        .focus_visible(move |style| focus_ring(style, color, background))
 }
 
 /// クリックだけに反応する部品を作る。キーボードの操作は、部品を含む群が受け取る。
@@ -212,8 +233,8 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = &*theme::for_window(window, cx);
         let text_color = self.tint.unwrap_or(match self.role {
             ButtonRole::Destructive => theme.critical,
             ButtonRole::Primary => theme.on_accent,
@@ -232,7 +253,12 @@ impl RenderOnce for Button {
         let base = if self.is_in_list {
             pointer_control(self.id, Role::Button, label)
         } else {
-            control(self.id, Role::Button, label, theme)
+            let background = if self.shows_label {
+                background
+            } else {
+                theme.surface
+            };
+            control(self.id, Role::Button, label, theme, background)
         };
         base.flex()
             .flex_none()
@@ -269,13 +295,15 @@ impl RenderOnce for Button {
     }
 }
 
-/// ポインタを重ねた時に、アイコンだけのボタンの名前を表示する吹き出し。
-struct Tooltip {
+/// ポインタを重ねた時に、文を表示する吹き出し。
+#[derive(Debug)]
+pub struct Tooltip {
     text: SharedString,
 }
 
 impl Tooltip {
-    fn view(text: SharedString, cx: &mut App) -> AnyView {
+    /// 吹き出しを作る。
+    pub fn view(text: SharedString, cx: &mut App) -> AnyView {
         cx.new(|_| Self { text }).into()
     }
 }
@@ -283,18 +311,20 @@ impl Tooltip {
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        caption(theme)
-            .max_w(MAX_TOOLTIP_WIDTH)
-            .px_2()
-            .py_1()
-            .rounded(CONTROL_RADIUS)
-            .bg(theme.floating)
-            .border_1()
-            .border_color(theme.border)
-            .shadow_md()
-            .text_color(theme.text)
-            .truncate()
-            .child(self.text.clone())
+        div().pt(TOOLTIP_OFFSET).child(
+            caption(theme)
+                .max_w(MAX_TOOLTIP_WIDTH)
+                .px_2()
+                .py_1()
+                .rounded(CONTROL_RADIUS)
+                .bg(theme.floating)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_md()
+                .text_color(theme.text)
+                .line_clamp(MAX_TOOLTIP_LINES)
+                .child(self.text.clone()),
+        )
     }
 }
 
@@ -305,13 +335,10 @@ pub fn switch(
     theme: &Theme,
     on_change: impl Fn(bool, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let knob = SWITCH_HEIGHT - SWITCH_INSET * 2.;
-    let left = if is_on {
-        SWITCH_WIDTH - SWITCH_INSET - knob
-    } else {
-        SWITCH_INSET
-    };
-    control(label, Role::Switch, label, theme)
+    let knob = SWITCH_HEIGHT - (SWITCH_BORDER + SWITCH_INSET) * 2.;
+    let on_position = SWITCH_WIDTH - SWITCH_BORDER * 2. - SWITCH_INSET - knob;
+    let (off_color, on_color, knob_color) = (theme.switch_off, theme.accent, theme.knob);
+    control(label, Role::Switch, label, theme, theme.surface)
         .aria_toggled(Toggled::from(is_on))
         .flex_none()
         .p(px(1.))
@@ -322,19 +349,24 @@ pub fn switch(
                 .w(SWITCH_WIDTH)
                 .h(SWITCH_HEIGHT)
                 .rounded_full()
-                .bg(if is_on {
-                    theme.accent
-                } else {
-                    theme.switch_off
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .top(SWITCH_INSET)
-                        .left(left)
-                        .size(knob)
-                        .rounded_full()
-                        .bg(theme.knob),
+                .border(SWITCH_BORDER)
+                .border_color(theme.outline)
+                .with_spring(
+                    "track",
+                    SpringAnimation::new(SWITCH_SPRING).to(is_on),
+                    move |track, phase| {
+                        track
+                            .bg(phase.interpolate_clamped(off_color, on_color))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(SWITCH_INSET)
+                                    .left(phase.interpolate_clamped(SWITCH_INSET, on_position))
+                                    .size(knob)
+                                    .rounded_full()
+                                    .bg(knob_color),
+                            )
+                    },
                 ),
         )
         .on_click(move |_, _, cx| on_change(!is_on, cx))
@@ -368,7 +400,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         option_label,
         is_enabled,
     } = choice;
-    let (accent, hover, ring_color) = (theme.accent, theme.hover, theme.focus_ring);
+    let (accent, ring_color, background) = (theme.accent, theme.focus_ring, theme.control);
     div()
         .id(label)
         .role(Role::RadioGroup)
@@ -385,14 +417,14 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         .p(px(1.))
         .gap_0p5()
         .rounded(px(8.))
-        .bg(theme.control)
+        .bg(background)
         .border_1()
         .border_color(theme.outline)
         .when(!is_enabled, |this| this.opacity(DISABLED_OPACITY))
         .when(is_enabled, |this| {
             let on_select = on_select.clone();
             this.tab_index(0)
-                .focus_visible(move |style| focus_ring(style, ring_color))
+                .focus_visible(move |style| focus_ring(style, ring_color, background))
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {
                     let index = options.iter().position(|&option| option == selected);
                     let next = index_for_key(&event.keystroke, index, options.len());
@@ -423,10 +455,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
                     }
                 })
                 .when(is_enabled, |this| {
-                    this.when(!is_selected, |this| {
-                        this.hover(move |style| style.bg(hover))
-                    })
-                    .on_click(move |_, _, cx| on_select(option, cx))
+                    this.on_click(move |_, _, cx| on_select(option, cx))
                 })
                 .child(label)
         }))
@@ -450,10 +479,11 @@ pub fn card(theme: &Theme) -> Div {
 #[must_use]
 pub fn setting_row(
     title: &'static str,
-    description: &'static str,
+    description: impl Into<SharedString>,
     control: Stateful<Div>,
     theme: &Theme,
 ) -> Div {
+    let description = description.into();
     div()
         .flex()
         .items_center()
@@ -465,7 +495,7 @@ pub fn setting_row(
                 .flex_1()
                 .min_w_0()
                 .child(title)
-                .child(caption(theme).child(description)),
+                .child(caption(theme).child(description.clone())),
         )
         .child(control.aria_description(description))
 }

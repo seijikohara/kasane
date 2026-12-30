@@ -40,6 +40,10 @@ jobs:
       - name: rust-toolchain.toml のツールチェーンを導入する
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Cargo は、依存の crate が読む環境変数を加えたことを検出しない。設定を変えた時は、
+          # 以前のビルドの結果を使わない。
+          key: ${{ hashFiles('.cargo/config.toml') }}
       # macOS の runner は待ち時間が長いため、テストとビルドを 1 つのジョブで行う。
       - name: テストを実行する
         run: cargo test --workspace --locked
@@ -54,6 +58,9 @@ jobs:
         run: script/fetch-assets
       - name: 言語モデルのテストを実行する
         run: cargo test --release --package kasane_neural --locked -- --ignored
+      # キー入力の応答時間の中央値が上限を超えた場合も失敗する。
+      - name: 画面を使う統合テストを実行する
+        run: cargo test --release --package kasane --test input_method --test panel_window --locked
       - name: アプリのバンドルを作成する
         env:
           KASANE_VERSION: ${{ inputs.version }}

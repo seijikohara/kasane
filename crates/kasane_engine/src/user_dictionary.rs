@@ -446,6 +446,11 @@ impl Difference {
             added: only_in(after, before),
         }
     }
+
+    /// 変更の後にだけある単語の、変更の後の位置を、小さい順に返す。
+    pub fn added_positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.added.iter().map(|&(index, _)| index)
+    }
 }
 
 impl Extend<UserWord> for UserDictionary {
@@ -509,6 +514,8 @@ impl FromStr for UserDictionary {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use super::*;
 
     #[test]
@@ -521,7 +528,7 @@ mod tests {
             );
         }
         let word = word.with_comment("青い").unwrap();
-        let dictionary: UserDictionary = [word.clone()].into_iter().collect();
+        let dictionary: UserDictionary = iter::once(word.clone()).collect();
         let read: UserDictionary = dictionary.to_string().parse().unwrap();
         assert_eq!(read.words(), [word]);
     }

@@ -19,7 +19,7 @@
 //   scroll <アプリ> <行数>          ウィンドウの上で、マウスのホイールを回す。正は上を表す
 //   fullscreen <アプリ>             ウィンドウをフルスクリーンにする
 //   type <英小文字>                 キーを順に押す
-//   key <キーコード>                キーを 1 回押す
+//   key <キーコード>...             キーを順に押す。「control+shift+15」のように修飾を付けられる
 //   dump <アプリ>                   すべての要素を表示する。テストの失敗の調査に使う
 
 import AppKit
@@ -151,16 +151,35 @@ let letters: [CGKeyCode] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ]
 
-/// 直前に押したキーの修飾を引き継がない、イベントの発生元。システムの状態を使うと、矢印キーの
-/// Fn の修飾が次のキーに残り、「e」が絵文字の画面を開く Fn+E になる。
-let keyboard = CGEventSource(stateID: .privateState)
+let modifiers: [String: CGEventFlags] = ["control": .maskControl, "shift": .maskShift]
 
-func press(_ code: CGKeyCode) {
+/// キーを押して離す。
+///
+/// イベントの発生元は、直前に送ったキーの修飾を次のキーに引き継ぐ。矢印キーの Fn が残ると「e」が
+/// 絵文字の画面を開く Fn+E になり、⌃⌫ の Control が残ると F10 が ⌃F10 になる。修飾を残さない
+/// ため、システムの状態と分けた発生元をキーごとに作る。
+func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
+    let keyboard = CGEventSource(stateID: .privateState)
     for isDown in [true, false] {
-        CGEvent(keyboardEventSource: keyboard, virtualKey: code, keyDown: isDown)?
-            .post(tap: .cghidEventTap)
+        let event = CGEvent(keyboardEventSource: keyboard, virtualKey: code, keyDown: isDown)
+        if !flags.isEmpty { event?.flags = flags }
+        event?.post(tap: .cghidEventTap)
         usleep(keyInterval / 2)
     }
+}
+
+/// 「control+shift+15」のように書いたキーを押す。
+func press(_ description: String) {
+    let parts = description.split(separator: "+").map(String.init)
+    guard let code = parts.last.flatMap(CGKeyCode.init) else {
+        fail("キーコードではない: \(description)")
+    }
+    var flags: CGEventFlags = []
+    for name in parts.dropLast() {
+        guard let flag = modifiers[name] else { fail("不明な修飾である: \(name)") }
+        flags.insert(flag)
+    }
+    press(code, flags)
 }
 
 func click(_ point: CGPoint) {
@@ -305,8 +324,7 @@ case "type":
         press(letters[Int(scalar.value - UnicodeScalar("a").value)])
     }
 case "key":
-    guard let code = CGKeyCode(argument(1)) else { fail("キーコードではない: \(argument(1))") }
-    press(code)
+    arguments.dropFirst().forEach { press($0) }
 case "dump":
     for (element, depth) in elements(of: argument(1)) {
         print(String(repeating: "  ", count: depth) + role(element), labels(element), frame(element))

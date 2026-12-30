@@ -80,6 +80,23 @@ pub struct History {
     removed: HashSet<(String, String)>,
 }
 
+/// 1 回の学習の前の記録。[`Converter::unlearn`](crate::converter::Converter::unlearn) で、
+/// 学習を取り消す時に使う。
+#[derive(Clone, Debug, Default)]
+pub struct Learned {
+    /// 学習した読みと、学習の前にあった記録。
+    before: HashMap<String, Vec<HistoryEntry>>,
+}
+
+impl Learned {
+    /// 学習の前に、同じ読みの記録を控える。
+    pub(crate) fn remember(&mut self, history: &History, reading: &str) {
+        self.before
+            .entry(reading.to_owned())
+            .or_insert_with(|| history.entries.get(reading).cloned().unwrap_or_default());
+    }
+}
+
 /// 学習する変換。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Observation<'a> {
@@ -266,6 +283,32 @@ impl History {
         });
         if self.len() > MAX_ENTRIES {
             self.discard_old_entries();
+        }
+    }
+
+    /// 学習を取り消し、記録を学習の前の内容に戻す。学習の後に削除した記録は、元に戻さない。
+    pub(crate) fn unlearn(&mut self, learned: &Learned) {
+        for (reading, before) in &learned.before {
+            let surfaces: Vec<String> = self
+                .entries
+                .get(reading)
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.surface.clone())
+                .collect();
+            for surface in surfaces {
+                let Some(previous) = before.iter().find(|entry| entry.surface == surface) else {
+                    self.remove(reading, &surface);
+                    continue;
+                };
+                if let Some(entry) = self.find_mut(reading, &surface) {
+                    *entry = HistoryEntry {
+                        // 学習の後に、ファイルに保存したことがある。
+                        is_saved: entry.is_saved,
+                        ..previous.clone()
+                    };
+                }
+            }
         }
     }
 
@@ -462,6 +505,36 @@ mod tests {
         // 復元した記録は、ファイルの内容を統合しても消えない。
         history.merge(History::from_json_lines(&text));
         assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn returns_to_the_entries_before_learning() {
+        let mut history = History::new();
+        history.observe(&observation("こうえん", "公園", true), NOW);
+        history.observe(&observation("こうえん", "後援", false), NOW);
+        let before = history.clone();
+
+        let mut learned = Learned::default();
+        learned.remember(&history, "こうえん");
+        history.observe(&observation("こうえん", "公演", true), NOW + 1);
+        assert_eq!(history.selection("こうえん").unwrap().surface(), "公演");
+        // 学習をファイルに保存した後と、学習の後に別の記録を削除した後も取り消せる。
+        history.mark_saved(&history.clone());
+        history.remove("こうえん", "後援");
+        history.unlearn(&learned);
+
+        let selection = history.selection("こうえん").unwrap();
+        assert_eq!(selection.surface(), "公園");
+        assert_eq!(
+            selection.count(),
+            before.selection("こうえん").unwrap().count()
+        );
+        assert_eq!(history.len(), 1);
+        // 保存した学習を、ファイルからも取り除く。
+        history.merge(History::from_json_lines(
+            r#"{"reading":"こうえん","surface":"公演","count":1,"last_used":1,"is_selected":true,"is_phrase":false}"#,
+        ));
+        assert!(history.iter().all(|entry| entry.surface() != "公演"));
     }
 
     #[test]

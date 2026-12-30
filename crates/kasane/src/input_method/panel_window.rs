@@ -56,6 +56,10 @@ pub(super) struct PanelWindow {
 
 impl PanelWindow {
     /// 非表示のウィンドウを作る。
+    #[expect(
+        clippy::future_not_send,
+        reason = "ウィンドウの操作は、メインスレッドだけで行う"
+    )]
     pub(super) async fn open(
         app: AsyncApp,
         on_action: impl Fn(Action, &mut gpui::App) + 'static,

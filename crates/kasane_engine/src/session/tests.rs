@@ -170,8 +170,207 @@ fn chooses_with_a_digit_and_advances() {
         clauses(&session),
         [("京は".to_owned(), false), ("晴れ".to_owned(), true)]
     );
+    // 次の文節の一覧を開いたままにするため、番号だけで続けて選べる。
+    assert_eq!(candidates(&session).unwrap().1, 0);
+    assert_eq!(press(&mut session, Key::Character('2')), "京は腫れ");
+}
+
+/// Control キーと組み合わせて押し、確定した文字列を返す。
+fn press_control<B: Backend>(session: &mut Session<B>, key: Key) -> String {
+    let outcome = session.handle(KeyEvent::new(key).with_control());
+    assert!(outcome.is_handled, "{key:?}");
+    outcome.committed
+}
+
+#[test]
+fn follows_the_standard_control_keys_during_a_conversion() {
+    let mut session = session();
+    type_text(&mut session, "kyouhahare");
     press(&mut session, Key::Space);
-    assert_eq!(press(&mut session, Key::Character('1')), "京は晴れ");
+    press_control(&mut session, Key::Character('i'));
+    assert_eq!(session.view().clauses[0].text, "今日");
+    press_control(&mut session, Key::Character('o'));
+    assert_eq!(session.view().clauses[0].text, "今日は");
+    press_control(&mut session, Key::Backspace);
+    assert_eq!(session.view().text(), "きょうははれ");
+}
+
+#[test]
+fn turns_pages_with_the_standard_keys() {
+    let mut session = session();
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    let count = candidates(&session).unwrap().0.len();
+    let last_page = (count - 1) / PAGE_SIZE * PAGE_SIZE;
+    for (forward, backward) in [
+        (
+            KeyEvent::new(Key::Down).with_shift(),
+            KeyEvent::new(Key::Up).with_shift(),
+        ),
+        (
+            KeyEvent::new(Key::Character('v')).with_control(),
+            KeyEvent::new(Key::Character('r')).with_control(),
+        ),
+    ] {
+        let _ = session.handle(backward);
+        assert_eq!(candidates(&session).unwrap().1, last_page);
+        let _ = session.handle(forward);
+        assert_eq!(candidates(&session).unwrap().1, 0);
+    }
+}
+
+#[test]
+fn returns_a_committed_text_to_the_reading() {
+    let mut session = session();
+    type_text(&mut session, "kyouhahare");
+    press(&mut session, Key::Enter);
+    assert_eq!(session.last_commit(), Some("今日は晴れ"));
+
+    assert!(session.revert(Reversion::Reading));
+    assert_eq!(session.view().text(), "きょうははれ");
+    assert_eq!(session.last_commit(), None);
+    assert_eq!(session.left_context, "");
+    // 戻した後は、通常の入力と同じ操作で変換できる。
+    press(&mut session, Key::Space);
+    assert_eq!(press(&mut session, Key::Enter), "今日は晴れ");
+}
+
+#[test]
+fn takes_back_the_learning_of_a_reverted_text() {
+    let mut session = session();
+    let surfaces = |session: &Session<DictionaryOnly>| {
+        let mut surfaces: Vec<String> = session
+            .converter
+            .history()
+            .iter()
+            .map(|entry| entry.surface().to_owned())
+            .collect();
+        surfaces.sort();
+        surfaces
+    };
+    // 誤った候補を選んで確定し、読みに戻す。
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Space);
+    assert_eq!(press(&mut session, Key::Enter), "感じ");
+    assert_eq!(surfaces(&session), ["感じ"]);
+    assert!(session.revert(Reversion::Reading));
+    assert!(surfaces(&session).is_empty());
+    press(&mut session, Key::Escape);
+
+    type_text(&mut session, "google");
+    let committed = session.commit();
+    assert_ne!(committed, "google");
+    assert!(!surfaces(&session).is_empty());
+    assert!(session.revert(Reversion::Reading));
+    assert!(surfaces(&session).is_empty());
+    assert!(!session.revert(Reversion::Reading));
+    // 読みに戻した後は、英字に変えられる。
+    press(&mut session, Key::Function(10));
+    assert_eq!(session.commit(), "google");
+}
+
+#[test]
+fn removes_a_long_reverted_text_from_the_context() {
+    let mut session = session();
+    let reading = "kyouhahare".repeat(MAX_CONTEXT_LENGTH / 5 + 1);
+    type_text(&mut session, &reading);
+    let committed = session.commit();
+    assert!(committed.chars().count() > MAX_CONTEXT_LENGTH);
+    assert!(!session.left_context.is_empty());
+    assert!(session.revert(Reversion::Reading));
+    assert_eq!(session.left_context, "");
+}
+
+#[test]
+fn opens_the_candidates_of_a_committed_text() {
+    let mut session = session_with(Settings {
+        live_conversion: false,
+        ..Settings::default()
+    });
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Enter);
+    assert!(session.revert(Reversion::Candidates));
+    let (items, selected) = candidates(&session).unwrap();
+    assert_eq!(items[selected], "漢字");
+}
+
+#[test]
+fn keeps_a_committed_text_during_the_next_input() {
+    let mut session = session();
+    assert!(!session.revert(Reversion::Reading));
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Enter);
+    type_text(&mut session, "kyou");
+    assert_eq!(session.last_commit(), None);
+    assert!(!session.revert(Reversion::Reading));
+    assert_eq!(session.view().text(), "今日");
+
+    session.reset();
+    session.forget_commit();
+    assert_eq!(session.last_commit(), None);
+    assert!(!session.revert(Reversion::Reading));
+}
+
+#[test]
+fn reads_the_standard_keys_for_a_committed_text() {
+    let control = |key| KeyEvent::new(key).with_control();
+    assert_eq!(
+        Reversion::from_event(control(Key::Backspace)),
+        Some(Reversion::Reading)
+    );
+    assert_eq!(
+        Reversion::from_event(control(Key::Character('R')).with_shift()),
+        Some(Reversion::Candidates)
+    );
+    for event in [
+        KeyEvent::new(Key::Backspace),
+        control(Key::Character('r')),
+        KeyEvent {
+            command: true,
+            ..control(Key::Backspace)
+        },
+    ] {
+        assert_eq!(Reversion::from_event(event), None);
+    }
+}
+
+#[test]
+fn returns_the_live_conversion_to_the_reading() {
+    let mut session = session();
+    type_text(&mut session, "ka");
+    // 1 文字の読みは変換しないため、続きの入力のライブ変換を止めない。
+    press_control(&mut session, Key::Backspace);
+    type_text(&mut session, "nji");
+    assert_eq!(session.view().text(), "漢字");
+    press_control(&mut session, Key::Backspace);
+    assert_eq!(session.view().text(), "かんじ");
+    press_control(&mut session, Key::Backspace);
+    assert_eq!(session.view().text(), "かんじ");
+}
+
+#[test]
+fn shows_the_result_of_forgetting() {
+    let forgetting = |session: &Session<DictionaryOnly>| match session.view().panel {
+        Some(Panel::Candidates { forgetting, .. }) => forgetting,
+        _ => panic!("候補の一覧がない"),
+    };
+    let mut session = session();
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Enter);
+
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    assert_eq!(forgetting(&session), None);
+    press_control(&mut session, Key::Delete);
+    assert_eq!(forgetting(&session), Some(Forgetting::Removed));
+    press_control(&mut session, Key::Delete);
+    assert_eq!(forgetting(&session), Some(Forgetting::NotLearned));
+    press(&mut session, Key::Space);
+    assert_eq!(forgetting(&session), None);
 }
 
 #[test]
@@ -229,7 +428,13 @@ fn changes_the_character_type_with_function_keys() {
     press(&mut session, Key::Function(10));
     assert_eq!(session.view().text(), "Kanji");
     press(&mut session, Key::Function(8));
-    assert_eq!(press(&mut session, Key::Enter), "ｶﾝｼﾞ");
+    assert_eq!(session.view().text(), "ｶﾝｼﾞ");
+    // 英字の配列と JIS の配列では、同じ位置のキーの文字が異なる。
+    for key in ['\'', ':'] {
+        press(&mut session, Key::Function(7));
+        press_control(&mut session, Key::Character(key));
+        assert_eq!(session.view().text(), "kanji");
+    }
 }
 
 #[test]

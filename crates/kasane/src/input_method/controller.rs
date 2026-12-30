@@ -7,7 +7,7 @@ use std::{
 };
 
 use kasane_engine::{
-    session::{Key, KeyEvent, Outcome, Session, View},
+    session::{Key, KeyEvent, Outcome, Reversion, Session, View},
     worker::{BackendId, Completion, ModelBackend},
 };
 use objc2::{
@@ -16,11 +16,11 @@ use objc2::{
     runtime::AnyObject,
 };
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSMenu};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSRange, NSString};
 use objc2_input_method_kit::{IMKInputController, IMKServer};
 
 use super::{
-    client::Client,
+    client::{ANYWHERE, Client},
     keys::{self, Input},
     menu,
     server::Server,
@@ -50,6 +50,8 @@ pub(super) struct Ivars {
     is_latin: Cell<bool>,
     /// 入力先が未確定の文字列を表示しているかどうか。
     is_marked: Cell<bool>,
+    /// 直前にかなキーを押した時刻(秒)。ほかのキーを押すと消える。
+    last_kana_press: Cell<Option<f64>>,
 }
 
 define_class!(
@@ -94,7 +96,14 @@ define_class!(
                     return false;
                 };
                 event.r#type() == NSEventType::KeyDown
-                    && self.handle_input(keys::interpret(event), &Client::new(client.retain()))
+                    && self.handle_input(
+                        keys::interpret(event),
+                        Press {
+                            time: event.timestamp(),
+                            is_automatic: event.isARepeat(),
+                        },
+                        &Client::new(client.retain()),
+                    )
             })
         }
 
@@ -115,6 +124,11 @@ define_class!(
             self.guard("deactivateServer", || {
                 self.commit(client);
                 self.resign_active();
+                // 入力先が変わった後に、以前に確定した文字列を戻さない。
+                if let Some((_, session)) = self.ivars().session.get() {
+                    session.borrow_mut().forget_commit();
+                }
+                self.ivars().last_kana_press.take();
             });
             // SAFETY: 親クラスのメソッドであり、引数の型が一致する。
             let () = unsafe { msg_send![super(self), deactivateServer: client] };
@@ -256,11 +270,12 @@ impl Controller {
         }
     }
 
-    fn handle_input(&self, input: Input, client: &Client) -> bool {
+    fn handle_input(&self, input: Input, press: Press, client: &Client) -> bool {
         let Some(server) = Server::get() else {
             return false;
         };
         let ivars = self.ivars();
+        let last_kana_press = ivars.last_kana_press.take();
         match input {
             Input::Eisu => {
                 self.commit(Some(client.object()));
@@ -272,7 +287,14 @@ impl Controller {
             Input::Kana => {
                 if ivars.is_latin.replace(false) {
                     client.select_mode(JAPANESE_MODE);
+                } else if press.is_automatic {
+                    // 押し続けたキーを、2 回押したと判断しない。
+                    ivars.last_kana_press.set(last_kana_press);
+                } else if last_kana_press.is_some_and(|last| press.time - last <= double_press()) {
+                    let undo = KeyEvent::new(Key::Backspace).with_control();
+                    self.handle_key(&server, undo, client);
                 } else {
+                    ivars.last_kana_press.set(Some(press.time));
                     self.handle_key(&server, KeyEvent::new(Key::Kana), client);
                 }
                 true
@@ -299,9 +321,14 @@ impl Controller {
                 .then(|| client.text_before_cursor())
                 .flatten()
                 .unwrap_or_default();
-            let mut session = session.borrow_mut();
-            session.set_settings(server.host.input_settings(is_secure));
-            session.set_left_context(&context);
+            {
+                let mut session = session.borrow_mut();
+                session.set_settings(server.host.input_settings(is_secure));
+                session.set_left_context(&context);
+            }
+            if let Some(reversion) = Reversion::from_event(event) {
+                return self.revert(server, reversion, client);
+            }
         }
         let outcome = session.borrow_mut().handle(event);
         let Outcome {
@@ -314,17 +341,48 @@ impl Controller {
         is_handled
     }
 
+    /// 直前に確定した文字列を、未確定の状態に戻す。挿入位置の直前に確定した文字列がない場合は、
+    /// 何もせずに `false` を返す。
+    fn revert(&self, server: &Rc<Server>, reversion: Reversion, client: &Client) -> bool {
+        let session = self.session(server);
+        let Some(range) = self.last_commit_range(server, client) else {
+            return false;
+        };
+        if !session.borrow_mut().revert(reversion) {
+            return false;
+        }
+        // 確定で行った学習も取り消している。
+        server.save_history_later();
+        let view = session.borrow().view();
+        self.display(server, client, &view, range);
+        true
+    }
+
+    /// 直前に確定した文字列が挿入位置の直前にある場合に、入力先での範囲を返す。パスワードの
+    /// 入力中は、入力先の文字列を読み取らず、`None` を返す。
+    fn last_commit_range(&self, server: &Server, client: &Client) -> Option<NSRange> {
+        if input_source::is_secure_input(self.mtm()) {
+            return None;
+        }
+        // 入力先を呼び出している間は、変換の状態を借用しない。
+        let text = self.session(server).borrow().last_commit()?.to_owned();
+        client.range_before_cursor(&text)
+    }
+
     /// 確定した文字列と、未確定の文字列を入力先に渡す。
     fn apply(&self, server: &Rc<Server>, client: &Client, committed: &str) {
         let ivars = self.ivars();
         if !committed.is_empty() {
             ivars.is_marked.set(false);
-            client.insert(committed);
+            client.insert(committed, ANYWHERE);
+            if input_source::is_secure_input(self.mtm()) {
+                self.session(server).borrow_mut().forget_commit();
+            }
         }
         // 確定のほかに、候補の一覧からの削除も履歴を変える。
         server.save_history_later();
         let view = self.session(server).borrow().view();
-        self.display(server, client, &view);
+        self.display(server, client, &view, ANYWHERE);
     }
 
     fn complete(&self, server: &Server, completion: Completion) {
@@ -338,7 +396,7 @@ impl Controller {
         let client = self.ivars().client.borrow().clone();
         if is_changed && let Some(client) = client {
             let view = session.borrow().view();
-            self.display(server, &client, &view);
+            self.display(server, &client, &view, ANYWHERE);
         }
     }
 
@@ -358,18 +416,33 @@ impl Controller {
         self.apply(server, &client, &outcome.committed);
     }
 
-    fn display(&self, server: &Server, client: &Client, view: &View) {
+    /// `range` を未確定の文字列に置き換え、候補ウィンドウを表示する。
+    fn display(&self, server: &Server, client: &Client, view: &View, range: NSRange) {
         let is_empty = view.clauses.is_empty();
         // 表示がない時に空の文字列を渡すと、選択中の文字列を消すアプリがある。
         if !is_empty || self.ivars().is_marked.get() {
             self.ivars().is_marked.set(!is_empty);
-            client.mark(view, self);
+            client.mark(view, self, range);
         }
         match &view.panel {
             Some(panel) => server.show_panel(panel, client, self.mtm()),
             None => server.hide_panel(),
         }
     }
+}
+
+/// macOS がキー入力に付ける情報。
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    /// 押した時刻(秒)。
+    time: f64,
+    /// キーを押し続けた時の、自動の反復かどうか。
+    is_automatic: bool,
+}
+
+/// 2 回続けて押したと判断する間隔(秒)を返す。システム設定の、ダブルクリックの間隔に従う。
+fn double_press() -> f64 {
+    NSEvent::doubleClickInterval()
 }
 
 fn active() -> Option<Retained<Controller>> {

@@ -1,5 +1,10 @@
 //! 設定画面のコマンド、キーの割り当て、メニュー。
 
+#![expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI の `actions!` が作る型である"
+)]
+
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
 use crate::ui::text_input;

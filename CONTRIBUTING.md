@@ -65,10 +65,12 @@ Xcode の本体は不要である。GPUI のシェーダーを、アプリの起
 - Google Chrome
 - ターミナル
 
+最初の起動では、許可を求めるシステム設定が手前にあることを確かめる。
 テキストエディットでは、次の内容も確かめる。
 
 - 横書き、縦書き、画面の下端、フルスクリーンでの候補の一覧の位置
 - マウスのホイールと、支援技術の「押す」による候補の操作
+- 確定した文字列を未確定に戻す操作と、英字に変える操作
 - VoiceOver の起動中の入力
 
 試験は、キーボードの設定を変え、画面を操作する。利用者の設定を守るため、GitHub Actions の runner だけで動く。
@@ -116,14 +118,14 @@ Rust のコードは、次の公式の指針に従う。
 | 指針 | 確認の方法 |
 | --- | --- |
 | [Rust Style Guide](https://doc.rust-lang.org/style-guide/) | `cargo fmt` |
-| [Clippy](https://doc.rust-lang.org/clippy/) の `all` と `pedantic` | `cargo clippy` |
+| [Clippy](https://doc.rust-lang.org/clippy/) の `all`、`pedantic`、`nursery` | `cargo clippy` |
 | [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) | レビューと `cargo doc` |
 
 変換エンジンの公開するモジュールには、使い方の例を付ける。例は `cargo test` がテストとして実行する。
 番号のように、整数で表す値には専用の型を作る。
 値の条件を保つ型は、フィールドを公開しない。添字の範囲外で panic する公開関数は、条件を `# Panics` に書く。
 
-Clippy の `nursery` は開発中の lint であるため、有効な lint だけを `Cargo.toml` で選ぶ。
+Clippy の `nursery` は、開発中の lint を含む。誤った指摘は、理由を付けた `#[expect]` で抑える。
 `redundant_pub_crate` は、rustc の `unreachable_pub` と逆の書き方を求めるため、使わない。
 
 `unsafe` は、macOS の API を呼び出す `crates/kasane` だけで使う。ほかの crate は `#![forbid(unsafe_code)]` を指定する。

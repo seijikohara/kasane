@@ -38,7 +38,7 @@ pub struct Theme {
     pub text: Hsla,
     /// 補足の文字。
     pub text_muted: Hsla,
-    /// 選択した項目の背景。
+    /// 選択した項目、オンのスイッチ、画面の主な操作の背景。
     pub accent: Hsla,
     /// 選択した項目の文字。
     pub on_accent: Hsla,
@@ -46,6 +46,8 @@ pub struct Theme {
     pub on_accent_muted: Hsla,
     /// オフのスイッチの背景。
     pub switch_off: Hsla,
+    /// スイッチのつまみ。
+    pub knob: Hsla,
     /// キーボードの操作の対象を囲む線。
     pub focus_ring: Hsla,
     /// 削除などの、取り消せない操作。
@@ -98,11 +100,13 @@ impl Theme {
             selection: color(0x34404A),
             text: color(0xE9EEF2),
             text_muted: color(0xA3B0BB),
-            accent: color(0x276E93),
-            on_accent: color(0xFFFFFF),
-            on_accent_muted: color(0xE2F0F7),
+            // 暗い面との差を確保するため、明るい色に濃い文字を重ねる。
+            accent: color(0x4096C0),
+            on_accent: color(0x0E1317),
+            on_accent_muted: color(0x1A2126),
             switch_off: color(0x5A6975),
-            focus_ring: color(0x6FB9DC),
+            knob: color(0xFFFFFF),
+            focus_ring: color(0xA9DCF2),
             critical: color(0xF8958D),
         }
     }
@@ -127,6 +131,7 @@ impl Theme {
             on_accent: color(0xFFFFFF),
             on_accent_muted: color(0xCFE3ED),
             switch_off: color(0x84929D),
+            knob: color(0xFFFFFF),
             focus_ring: color(0x2F86B0),
             critical: color(0xB3352C),
         }
@@ -193,7 +198,10 @@ mod tests {
                 ((channel + 0.055) / 1.055).powf(2.4)
             }
         });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
+        [(0.2126, r), (0.7152, g), (0.0722, b)]
+            .map(|(weight, channel): (f32, f32)| weight * channel)
+            .iter()
+            .sum()
     }
 
     fn contrast(a: Hsla, b: Hsla) -> f32 {
@@ -222,7 +230,6 @@ mod tests {
                 (theme.text_muted, theme.sidebar),
                 (theme.text, theme.control),
                 (theme.text, theme.selection),
-                (theme.on_accent_muted, theme.accent),
                 (theme.on_accent, theme.accent),
                 (theme.on_accent_muted, theme.accent),
                 (theme.critical, theme.surface),
@@ -238,9 +245,14 @@ mod tests {
     fn controls_are_distinguishable() {
         for theme in themes() {
             for (part, background) in [
-                // スイッチのつまみ。位置が、オンとオフを表す。
-                (theme.on_accent, theme.accent),
-                (theme.on_accent, theme.switch_off),
+                // つまみの位置が、オンとオフを表す。
+                (theme.knob, theme.accent),
+                (theme.knob, theme.switch_off),
+                // 選択した項目。候補の一覧、選択肢、設定画面の一覧にある。
+                (theme.accent, theme.floating),
+                (theme.accent, theme.control),
+                (theme.accent, theme.surface),
+                (theme.accent, theme.sidebar),
                 (theme.focus_ring, theme.background),
                 (theme.focus_ring, theme.surface),
                 (theme.focus_ring, theme.sidebar),

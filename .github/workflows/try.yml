@@ -34,6 +34,7 @@ jobs:
           path: Kasane-arm64.zip
           retention-days: 3
           compression-level: 0
+      - run: for _ in 1 2 3; do RUST_BACKTRACE=1 cargo test --release --package kasane --test input_method --locked || echo "::error::統合テストの失敗"; done
   input-source:
     name: Test
     needs: build

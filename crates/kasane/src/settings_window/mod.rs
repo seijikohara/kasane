@@ -6,15 +6,16 @@
 
 mod actions;
 mod history_list;
+mod input_source_guide;
 mod notice;
 mod word_list;
 
-use std::time::Duration;
+use std::{io, mem, time::Duration};
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, KeyDownEvent, Pixels, Render, Role,
-    ScrollHandle, SharedString, Size, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    img, point, prelude::*, px, relative, size, text,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels,
+    Render, Role, ScrollHandle, SharedString, Size, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, img, point, prelude::*, px, relative, size, text,
 };
 use kasane_engine::{
     composition::{Punctuation, Width},
@@ -24,12 +25,15 @@ use objc2_app_kit::NSApplication;
 use objc2_foundation::MainThreadMarker;
 use serde::{Deserialize, Serialize};
 
+pub use self::input_source_guide::InputSourceMonitor;
 use self::{
     actions::{
         CloseWindow, Find, FocusNextControl, FocusPreviousControl, Minimize, ShowAbout,
-        WINDOW_CONTEXT,
+        ToggleFullScreen, WINDOW_CONTEXT, Zoom,
     },
     history_list::HistoryList,
+    input_source_guide::{Guide, Stage},
+    notice::{Kind, Notice, STORAGE, failure},
     word_list::WordList,
 };
 use crate::{
@@ -40,8 +44,8 @@ use crate::{
     theme::{self, ActiveTheme as _, Theme},
     ui::{
         components::{
-            Button, Choice, caption, card, divider, icon, index_for_key, pointer_control,
-            radio_group, setting_row, switch,
+            Button, Choice, caption, card, divider, focus_ring, icon, index_for_key,
+            pointer_control, radio_group, setting_row, switch,
         },
         text_input::{Redo, Undo},
     },
@@ -65,19 +69,9 @@ const SIDEBAR_WIDTH: Pixels = px(184.);
 /// ウィンドウのボタンがある領域の高さ。
 const TITLE_BAR_HEIGHT: Pixels = px(52.);
 
-/// 入力ソースに追加されたかどうかを確かめる間隔。
-const INPUT_SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
-
 /// 許可を求めるシステム設定の起動を確かめる間隔と回数。
 const PERMISSION_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const PERMISSION_CHECKS: usize = 40;
-
-/// 入力ソースに追加する手順。
-const INPUT_SOURCE_STEPS: [&str; 3] = [
-    "1. 「キーボードの設定を開く」を押し、「入力ソース」の「編集…」を押す。",
-    "2. 左下の「+」を押し、「日本語」の「ひらがな (Kasane)」を追加する。",
-    "3. 一覧に Kasane がない場合は、ログアウトしてからログインし、手順 1 に戻る。",
-];
 
 /// 設定の分類。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,13 +136,12 @@ pub fn run() -> anyhow::Result<()> {
         Storage::for_user().ok_or_else(|| anyhow::anyhow!("ホームディレクトリが不明である"))?;
     let main_thread =
         MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("メインスレッドではない"))?;
+    actions::disable_automatic_full_screen_item();
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            init(
-                Theme::for_appearance(cx.window_appearance(), accessibility::increases_contrast()),
-                cx,
-            );
+            init(Theme::for_system(cx.window_appearance()), cx);
+            cx.set_reduce_motion(accessibility::reduces_motion());
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, WINDOW_SIZE, cx)),
                 window_min_size: Some(MIN_WINDOW_SIZE),
@@ -159,8 +152,7 @@ pub fn run() -> anyhow::Result<()> {
                 }),
                 ..WindowOptions::default()
             };
-            let is_added = move || input_source::is_added(main_thread);
-            let needs_guide = input_source::is_installed() && !is_added();
+            let needs_guide = input_source::is_installed() && !input_source::is_added(main_thread);
             let window = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
                     // 追加の手順は、最初の分類に表示する。
@@ -173,7 +165,7 @@ pub fn run() -> anyhow::Result<()> {
                     };
                     let mut this = SettingsWindow::new(storage, section, window, cx);
                     if needs_guide {
-                        this.guide_until_added(is_added, cx);
+                        this.guide_until_added(InputSourceMonitor::for_system(main_thread), cx);
                     }
                     this
                 })
@@ -236,10 +228,12 @@ pub struct SettingsWindow {
     section: Section,
     words: Entity<WordList>,
     history: Entity<HistoryList>,
-    /// 入力ソースに追加する手順を表示するかどうか。
-    shows_input_source_guide: bool,
-    /// 保存の失敗の説明。
-    error: Option<SharedString>,
+    /// 入力ソースに追加する手順の案内。
+    guide: Option<Guide>,
+    /// 追加の完了を、まだ読み上げていないかどうか。
+    awaits_announcement: bool,
+    /// 設定の読み書きの失敗の説明。
+    error: Option<Notice>,
     /// 入力メソッドが、言語モデルを読み込めなかったかどうか。
     has_model_error: bool,
     focus_handle: FocusHandle,
@@ -271,6 +265,7 @@ impl SettingsWindow {
             if window.is_window_active() {
                 theme::refresh(window.appearance(), cx);
                 this.reload(cx);
+                this.announce_addition();
             }
         })
         .detach();
@@ -288,7 +283,8 @@ impl SettingsWindow {
             history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
             storage,
             section,
-            shows_input_source_guide: false,
+            guide: None,
+            awaits_announcement: false,
             error: None,
             has_model_error: false,
             focus_handle,
@@ -299,36 +295,58 @@ impl SettingsWindow {
         this
     }
 
-    /// 入力ソースに追加されるまで、追加の手順を表示する。
-    pub fn guide_until_added(
-        &mut self,
-        is_added: impl Fn() -> bool + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.shows_input_source_guide = !is_added();
-        cx.notify();
-        if !self.shows_input_source_guide {
+    /// 入力ソースに追加されるまで追加の手順を表示し、追加された後は次の操作を表示する。
+    pub fn guide_until_added(&mut self, monitor: InputSourceMonitor, cx: &mut Context<Self>) {
+        if (monitor.is_added)() {
             return;
         }
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(INPUT_SOURCE_CHECK_INTERVAL)
-                    .await;
-                let is_added = is_added();
-                let update = this.update(cx, |this, cx| {
-                    if is_added {
-                        this.shows_input_source_guide = false;
-                        cx.notify();
-                    }
-                });
-                // ウィンドウを閉じると、更新が失敗する。
-                if is_added || update.is_err() {
-                    break;
-                }
+        self.guide = Some(Guide {
+            stage: Stage::Adding,
+            // 許可を求める版では、許可を選ぶと追加が終わる。手順は、利用者が求めた時に表示する。
+            uses_panel: !monitor.asks_for_permission,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| input_source_guide::follow(this, monitor, cx).await)
+            .detach();
+    }
+
+    /// 案内の段階を進め、現在の案内を返す。案内を閉じた後は `None` を返す。
+    fn update_guide(&mut self, is_added: bool, cx: &mut Context<Self>) -> Option<Guide> {
+        let guide = self.guide.as_mut()?;
+        if is_added && guide.stage == Stage::Adding {
+            *guide = Guide {
+                stage: Stage::Added,
+                uses_panel: true,
+            };
+            self.awaits_announcement = true;
+            // 利用者が追加した時は、システム設定が手前にある。
+            if MainThreadMarker::new().is_some_and(accessibility::can_announce) {
+                self.announce_addition();
             }
-        })
-        .detach();
+            cx.notify();
+        }
+        self.guide
+    }
+
+    /// 追加の完了の読み上げを、1 回だけ依頼する。
+    fn announce_addition(&mut self) {
+        if mem::take(&mut self.awaits_announcement)
+            && let Some(main_thread) = MainThreadMarker::new()
+        {
+            accessibility::announce(&input_source_guide::announcement(), main_thread);
+        }
+    }
+
+    /// システム設定が手前にある間に、案内のパネルを表示するかどうかを変える。
+    const fn set_guide_panel(&mut self, uses_panel: bool) {
+        if let Some(guide) = &mut self.guide {
+            guide.uses_panel = uses_panel;
+        }
+    }
+
+    fn close_guide(&mut self, cx: &mut Context<Self>) {
+        self.guide = None;
+        cx.notify();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -337,7 +355,7 @@ impl SettingsWindow {
                 self.preferences = preferences;
                 self.error = None;
             }
-            Err(error) => self.error = Some(format!("設定を読み取れない: {error}").into()),
+            Err(error) => self.report("設定を読み取れない", &error),
         }
         self.has_model_error = self.storage.has_model_error();
         self.history.update(cx, HistoryList::reload);
@@ -350,9 +368,13 @@ impl SettingsWindow {
                 self.preferences = changed.value;
                 self.error = None;
             }
-            Err(error) => self.error = Some(format!("設定を保存できない: {error}").into()),
+            Err(error) => self.report("設定を保存できない", &error),
         }
         cx.notify();
+    }
+
+    fn report(&mut self, action: &str, error: &io::Error) {
+        self.error = Some(Notice::new(Kind::Error, failure(action, STORAGE, error)));
     }
 
     /// 分類を表示し、次に開く時のために記録する。
@@ -452,10 +474,10 @@ impl SettingsWindow {
     }
 
     fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (hover, focus_ring) = (theme.hover, theme.focus_ring);
-        // macOS の一覧と同じく、キーボードの操作の対象である時だけ、選択を強調する。
-        let (selection, selected_text, selected_mark) = if self.sidebar_focus.is_focused(window) {
+        let theme = &*theme::for_window(window, cx);
+        let (ring_color, background) = (theme.focus_ring, theme.sidebar);
+        // システム設定と同じく、ウィンドウが手前にある間は、選択を強調する。
+        let (selection, selected_text, selected_mark) = if window.is_window_active() {
             (theme.accent, theme.on_accent, theme.on_accent)
         } else {
             (theme.selection, theme.text, theme.critical)
@@ -466,7 +488,7 @@ impl SettingsWindow {
             .h_full()
             .pt(TITLE_BAR_HEIGHT)
             .px_2()
-            .bg(theme.sidebar)
+            .bg(background)
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -479,7 +501,7 @@ impl SettingsWindow {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus_visible(move |style| style.border_color(focus_ring))
+                    .focus_visible(move |style| focus_ring(style, ring_color, background))
                     .flex()
                     .flex_col()
                     .gap_0p5()
@@ -506,7 +528,7 @@ impl SettingsWindow {
                                         .text_color(selected_text)
                                         .aria_active_descendant()
                                 } else {
-                                    this.hover(move |style| style.bg(hover))
+                                    this
                                 }
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -533,48 +555,20 @@ impl SettingsWindow {
             )
     }
 
-    fn general(&self, cx: &Context<Self>) -> Div {
+    fn general(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .when(self.shows_input_source_guide, |this| {
-                this.child(Self::input_source_guide(cx.theme()))
-            })
-            .child(self.input(cx))
+            .children(
+                self.guide
+                    .map(|guide| input_source_guide::guide_card(guide.stage, theme, cx)),
+            )
+            .child(self.input(theme, cx))
     }
 
-    fn input_source_guide(theme: &Theme) -> Div {
-        card(theme)
-            .border_color(theme.accent)
-            .gap_3()
-            .px_4()
-            .py_3()
-            .child(div().child(text!("入力ソースに Kasane を追加する")).child(
-                caption(theme).child(text!(
-                    "システム設定が確認を求めた場合は、「許可」を選ぶ。\
-                         求めない場合は、次の手順で追加する。"
-                )),
-            ))
-            .child(
-                div().flex().flex_col().gap_1().children(
-                    INPUT_SOURCE_STEPS
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, step)| text!(id = ("step", index), step)),
-                ),
-            )
-            .child(
-                div().flex().child(
-                    Button::new("keyboard-settings", "キーボードの設定を開く")
-                        .primary()
-                        .on_click(|_, _, cx| cx.open_url(input_source::KEYBOARD_SETTINGS)),
-                ),
-            )
-    }
-
-    fn input(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn input(&self, theme: &Theme, cx: &Context<Self>) -> Div {
         let input = self.preferences.input;
         card(theme)
             .child(setting_row(
@@ -595,10 +589,12 @@ impl SettingsWindow {
                 // 使えない間も、説明が理由を示す。
                 setting_row(
                     "自動確定",
-                    if input.live_conversion {
-                        "変わらなくなった文節を、文の先頭から確定する。"
-                    } else {
-                        "ライブ変換がオンの時に使える。"
+                    match input.auto_commit.threshold() {
+                        _ if !input.live_conversion => "ライブ変換がオンの時に使える。".into(),
+                        None => "変わらなくなった文節を、文の先頭から確定する。".into(),
+                        Some(count) => {
+                            format!("先頭の文節が、{count} 回続けて同じ変換になると確定する。")
+                        }
                     },
                     radio_group(
                         Choice {
@@ -663,8 +659,8 @@ impl SettingsWindow {
             ))
     }
 
-    fn language_model(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn language_model(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         let preferences = self.preferences;
         div()
             .flex()
@@ -717,8 +713,8 @@ impl SettingsWindow {
             )))
     }
 
-    fn text_style(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn text_style(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         let style = self.preferences.input.text_style;
         let width = |label, value, set: fn(&mut Preferences, Width)| {
             radio_group(
@@ -798,8 +794,8 @@ impl SettingsWindow {
             ))
     }
 
-    fn learning(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn learning(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = &*theme::for_window(window, cx);
         div()
             .flex()
             .flex_col()
@@ -863,11 +859,11 @@ impl Render for SettingsWindow {
         let theme = cx.theme();
         let (can_undo, can_redo) = self.can_undo_and_redo(cx);
         let content = match self.section {
-            Section::General => self.general(cx).into_any_element(),
-            Section::LanguageModel => self.language_model(cx).into_any_element(),
-            Section::TextStyle => self.text_style(cx).into_any_element(),
+            Section::General => self.general(window, cx).into_any_element(),
+            Section::LanguageModel => self.language_model(window, cx).into_any_element(),
+            Section::TextStyle => self.text_style(window, cx).into_any_element(),
             Section::Words => self.words.clone().into_any_element(),
-            Section::History => self.learning(cx).into_any_element(),
+            Section::History => self.learning(window, cx).into_any_element(),
             Section::About => Self::about(cx).into_any_element(),
         };
         // 一覧がある分類では、一覧だけをスクロールする。
@@ -877,6 +873,8 @@ impl Render for SettingsWindow {
             .track_focus(&self.focus_handle)
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
@@ -907,15 +905,14 @@ impl Render for SettingsWindow {
                             .h(TITLE_BAR_HEIGHT)
                             .px_6()
                             .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(text!(self.section.title())),
                     )
-                    .children(self.error.clone().map(|error| {
-                        div()
-                            .px_6()
-                            .pb_2()
-                            .text_color(theme.critical)
-                            .child(text!(error))
-                    }))
+                    .children(
+                        self.error
+                            .as_ref()
+                            .map(|error| error.text(theme).px_6().pb_2()),
+                    )
                     .child(
                         div()
                             .id("content")
@@ -1138,19 +1135,66 @@ mod tests {
     #[gpui::test]
     fn guides_until_the_input_source_is_added(cx: &mut TestAppContext) {
         let (_directory, _storage, window, cx) = open(Section::General, cx);
-        let is_added = Rc::new(Cell::new(false));
+        let [is_added, is_covered] = [(); 2].map(|()| Rc::new(Cell::new(false)));
         window.update(cx, |window, cx| {
-            let is_added = is_added.clone();
-            window.guide_until_added(move || is_added.get(), cx);
+            let (is_added, is_covered) = (is_added.clone(), is_covered.clone());
+            let monitor = InputSourceMonitor {
+                is_added: Box::new(move || is_added.get()),
+                is_covered: Box::new(move || is_covered.get()),
+                asks_for_permission: false,
+            };
+            window.guide_until_added(monitor, cx);
         });
-        for expected in [true, false] {
-            is_added.set(!expected);
-            cx.executor().advance_clock(INPUT_SOURCE_CHECK_INTERVAL);
+        // 案内の段階と、開いているウィンドウの数を返す。
+        let state = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(input_source_guide::CHECK_INTERVAL);
             cx.run_until_parked();
-            window.read_with(cx, |window, _| {
-                assert_eq!(window.shows_input_source_guide, expected);
-            });
-        }
+            let stage = window.read_with(cx, |window, _| window.guide.map(|guide| guide.stage));
+            (stage, cx.windows().len())
+        };
+        assert_eq!(state(cx), (Some(Stage::Adding), 1));
+        // システム設定が設定画面を覆う間は、パネルを開く。
+        is_covered.set(true);
+        assert_eq!(state(cx), (Some(Stage::Adding), 2));
+        window.update(cx, |window, _| window.set_guide_panel(false));
+        assert_eq!(state(cx), (Some(Stage::Adding), 1));
+        // 追加した後は、閉じたパネルも開き、次の操作を示す。
+        is_added.set(true);
+        cx.deactivate_window();
+        assert_eq!(state(cx), (Some(Stage::Added), 2));
+        // 手前にない間は、読み上げを依頼しても届かない。
+        assert!(window.read_with(cx, |window, _| window.awaits_announcement));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(!window.read_with(cx, |window, _| window.awaits_announcement));
+        is_covered.set(false);
+        assert_eq!(state(cx), (Some(Stage::Added), 1));
+        window.update(cx, SettingsWindow::close_guide);
+        assert_eq!(state(cx), (None, 1));
+    }
+
+    #[gpui::test]
+    fn closes_the_guide_with_the_settings(cx: &mut TestAppContext) {
+        let (_directory, _storage, window, cx) = open(Section::General, cx);
+        window.update(cx, |window, cx| {
+            let monitor = InputSourceMonitor {
+                is_added: Box::new(|| false),
+                is_covered: Box::new(|| true),
+                asks_for_permission: false,
+            };
+            window.guide_until_added(monitor, cx);
+        });
+        cx.executor()
+            .advance_clock(input_source_guide::CHECK_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        drop(window);
+        cx.dispatch_action(CloseWindow);
+        cx.executor()
+            .advance_clock(input_source_guide::CHECK_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
     }
 
     #[gpui::test]

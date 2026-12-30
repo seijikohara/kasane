@@ -29,6 +29,9 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Cargo は、依存の crate が読む環境変数を加えたことを検出しない。設定を変えた時は、
+          # 以前のビルドの結果を使わない。
+          key: ${{ hashFiles('.cargo/config.toml') }}
           # すべてのプルリクエストは、既定のブランチのキャッシュを読める。
           save-if: ${{ github.ref == 'refs/heads/develop' }}
       - name: 書式を確認する

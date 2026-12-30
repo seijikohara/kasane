@@ -8,11 +8,11 @@ use gpui::{
 };
 use kasane_engine::history::{History, HistoryEntry};
 
-use super::notice::{Kind, Notice, footer};
+use super::notice::{Kind, Notice, STORAGE, failure, footer};
 use crate::{
     assets::Icon,
     storage::Storage,
-    theme::{ActiveTheme as _, tabular_digits},
+    theme::{self, tabular_digits},
     ui::{
         components::Button,
         list::{Command, ListState, Row, empty_message},
@@ -83,7 +83,11 @@ impl HistoryList {
                 self.notice.take_if(|notice| notice.kind == Kind::Error);
                 self.show(&history, cx);
             }
-            Err(error) => self.report(Kind::Error, format!("学習履歴を読み取れない: {error}"), cx),
+            Err(error) => self.report(
+                Kind::Error,
+                failure("学習履歴を読み取れない", STORAGE, &error),
+                cx,
+            ),
         }
     }
 
@@ -110,7 +114,11 @@ impl HistoryList {
                 true
             }
             Err(error) => {
-                self.report(Kind::Error, format!("学習履歴を保存できない: {error}"), cx);
+                self.report(
+                    Kind::Error,
+                    failure("学習履歴を保存できない", STORAGE, &error),
+                    cx,
+                );
                 false
             }
         }
@@ -281,7 +289,7 @@ impl HistoryList {
                 .into_any_element(),
             ]
         };
-        row.render(&self.list, window, cx.theme(), buttons)
+        row.render(&self.list, window, &theme::for_window(window, cx), buttons)
             .font_features(tabular_digits())
             .on_mouse_down(
                 MouseButton::Left,
@@ -300,8 +308,8 @@ fn identity(entry: &HistoryEntry) -> (&str, &str) {
 }
 
 impl Render for HistoryList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &*theme::for_window(window, cx);
         let this = cx.weak_entity();
         let empty_text = if self.is_history_empty {
             "学習した変換はない。"

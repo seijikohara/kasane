@@ -10,12 +10,12 @@ use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordC
 
 use super::{
     actions::Cancel,
-    notice::{Kind, Notice, footer},
+    notice::{Kind, Notice, STORAGE, failure, footer},
 };
 use crate::{
     assets::Icon,
     storage::Storage,
-    theme::{ActiveTheme as _, Theme},
+    theme::{self, Theme},
     ui::{
         components::{Button, Choice, caption, card, radio_group},
         list::{Command, ListState, Row, empty_message},
@@ -25,6 +25,9 @@ use crate::{
 
 /// 書き出すファイルの名前。
 const EXPORT_NAME: &str = "Kasane ユーザー辞書.txt";
+
+/// 利用者が選んだファイル。失敗の説明で使う。
+const CHOSEN_FILE: &str = "選んだファイル";
 
 /// UTF-16(リトルエンディアン)のファイルの先頭にある目印。
 const UTF16_MARK: [u8; 2] = [0xFF, 0xFE];
@@ -103,7 +106,7 @@ impl WordList {
             Ok(dictionary) => this.dictionary = dictionary,
             Err(error) => this.report(
                 Kind::Error,
-                format!("ユーザー辞書を読み取れない: {error}"),
+                failure("ユーザー辞書を読み取れない", STORAGE, &error),
                 cx,
             ),
         }
@@ -175,7 +178,7 @@ impl WordList {
             Err(error) => {
                 self.report(
                     Kind::Error,
-                    format!("ユーザー辞書を保存できない: {error}"),
+                    failure("ユーザー辞書を保存できない", STORAGE, &error),
                     cx,
                 );
                 None
@@ -411,7 +414,11 @@ impl WordList {
                 return;
             }
             Err(error) => {
-                self.report(Kind::Error, format!("ファイルを読み取れない: {error}"), cx);
+                self.report(
+                    Kind::Error,
+                    failure("ファイルを読み取れない", CHOSEN_FILE, &error),
+                    cx,
+                );
                 return;
             }
         };
@@ -458,7 +465,10 @@ impl WordList {
             };
             let (kind, text) = match fs::write(file, text) {
                 Ok(()) => (Kind::Info, format!("{count} 件の単語を書き出した。")),
-                Err(error) => (Kind::Error, format!("ファイルに書き込めない: {error}")),
+                Err(error) => (
+                    Kind::Error,
+                    failure("ファイルに書き込めない", CHOSEN_FILE, &error),
+                ),
             };
             drop(this.update(cx, |this, cx| this.report(kind, text, cx)));
         })
@@ -525,23 +535,35 @@ impl WordList {
                     ),
             )
             .children(self.form_error.as_ref().map(|error| error.text(theme)))
-            .child(div().flex().child(radio_group(
-                Choice {
-                    label: "品詞",
-                    options: &WordClass::ALL,
-                    selected: self.class,
-                    option_label: WordClass::label,
-                    is_enabled: true,
-                },
-                theme,
-                move |class, cx| {
-                    // ウィンドウを閉じた後の操作は、結果を使わない。
-                    drop(this.update(cx, |this, cx| {
-                        this.class = class;
-                        cx.notify();
-                    }));
-                },
-            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .child(caption(theme).child("品詞"))
+                    .child(
+                        radio_group(
+                            Choice {
+                                label: "品詞",
+                                options: &WordClass::ALL,
+                                selected: self.class,
+                                option_label: WordClass::label,
+                                is_enabled: true,
+                            },
+                            theme,
+                            move |class, cx| {
+                                // ウィンドウを閉じた後の操作は、結果を使わない。
+                                drop(this.update(cx, |this, cx| {
+                                    this.class = class;
+                                    cx.notify();
+                                }));
+                            },
+                        )
+                        .aria_description(usage(self.class)),
+                    )
+                    .child(caption(theme).child(usage(self.class))),
+            )
     }
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -575,7 +597,7 @@ impl WordList {
                 .into_any_element(),
             ]
         };
-        row.render(&self.list, window, cx.theme(), buttons)
+        row.render(&self.list, window, &theme::for_window(window, cx), buttons)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -595,8 +617,8 @@ impl WordList {
 }
 
 impl Render for WordList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &*theme::for_window(window, cx);
         let this = cx.weak_entity();
         let empty_text = if self.dictionary.words().is_empty() {
             "登録した単語はない。"
@@ -671,6 +693,21 @@ impl Render for WordList {
                     }));
                 },
             ))
+    }
+}
+
+/// 品詞の用途を返す。
+const fn usage(class: WordClass) -> &'static str {
+    match class {
+        WordClass::ProperNoun => "製品、作品、プロジェクトの名前に使う。",
+        WordClass::Noun => "一般の名詞に使う。",
+        WordClass::VerbalNoun => "「する」を続けて動詞になる名詞に使う。",
+        WordClass::FamilyName => "人の姓に使う。",
+        WordClass::GivenName => "人の名に使う。",
+        WordClass::Place => "場所の名前に使う。",
+        WordClass::Organization => "会社と団体の名前に使う。",
+        WordClass::Adverb => "動詞と形容詞を修飾する語に使う。",
+        WordClass::Abbreviation => "短い読みから入力する定型文とメールアドレスに使う。",
     }
 }
 

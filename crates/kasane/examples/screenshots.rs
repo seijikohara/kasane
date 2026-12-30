@@ -22,7 +22,7 @@ use image::{
 use kasane::{
     assets::Assets,
     host::{Host, Resources},
-    settings_window::{self, Section, SettingsWindow, WINDOW_SIZE},
+    settings_window::{self, InputSourceMonitor, Section, SettingsWindow, WINDOW_SIZE},
     storage::{CandidateSize, Storage},
     theme::{ActiveTheme as _, Theme},
     ui::candidate_panel::{CandidatePanel, Layout},
@@ -151,7 +151,7 @@ impl Render for Editor {
                     .children(self.view.clauses.iter().map(|clause| {
                         div()
                             .mr(px(1.))
-                            .border_color(theme.focus_ring)
+                            .border_color(theme.focus_ring.unwrap_or(theme.text))
                             .map(|this| {
                                 if clause.is_focused {
                                     this.border_b_2()
@@ -279,7 +279,7 @@ fn render_typing(typing: &Typing, host: &Host, directory: &Path) -> Result<()> {
         let panel = view.panel.as_ref().map(|content| {
             let panel = cx.new(|cx| CandidatePanel::new(|_, _| {}, window, cx));
             let layout = panel.update(cx, |panel, cx| {
-                panel.show(content, CandidateSize::default(), false, window, cx)
+                panel.show(content, CandidateSize::default(), Pixels::MAX, window, cx)
             });
             (panel, layout)
         });
@@ -305,11 +305,18 @@ fn render_settings(
         cx.new(|cx| {
             let mut settings = SettingsWindow::new(storage, section, window, cx);
             if name == INPUT_SOURCE_GUIDE {
-                settings.guide_until_added(|| false, cx);
+                let monitor = InputSourceMonitor {
+                    is_added: Box::new(|| false),
+                    is_covered: Box::new(|| false),
+                    asks_for_permission: false,
+                };
+                settings.guide_until_added(monitor, cx);
             }
             settings
         })
     })?;
+    // 手前にあるウィンドウの色で描く。
+    cx.update_window(window.into(), |_, window, _| window.activate_window())?;
     save(&mut cx, window.into(), theme, name, directory)
 }
 

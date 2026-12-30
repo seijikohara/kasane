@@ -25,11 +25,20 @@ readonly installed="$HOME/Library/Input Methods/Kasane.app"
 readonly settings="System Settings"
 readonly kasane_settings="Kasane の設定"
 readonly guide="入力ソースに Kasane を追加する"
+readonly guide_after_adding="Kasane を追加した"
 readonly sentence="kyouhaiitenkidesu"
 readonly converted="今日はいい天気です"
 
 # キーコード
-readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 f10_key=109 quote_key=39
+readonly return_key=36 space_key=49 eisu_key=102 kana_key=104 down_key=125 delete_key=51 r_key=15 w_key=13 tab_key=48 f10_key=109 quote_key=39
+# JIS キーボードの「:」「[」「]」「¥」「_」。「:」は、英字の配列の「'」と同じ位置にある。
+readonly jis_colon=39 jis_open=30 jis_close=42 jis_yen=93 jis_underscore=94
+
+# メモリの上限(MB)と、待機中の CPU の使用率の上限(%)。README に記載した測定値に、環境の差を
+# 見込んだ余裕を加える。
+readonly max_idle_memory=40 max_memory=120 max_settings_memory=60 max_idle_cpu=1.0
+# CPU の使用率を測る秒数。
+readonly cpu_seconds=10
 
 cd "$(dirname "$0")/.."
 tool="$(mktemp -d)/tool"
@@ -51,12 +60,29 @@ capture() {
     echo "::warning::画面を記録できない: $1"
 }
 
+# Kasane の異常終了の記録がある場合は、記録をコピーし、失敗を返す。
+save_crash_reports() {
+    local reports
+    reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"
+    if [[ -n "$reports" ]]; then
+        echo "::error::Kasane の異常終了の記録がある" >&2
+        while read -r report; do cp "$report" "$output/"; done <<<"$reports"
+        return 1
+    fi
+}
+
 # 最後まで実行した場合だけ、成功とする。macOS の bash 3.2 は、未定義の変数で停止した時に
 # 終了コード 0 を返す。
 is_complete=false
 on_exit() {
     if [[ "$is_complete" != true ]]; then
+        save_crash_reports || true
         capture failure
+        # キーに応答しない原因が、Kasane の停止かどうかを区別する。
+        sample "$(input_method)" 1 -file "$output/sample.txt" >/dev/null 2>&1 || true
+        for name in Safari "Google Chrome"; do
+            echo "$name の題名: $("$tool" title "$name" || true)"
+        done
         for name in "$settings" "$kasane_settings"; do
             "$tool" dump "$name" >"$output/elements-${name// /-}.txt" || true
         done
@@ -83,6 +109,19 @@ expect() {
     echo "::error::$description: 期待は「${pattern}」、実際は「${actual}」" >&2
     return 1
 }
+
+# at_most <確かめる内容> <上限> <測定した値>
+at_most() {
+    if awk -v value="$3" -v limit="$2" 'BEGIN { exit !(value != "" && value + 0 <= limit + 0) }'; then
+        echo "ok: $1: $3(上限 $2)"
+    else
+        echo "::error::$1: 上限は「$2」、実際は「$3」" >&2
+        return 1
+    fi
+}
+
+input_method() { pgrep -f "/Kasane.app/Contents/MacOS/kasane$"; }
+settings_process() { pgrep -x kasane-settings; }
 
 select_kasane() {
     "$tool" activate "$1"
@@ -116,12 +155,22 @@ if [[ "$("$tool" shows "$settings" Allow)" == yes ]]; then
 else
     echo "システム設定が許可を求めないため、一覧から追加する。"
     "$tool" click "$kasane_settings" "キーボードの設定を開く"
+    # システム設定は、設定画面を覆う。
+    expect "追加の手順を、システム設定より手前に表示する" 1 "$tool" panels "$kasane_settings"
     "$tool" click "$settings" "Edit…"
     sleep 2
+    capture guide-panel
     "$tool" click "$settings" Add
     "$tool" click "$settings" "Use keyword to filter input sources"
+    # パネルがキーボードの操作の対象になると、続く入力がシステム設定に届かない。
+    left="$("$tool" left "$kasane_settings")"
+    "$tool" drag "$kasane_settings" "1. 「Input Sources」の「Edit…」を押す。" -200 0
+    moved_left() { echo "$((left - $("$tool" left "$kasane_settings")))"; }
+    expect "パネルを左に動かす" "[12][0-9][0-9]" moved_left
     "$tool" type japanese
+    expect "パネルを動かした後も、システム設定に入力する" yes "$tool" shows "$settings" japanese
     sleep 2
+    capture guide-panel-moved
     "$tool" click "$settings" Japanese -1
     sleep 1
     "$tool" click "$settings" "Hiragana (Kasane)"
@@ -134,8 +183,20 @@ else
 fi
 expect "入力ソースに追加する" "*$identifier.Japanese*" "$tool" added "$identifier"
 expect "追加の手順を消す" no "$tool" shows "$kasane_settings" "$guide"
+expect "追加した後の操作を、システム設定より手前に表示する" 1 "$tool" panels "$kasane_settings"
+expect "追加の完了を表示する" yes "$tool" shows "$kasane_settings" "$guide_after_adding"
+sleep 1
+capture guide-after-adding
 osascript -e "quit app \"$settings\""
+expect "システム設定を終了すると、手前の案内を消す" 0 "$tool" panels "$kasane_settings"
+sleep 2
+expect "案内を消した後も、設定画面が動いている" "?*" settings_process
 capture guide-closed
+
+echo "== 入力の前のメモリ"
+expect "Kasane が動いている" "?*" input_method
+read -r current _ < <("$tool" memory "$(input_method)")
+at_most "入力の前のメモリ(MB)" "$max_idle_memory" "$current"
 
 echo "== テキストエディット"
 touch "$output/document.txt"
@@ -195,6 +256,13 @@ expect "ホイールで次のページに移る" no "$tool" shows Kasane 川に
 capture candidates-next-page
 "$tool" press Kasane 前のページ
 expect "支援技術の「押す」で前のページに戻る" yes "$tool" shows Kasane 川に
+# 一覧の大きさが変わると、2 回目のクリックが一覧の外に届き、入力を確定する。
+"$tool" click Kasane 次のページ 0 3
+expect "ボタンを続けてクリックして、最後のページに移る" no "$tool" shows Kasane 川に
+expect "ページを移っても、候補の一覧を表示し続ける" 1 "$tool" panels Kasane
+capture candidates-last-page
+for _ in {1..3}; do "$tool" press Kasane 前のページ; done
+expect "最初のページに戻る" yes "$tool" shows Kasane 川に
 "$tool" press Kasane 川に
 expect "支援技術の「押す」で候補を選ぶ" 川に橋をかける "$tool" text TextEdit
 expect "候補を選んだ後に、次の文節の候補を表示する" yes "$tool" shows Kasane 橋を
@@ -244,6 +312,20 @@ show_candidates "縦書き" left
 capture candidates-vertical
 "$tool" key "$return_key"
 
+echo "== JIS キーボード"
+open_document jis.txt
+select_kasane TextEdit
+"$tool" key "jis+$jis_open"
+"$tool" type nihongo
+"$tool" key "jis+$jis_close"
+expect "JIS キーボードのかぎ括弧を入力する" 「日本語」 "$tool" text TextEdit
+"$tool" key "$return_key" "$return_key" "jis+$jis_yen" "jis+shift+$jis_underscore" "$return_key" "$return_key"
+expect "JIS キーボードだけにあるキーで入力する" "「日本語」⏎￥＿⏎" "$tool" text TextEdit
+"$tool" type kanji
+"$tool" key "jis+control+$jis_colon"
+expect "JIS キーボードの ⌃: で英字に変える" "「日本語」⏎￥＿⏎kanji" "$tool" text TextEdit
+"$tool" key "$return_key"
+
 # 入力欄の内容を、ウィンドウの題名に表示するページ。
 cat >"$output/page.html" <<'HTML'
 <!doctype html>
@@ -252,7 +334,15 @@ cat >"$output/page.html" <<'HTML'
 <textarea autofocus rows="8" cols="60"></textarea>
 <script>
   const area = document.querySelector("textarea");
-  area.addEventListener("input", () => { document.title = `[${area.value}]`; });
+  // 届いた Return キーの数を題名に加える。応答しない時に、キーが届いたかどうかを区別する。
+  let returns = 0;
+  const show = () => { document.title = `[${area.value}] return: ${returns}`; };
+  area.addEventListener("input", show);
+  area.addEventListener("keydown", (event) => {
+    if (event.code !== "Enter") return;
+    returns += 1;
+    show();
+  });
   area.focus();
 </script>
 HTML
@@ -308,8 +398,17 @@ capture terminal-reverted
 "$tool" key "$return_key" "$return_key"
 expect "ターミナルで読みに戻す" 日本語$'\n'にほんご cat "$output/terminal.txt"
 
+echo "== 入力の後のメモリと CPU"
+# 言語モデルは、最後の変換から 3 分が経過するまでメモリに残る。
+sleep 3
+read -r current peak < <("$tool" memory "$(input_method)")
+echo "言語モデルを保持する間のメモリ: $current MB"
+# 上限を超えた場合に、増えた部分を調べる。
+sudo footprint "$(input_method)" | tee "$output/memory.txt" >/dev/null || echo "::warning::メモリの内訳を記録できない"
+at_most "入力中の最大のメモリ(MB)" "$max_memory" "$peak"
+at_most "待機中の CPU の使用率(%)" "$max_idle_cpu" "$("$tool" cpu "$(input_method)" "$cpu_seconds")"
+
 echo "== 設定画面"
-settings_process() { pgrep -x kasane-settings; }
 expect "手前のアプリはターミナルである" Terminal "$tool" front
 "$tool" choose "設定…"
 expect "入力メニューで、設定画面を手前に表示する" "$kasane_settings" "$tool" front
@@ -320,10 +419,62 @@ select_kasane Terminal
 "$tool" choose "設定…"
 expect "入力メニューで、設定画面を開く" "$kasane_settings" "$tool" front
 capture settings
+"$tool" click "$kasane_settings" 入力
+"$tool" key "$tab_key"
+sleep 1
+capture settings-focus
+sleep 3
+read -r current _ < <("$tool" memory "$(settings_process)")
+at_most "設定画面のメモリ(MB)" "$max_settings_memory" "$current"
+
+echo "== 設定画面の外観とメニュー"
+for menu in "$kasane_settings" 編集 表示 ウインドウ ヘルプ; do
+    echo "$menu: $("$tool" menu "$kasane_settings" "$menu")"
+done
+expect "フルスクリーンの項目は 1 つだけある" フルスクリーンにする "$tool" menu "$kasane_settings" 表示
+expect "ウインドウのメニューに、標準の項目がある" "*拡大/縮小*" "$tool" menu "$kasane_settings" ウインドウ
+# 列に収まらない単語は、吹き出しに表示する。
+readonly long_word="いつもお世話になっております。先日のお打ち合わせでは、貴重なお時間をいただき、ありがとうございました。"
+printf 'おせわ\t%s\t短縮よみ\n' "$long_word" \
+    >"$HOME/Library/Application Support/Kasane/user_dictionary.tsv"
+use_dark_appearance() {
+    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1" ||
+        echo "::warning::外観を切り替えられない"
+}
+use_dark_appearance true
+# 起動し直した設定画面と入力メソッドは、新しいアクセントカラーを使う。
+defaults write -g AppleAccentColor -int 6
+kill "$(settings_process)"
+expect "設定画面を終了する" "" settings_process
+select_kasane Terminal
+"$tool" choose "設定…"
+expect "暗い外観で、設定画面を開く" "$kasane_settings" "$tool" front
+"$tool" click "$kasane_settings" 入力
+"$tool" key "$tab_key"
+sleep 1
+capture settings-dark-general
+"$tool" click "$kasane_settings" ユーザー辞書
+"$tool" key "$tab_key"
+"$tool" hover "$kasane_settings" "おせわ、${long_word}、短縮よみ"
+sleep 2
+capture settings-dark-words
+"$tool" item "$kasane_settings" "拡大/縮小"
+sleep 2
+capture settings-zoomed
+expect "設定画面を、アクセントカラーのピンクで示す" "3[0-9][0-9]" "$tool" hue "$kasane_settings"
+# 「読み」の欄を操作の対象にしたまま、別のアプリを手前にする。ウィンドウがない Finder は手前に
+# 移せないため、開いてから閉じる。
+open -a Finder "$output"
+expect "Finder でフォルダを開く" "$(basename "$output")" "$tool" title Finder
+expect "Finder を手前に表示する" Finder "$tool" front
+"$tool" key "command+$w_key"
+expect "Finder のウィンドウを閉じる" "" "$tool" title Finder
+expect "Finder が手前のままである" Finder "$tool" front
+expect "手前にない設定画面では、強調の色を使わない" none "$tool" hue "$kasane_settings"
+capture settings-inactive
 
 echo "== 起動し直した後の入力"
 # 設定画面が動く間も、macOS は入力メソッドを起動して接続する。
-input_method() { pgrep -f "/Kasane.app/Contents/MacOS/kasane$"; }
 expect "Kasane が動き続ける" "?*" input_method
 expect "設定画面が動いている" "?*" settings_process
 kill "$(input_method)"
@@ -337,7 +488,14 @@ expect "macOS が入力メソッドを起動し直す" "?*" input_method
 sleep 2
 "$tool" type nihongo
 expect "起動し直した後に変換する" 日本語 "$tool" text TextEdit
-capture restarted
+"$tool" key "$space_key"
+expect "暗い外観で、候補の一覧を表示する" 1 "$tool" panels Kasane
+# ピンクの色相は約 330 度、既定の藍色の色相は約 200 度である。
+expect "選択した候補を、アクセントカラーのピンクで示す" "3[0-9][0-9]" "$tool" hue Kasane
+capture candidates-dark
+"$tool" key "$return_key"
+use_dark_appearance false
+defaults delete -g AppleAccentColor
 
 echo "== VoiceOver"
 open_document voiceover.txt
@@ -351,8 +509,11 @@ capture voiceover
 select_kasane TextEdit
 show_candidates "VoiceOver の起動中" below
 "$tool" key "$down_key"
-sleep 2
-capture voiceover-candidates
+# 字幕は、直前の文を読み終えた後に選んだ候補に変わり、続いて操作の案内に変わる。
+for _ in {1..4}; do
+    capture voiceover-candidates
+    sleep 0.5
+done
 expect "VoiceOver の起動中に、候補の一覧を表示し続ける" 1 "$tool" panels Kasane
 # 公開すると、VoiceOver のカーソルが入力中の文から一覧に移る。
 expect "VoiceOver の起動中に、候補の一覧をウィンドウとして公開しない" 0 "$tool" windows Kasane
@@ -373,13 +534,14 @@ show_candidates "フルスクリーン" below
 capture candidates-fullscreen
 "$tool" key "$return_key"
 expect "フルスクリーンで確定する" 0 "$tool" panels Kasane
+"$tool" activate "$kasane_settings"
+"$tool" item "$kasane_settings" フルスクリーンにする
+# macOS は、表示の状態に合わせて項目の名前を変える。
+expect "設定画面をフルスクリーンにする" "フルスクリーンを*" "$tool" menu "$kasane_settings" 表示
+sleep 2
+capture settings-fullscreen
 
 echo "== 終了の確認"
-reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"
-if [[ -n "$reports" ]]; then
-    echo "::error::Kasane の異常終了の記録がある" >&2
-    while read -r report; do cp "$report" "$output/"; done <<<"$reports"
-    exit 1
-fi
+save_crash_reports
 is_complete=true
 echo "すべて成功した。"

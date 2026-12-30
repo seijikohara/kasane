@@ -6,29 +6,24 @@
 //! `NSWindow` の操作は、GPUI の処理を直接呼び出す。GPUI がアプリの状態を更新している間に
 //! 操作すると panic するため、すべての操作を更新の外で行う。
 
-use std::{cell::RefCell, sync::OnceLock};
-
 use gpui::{
-    AppContext as _, AsyncApp, Bounds, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, point, px, size,
+    AppContext as _, AsyncApp, Bounds, Pixels, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use kasane_engine::{converter::Suggestion, session::Panel};
-use objc2::{
-    Message as _,
-    rc::Retained,
-    runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel},
-    sel,
-};
+use objc2::rc::Retained;
 use objc2_app_kit::{NSAccessibility as _, NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::client::Line;
 use crate::{
     accessibility,
     storage::CandidateSize,
     theme,
-    ui::candidate_panel::{self, Action, CandidatePanel, Layout},
+    ui::{
+        candidate_panel::{Action, CandidatePanel, Layout},
+        native,
+    },
 };
 
 /// 行と候補ウィンドウの間隔。
@@ -50,8 +45,6 @@ pub(super) struct PanelWindow {
     window: Retained<NSWindow>,
     view: Retained<NSView>,
     main_thread: MainThreadMarker,
-    /// 最後に読み上げを依頼した文。
-    announced: RefCell<Option<String>>,
 }
 
 impl PanelWindow {
@@ -86,21 +79,21 @@ impl PanelWindow {
                 cx.new(|cx| CandidatePanel::new(on_action, window, cx))
             })
             .await?;
-        let view = app.update(|cx| handle.update(cx, |_, window, _| native_view(window)))??;
+        let view = app.update(|cx| handle.update(cx, |_, window, _| native::view(window)))??;
         let window = view
             .window()
             .ok_or_else(|| anyhow::anyhow!("ビューがウィンドウに属していない"))?;
         let main_thread =
             MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("メインスレッドではない"))?;
         window.setHidesOnDeactivate(false);
-        refuse_keyboard_focus(&window)?;
+        native::remove_title_bar(&window);
+        native::refuse_keyboard_focus(&window)?;
         let this = Self {
             app,
             handle,
             window,
             view,
             main_thread,
-            announced: RefCell::default(),
         };
         this.warm_up();
         Ok(this)
@@ -117,7 +110,7 @@ impl PanelWindow {
             selected: None,
         };
         if self
-            .update(&sample, CandidateSize::default(), false)
+            .update(&sample, CandidateSize::default(), Pixels::MAX)
             .is_some()
         {
             self.draw();
@@ -130,9 +123,6 @@ impl PanelWindow {
             self.app
                 .update(|cx| theme::refresh(cx.window_appearance(), cx));
         }
-        let Some(layout) = self.update(panel, size, line.is_vertical) else {
-            return;
-        };
         let screens: Vec<Screen> = NSScreen::screens(self.main_thread)
             .iter()
             .map(|screen| Screen {
@@ -140,42 +130,33 @@ impl PanelWindow {
                 visible: screen.visibleFrame(),
             })
             .collect();
+        let area = area(&line, &screens);
+        let Some(layout) = self.update(panel, size, max_height(&line, area)) else {
+            return;
+        };
         self.window
             .setLevel(NSPopUpMenuWindowLevel.max(level.saturating_add(1)));
         self.window
-            .setFrame_display(place(line, &layout, &screens), false);
+            .setFrame_display(place(&line, &layout, area), false);
         // 描画の前に表示すると、前回の内容が一瞬見える。
         self.draw();
         // VoiceOver のカーソルは、表示したウィンドウに移り、選択の変化に追従しない。ウィンドウを
-        // 支援技術の要素から外すことで入力中の文に留め、選択の変化は `announce` で伝える。
-        // `setAccessibilityHidden` では、カーソルの移動を防げない。VoiceOver を使わない時は、
-        // 音声コントロールのように、画面の部品を操作する支援技術のために公開する。
+        // 支援技術の要素から外し、カーソルを入力中の文に留める。VoiceOver は、選んだ候補を、
+        // 入力中の文の変化として読み上げる。`setAccessibilityHidden` では、カーソルの移動を
+        // 防げない。VoiceOver を使わない時は、音声コントロールのように、画面の部品を操作する
+        // 支援技術のために公開する。
         self.window
             .setAccessibilityElement(!accessibility::is_voice_over_enabled());
         self.window.orderFrontRegardless();
         self.window.invalidateShadow();
-        self.announce(panel);
-    }
-
-    /// 選択している候補が変わった時に、読み上げを依頼する。
-    ///
-    /// 候補ウィンドウはキーボードの操作の対象にならないため、スクリーンリーダーは選択の
-    /// 変化に気付かない。
-    fn announce(&self, panel: &Panel) {
-        let text = candidate_panel::announcement(panel);
-        if self.announced.replace(text.clone()) != text
-            && let Some(text) = text
-        {
-            accessibility::announce(&text, self.main_thread);
-        }
     }
 
     /// 内容を置き換え、内容に合う寸法を返す。
-    fn update(&self, panel: &Panel, size: CandidateSize, is_vertical: bool) -> Option<Layout> {
+    fn update(&self, panel: &Panel, size: CandidateSize, max_height: Pixels) -> Option<Layout> {
         self.app
             .update(|cx| {
                 self.handle.update(cx, |view, window, cx| {
-                    view.show(panel, size, is_vertical, window, cx)
+                    view.show(panel, size, max_height, window, cx)
                 })
             })
             .inspect_err(|error| log::error!("候補ウィンドウを更新できない: {error:#}"))
@@ -190,77 +171,20 @@ impl PanelWindow {
 
     /// 非表示にする。
     pub(super) fn hide(&self) {
-        self.announced.take();
         if self.window.isVisible() {
             self.window.orderOut(None);
         }
     }
 }
 
-/// ウィンドウが、キーボードの操作の対象になることを拒む。
-///
-/// VoiceOver は、表示したウィンドウを操作の対象にする。対象になると、macOS が入力先との接続を
-/// 切り、入力の途中で確定する。GPUI のウィンドウは常に対象になることを認めるため、判定の
-/// メソッドだけを置き換えたクラスに替える。
-fn refuse_keyboard_focus(window: &NSWindow) -> anyhow::Result<()> {
-    const extern "C-unwind" fn refuse(_: &AnyObject, _: Sel) -> Bool {
-        Bool::NO
-    }
+/// ウィンドウを置ける範囲の、左下と右上の位置。
+type Area = (NSPoint, NSPoint);
 
-    static CLASS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
-
-    let object: &AnyObject = window.as_ref();
-    let superclass = object.class();
-    let class = CLASS
-        .get_or_init(|| {
-            let mut builder = ClassBuilder::new(c"KasaneCandidatePanel", superclass)?;
-            for method in [sel!(canBecomeKeyWindow), sel!(canBecomeMainWindow)] {
-                // SAFETY: どちらのメソッドも引数がなく、`BOOL` を返す。
-                unsafe {
-                    builder.add_method(method, refuse as extern "C-unwind" fn(_, _) -> _);
-                }
-            }
-            Some(builder.register())
-        })
-        .filter(|class| class.superclass() == Some(superclass))
-        .ok_or_else(|| anyhow::anyhow!("候補ウィンドウのクラスを作れない"))?;
-    // SAFETY: `class` は、現在のクラスの直接の派生クラスであり、インスタンス変数を加えない。
-    // 置き換えるメソッドの型は、元のメソッドと一致する。このコードは、ウィンドウを操作する
-    // メインスレッドで動く。
-    unsafe { AnyObject::set_class(object, class) };
-    Ok(())
-}
-
-fn native_view(window: &gpui::Window) -> anyhow::Result<Retained<NSView>> {
-    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window)
-        .map_err(|error| anyhow::anyhow!("ウィンドウを取得できない: {error}"))?
-        .as_raw()
-    else {
-        anyhow::bail!("AppKit のウィンドウではない");
-    };
-    // SAFETY: GPUI は、開いているウィンドウのビューのポインタを返す。このコードは、ビューを
-    // 所有するメインスレッドで動く。
-    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    Ok(view.retain())
-}
-
-/// ウィンドウの範囲を決める。
-///
-/// 横書きでは行の下に、縦書きでは行の左に置く。次の行がある側である。画面に収まらない場合は、
-/// 行の反対側に置く。ページを移動しても同じ側に置くため、最も大きいページで判断する。
-fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
-    let size = NSSize::new(layout.size.width.to_f64(), layout.size.height.to_f64());
-    let (max_width, max_height) = (
-        layout.max_size.width.to_f64(),
-        layout.max_size.height.to_f64(),
-    );
-    let NSRect {
-        origin,
-        size: line_size,
-    } = line.rect;
-    let (right, top) = (origin.x + line_size.width, origin.y + line_size.height);
+/// 行がある画面のうち、ウィンドウを置ける範囲を返す。
+fn area(line: &Line, screens: &[Screen]) -> Area {
+    let origin = line.rect.origin;
     // 行は、Dock やメニューバーの横にあることもある。
-    let area = screens
+    let visible = screens
         .iter()
         .find(|screen| {
             let NSRect { origin: min, size } = screen.frame;
@@ -268,7 +192,7 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
                 && (min.y..min.y + size.height).contains(&origin.y)
         })
         .map(|screen| screen.visible);
-    let (min, max) = area.map_or(
+    visible.map_or(
         (
             NSPoint::new(f64::MIN, f64::MIN),
             NSPoint::new(f64::MAX, f64::MAX),
@@ -277,9 +201,34 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
             let max = NSPoint::new(origin.x + size.width, origin.y + size.height);
             (origin, max)
         },
-    );
+    )
+}
+
+/// 行に重ならずに置ける、ウィンドウの高さの上限を返す。横書きでは、行の下と上の広い側を使う。
+fn max_height(line: &Line, (min, max): Area) -> Pixels {
+    let height = if line.is_vertical {
+        max.y - min.y
+    } else {
+        let bottom = line.rect.origin.y;
+        let top = bottom + line.rect.size.height;
+        (bottom - min.y).max(max.y - top) - LINE_GAP
+    };
+    height.into()
+}
+
+/// ウィンドウの範囲を決める。
+///
+/// 横書きでは行の下に、縦書きでは行の左に置く。次の行がある側である。画面に収まらない場合は、
+/// 行の反対側に置く。
+fn place(line: &Line, layout: &Layout, (min, max): Area) -> NSRect {
+    let size = NSSize::new(layout.size.width.to_f64(), layout.size.height.to_f64());
+    let NSRect {
+        origin,
+        size: line_size,
+    } = line.rect;
+    let (right, top) = (origin.x + line_size.width, origin.y + line_size.height);
     let position = if line.is_vertical {
-        let x = if origin.x - LINE_GAP - max_width >= min.x {
+        let x = if origin.x - LINE_GAP - size.width >= min.x {
             origin.x - LINE_GAP - size.width
         } else {
             (right + LINE_GAP).min(max.x - size.width)
@@ -287,7 +236,7 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
         let y = (top - size.height).min(max.y - size.height).max(min.y);
         NSPoint::new(x, y)
     } else {
-        let y = if origin.y - LINE_GAP - max_height >= min.y {
+        let y = if origin.y - LINE_GAP - size.height >= min.y {
             origin.y - LINE_GAP - size.height
         } else {
             (top + LINE_GAP).min(max.y - size.height)
@@ -322,25 +271,32 @@ mod tests {
         },
     };
 
-    fn layout(height: f32) -> Layout {
-        Layout {
-            size: size(px(200.), px(height)),
-            max_size: size(px(300.), px(100.)),
-            text_inset: px(13.),
-        }
-    }
+    const LAYOUT: Layout = Layout {
+        size: size(px(200.), px(100.)),
+        text_inset: px(13.),
+    };
 
-    fn origin_of(x: f64, y: f64, height: f32) -> (f64, f64) {
+    fn origin(x: f64, y: f64) -> (f64, f64) {
         let line = Line {
             rect: NSRect::new(NSPoint::new(x, y), NSSize::new(1., 20.)),
             is_vertical: false,
         };
-        let frame = place(line, &layout(height), &[SCREEN]);
+        let frame = place(&line, &LAYOUT, area(&line, &[SCREEN]));
         (frame.origin.x, frame.origin.y)
     }
 
-    fn origin(x: f64, y: f64) -> (f64, f64) {
-        origin_of(x, y, 100.)
+    #[test]
+    fn uses_the_larger_side_of_the_line() {
+        let height = |y, is_vertical| {
+            let line = Line {
+                rect: NSRect::new(NSPoint::new(300., y), NSSize::new(1., 20.)),
+                is_vertical,
+            };
+            max_height(&line, area(&line, &[SCREEN]))
+        };
+        assert_eq!(height(500., false), px(416.));
+        assert_eq!(height(300., false), px(456.));
+        assert_eq!(height(300., true), px(700.));
     }
 
     #[test]
@@ -359,12 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn stays_on_the_same_side_when_the_page_becomes_shorter() {
-        assert_eq!(origin_of(300., 150., 40.), (287., 174.));
-        assert_eq!(origin_of(300., 400., 40.), (287., 356.));
-    }
-
-    #[test]
     fn stays_on_the_screen() {
         assert_eq!(origin(990., 400.).0, 800.);
         assert_eq!(origin(2., 400.).0, 0.);
@@ -377,13 +327,11 @@ mod tests {
                 rect: NSRect::new(NSPoint::new(x, y), NSSize::new(20., 1.)),
                 is_vertical: true,
             };
-            let frame = place(line, &layout(100.), &[SCREEN]);
+            let frame = place(&line, &LAYOUT, area(&line, &[SCREEN]));
             (frame.origin.x, frame.origin.y)
         };
         assert_eq!(origin(500., 400.), (296., 301.));
         assert_eq!(origin(100., 400.), (124., 301.));
-        // 現在のページは収まるが、最も幅の広いページは収まらない。
-        assert_eq!(origin(250., 400.), (274., 301.));
         assert_eq!(origin(500., 100.), (296., 80.));
     }
 }

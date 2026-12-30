@@ -56,7 +56,8 @@ const PADDING: Pixels = px(4.);
 const ROW_PADDING: Pixels = px(8.);
 const GAP: Pixels = px(12.);
 const BORDER_WIDTH: Pixels = px(1.);
-const CORNER_RADIUS: Pixels = px(9.);
+/// 手前のアプリに重ねるパネルの、角の丸み。
+pub const CORNER_RADIUS: Pixels = px(9.);
 const ROW_CORNER_RADIUS: Pixels = px(6.);
 const MIN_WIDTH: Pixels = px(120.);
 /// 長い予測は、末尾を省略して表示する。

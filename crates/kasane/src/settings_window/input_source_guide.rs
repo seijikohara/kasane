@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use gpui::{
     AppContext as _, AsyncApp, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Render, Size,
-    WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    prelude::*, px, size, text,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, div, point, prelude::*, px, size, text,
 };
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{MainThreadMarker, NSLocale, NSPoint};
@@ -21,6 +21,7 @@ use crate::{
     input_source,
     theme::{self, ActiveTheme as _, Theme},
     ui::{
+        candidate_panel::CORNER_RADIUS,
         components::{Button, caption, card},
         native,
     },
@@ -29,8 +30,8 @@ use crate::{
 /// 入力ソースへの追加と、システム設定の表示を確かめる間隔。
 pub(super) const CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
-/// パネルの大きさ。システム設定の「+」と「完了」のボタンの間に収まる。
-const PANEL_SIZE: Size<Pixels> = size(px(470.), px(92.));
+/// パネルの大きさ。手順の 2 行が、折り返さずに収まる。
+const PANEL_SIZE: Size<Pixels> = size(px(520.), px(84.));
 /// パネルと、Dock を除く画面の下端の間隔。
 const PANEL_MARGIN: f64 = 12.;
 
@@ -266,6 +267,7 @@ impl Render for GuidePanel {
             .pr_2()
             .py_2()
             .bg(theme.floating)
+            .rounded(CORNER_RADIUS)
             .border_1()
             .border_color(theme.accent)
             .text_color(theme.text)
@@ -378,6 +380,7 @@ async fn open(
             PANEL_SIZE,
         ))),
         titlebar: None,
+        window_background: WindowBackgroundAppearance::Transparent,
         focus: false,
         show: false,
         kind: WindowKind::PopUp,

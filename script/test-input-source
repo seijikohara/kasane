@@ -394,16 +394,21 @@ read -r current _ < <("$tool" memory "$(settings_process)")
 at_most "設定画面のメモリ(MB)" "$max_settings_memory" "$current"
 
 echo "== 設定画面の外観とメニュー"
-for menu in Kasane 編集 表示 ウインドウ ヘルプ; do
+for menu in "$kasane_settings" 編集 表示 ウインドウ ヘルプ; do
     echo "$menu: $("$tool" menu "$kasane_settings" "$menu")"
 done
+expect "フルスクリーンの項目は 1 つだけある" フルスクリーンにする "$tool" menu "$kasane_settings" 表示
 expect "ウインドウのメニューに、標準の項目がある" "*拡大/縮小*" "$tool" menu "$kasane_settings" ウインドウ
-# 長い単語の全文を、吹き出しに表示する。
+# 列に収まらない単語は、吹き出しに表示する。
 readonly long_word="いつもお世話になっております。先日のお打ち合わせでは、貴重なお時間をいただき、ありがとうございました。"
 printf 'おせわ\t%s\t短縮よみ\n' "$long_word" \
     >"$HOME/Library/Application Support/Kasane/user_dictionary.tsv"
-# macOS の外観とアクセントカラーは、起動し直したアプリから使う。
-defaults write -g AppleInterfaceStyle Dark
+use_dark_appearance() {
+    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1" ||
+        echo "::warning::外観を切り替えられない"
+}
+use_dark_appearance true
+# 起動し直したアプリは、新しいアクセントカラーを使う。
 defaults write -g AppleAccentColor -int 6
 kill "$(settings_process)"
 expect "設定画面を終了する" "" settings_process
@@ -416,7 +421,7 @@ sleep 1
 capture settings-dark-general
 "$tool" click "$kasane_settings" ユーザー辞書
 "$tool" key "$tab_key"
-"$tool" hover "$kasane_settings" "おせわ、$long_word、短縮よみ"
+"$tool" hover "$kasane_settings" "おせわ、${long_word}、短縮よみ"
 sleep 2
 capture settings-dark-words
 "$tool" item "$kasane_settings" "拡大/縮小"
@@ -444,6 +449,7 @@ expect "暗い外観で、候補の一覧を表示する" 1 "$tool" panels Kasan
 sleep 1
 capture candidates-dark
 "$tool" key "$return_key"
+use_dark_appearance false
 
 echo "== VoiceOver"
 open_document voiceover.txt
@@ -479,6 +485,12 @@ show_candidates "フルスクリーン" below
 capture candidates-fullscreen
 "$tool" key "$return_key"
 expect "フルスクリーンで確定する" 0 "$tool" panels Kasane
+"$tool" activate "$kasane_settings"
+"$tool" item "$kasane_settings" フルスクリーンにする
+# macOS は、表示の状態に合わせて項目の名前を変える。
+expect "設定画面をフルスクリーンにする" "フルスクリーン[!に]*" "$tool" menu "$kasane_settings" 表示
+sleep 2
+capture settings-fullscreen
 
 echo "== 終了の確認"
 reports="$(find "$HOME/Library/Logs/DiagnosticReports" -iname '*kasane*' 2>/dev/null || true)"

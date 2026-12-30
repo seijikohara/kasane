@@ -6,6 +6,7 @@
 )]
 
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use objc2::sel;
 use objc2_app_kit::NSApplication;
 use objc2_foundation::{MainThreadMarker, NSString};
 
@@ -17,6 +18,8 @@ pub(super) const WINDOW_CONTEXT: &str = "Settings";
 /// ユーザーガイドの場所。
 const GUIDE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/guide.md");
 
+const VIEW_MENU: &str = "表示";
+const FULL_SCREEN_ITEM: &str = "フルスクリーンにする";
 const WINDOW_MENU: &str = "ウインドウ";
 const HELP_MENU: &str = "ヘルプ";
 
@@ -100,10 +103,7 @@ pub(super) fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("検索", Find),
         ]),
-        Menu::new("表示").items([MenuItem::action(
-            "フルスクリーンの表示を切り替える",
-            ToggleFullScreen,
-        )]),
+        Menu::new(VIEW_MENU).items([MenuItem::action(FULL_SCREEN_ITEM, ToggleFullScreen)]),
         Menu::new(WINDOW_MENU).items([
             MenuItem::action("しまう", Minimize),
             MenuItem::action("拡大/縮小", Zoom),
@@ -117,10 +117,14 @@ pub(super) fn init(cx: &mut App) {
     }
 }
 
-/// ウインドウのメニューとヘルプのメニューを、macOS に伝える。
+/// 標準の役割を持つメニューと項目を、macOS に伝える。
 ///
-/// macOS は、ウインドウのメニューにウィンドウの一覧と配置の項目を、ヘルプのメニューに検索の
-/// 入力欄を加える。GPUI は、英語の名前のメニューだけを伝える。
+/// - ウインドウのメニューに、macOS がウィンドウの一覧と配置の項目を加える。
+/// - ヘルプのメニューに、macOS が検索の入力欄を加える。
+/// - フルスクリーンの項目がない場合は、macOS が項目を加える。独自の項目と重複しないように、
+///   標準のメソッドを割り当てる。項目の名前も、表示の状態に合わせて macOS が変える。
+///
+/// GPUI は、英語の名前のウインドウのメニューだけを伝える。
 fn assign_system_menus(main_thread: MainThreadMarker) {
     let application = NSApplication::sharedApplication(main_thread);
     let Some(menu) = application.mainMenu() else {
@@ -132,4 +136,14 @@ fn assign_system_menus(main_thread: MainThreadMarker) {
     };
     application.setWindowsMenu(submenu(WINDOW_MENU).as_deref());
     application.setHelpMenu(submenu(HELP_MENU).as_deref());
+    if let Some(item) = submenu(VIEW_MENU)
+        .and_then(|menu| menu.itemWithTitle(&NSString::from_str(FULL_SCREEN_ITEM)))
+    {
+        // SAFETY: `toggleFullScreen:` は、送信元の項目だけを引数に取る。対象を指定しないため、
+        // macOS が手前のウィンドウに送る。
+        unsafe {
+            item.setTarget(None);
+            item.setAction(Some(sel!(toggleFullScreen:)));
+        }
+    }
 }

@@ -111,6 +111,16 @@ func matches(_ name: String, _ text: String) -> [AXUIElement] {
     elements(of: name).map(\.element).filter { labels($0).contains(text) && frame($0).width > 0 }
 }
 
+/// 要素が現れるまで待つ。番号は 0 から数え、-1 は最後を表す。
+func waitForElement(_ name: String, _ text: String, _ number: Int = 0) -> AXUIElement {
+    for _ in 0..<attempts {
+        let found = matches(name, text)
+        if let element = number < 0 ? found.last : found.dropFirst(number).first { return element }
+        usleep(interval)
+    }
+    fail("\(name) に「\(text)」がない")
+}
+
 func activate(_ name: String) {
     guard let application = application(name) else { fail("\(name) が動いていない") }
     let element = AXUIElementCreateApplication(application.processIdentifier)
@@ -287,28 +297,15 @@ case "current":
 case "shows":
     print(matches(argument(1), argument(2)).isEmpty ? "no" : "yes")
 case "click":
-    let number = Int(argument(3)) ?? 0
-    for _ in 0..<attempts {
-        let found = matches(argument(1), argument(2))
-        if let element = number < 0 ? found.last : found.dropFirst(number).first {
-            // 入力メソッドを手前にすると、入力先のアプリの入力が終わる。
-            if application(argument(1))?.activationPolicy == .regular { activate(argument(1)) }
-            let point = center(element)
-            for _ in 0..<(Int(argument(4)) ?? 1) { click(point) }
-            exit(0)
-        }
-        usleep(interval)
-    }
-    fail("\(argument(1)) に「\(argument(2))」がない")
+    let element = waitForElement(argument(1), argument(2), Int(argument(3)) ?? 0)
+    // 入力メソッドを手前にすると、入力先のアプリの入力が終わる。
+    if application(argument(1))?.activationPolicy == .regular { activate(argument(1)) }
+    let point = center(element)
+    for _ in 0..<(Int(argument(4)) ?? 1) { click(point) }
 case "hover":
-    guard let element = matches(argument(1), argument(2)).first else {
-        fail("\(argument(1)) に「\(argument(2))」がない")
-    }
-    sendMouse([.mouseMoved], at: center(element))
+    sendMouse([.mouseMoved], at: center(waitForElement(argument(1), argument(2))))
 case "drag":
-    guard let element = matches(argument(1), argument(2)).first else {
-        fail("\(argument(1)) に「\(argument(2))」がない")
-    }
+    let element = waitForElement(argument(1), argument(2))
     guard let right = Double(argument(3)), let down = Double(argument(4)) else {
         fail("距離ではない: \(argument(3)) \(argument(4))")
     }

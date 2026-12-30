@@ -40,6 +40,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAccessibilityProtocols",
     "NSApplication",
     "NSAttributedString",
+    "NSColor",
+    "NSColorSpace",
     "NSEvent",
     "NSMenu",
     "NSMenuItem",
@@ -63,10 +65,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSDictionary",
     "NSError",
     "NSGeometry",
+    "NSLocale",
     "NSProcessInfo",
     "NSRange",
     "NSString",
     "NSURL",
+    "NSUserDefaults",
     "NSValue",
 ] }
 objc2-input-method-kit = { version = "0.3", default-features = false, features = [

@@ -9,9 +9,11 @@
 use std::{ffi::c_void, marker::PhantomData, path::Path, ptr::NonNull};
 
 use anyhow::{Context as _, Result, ensure};
-use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
+};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
-use objc2_foundation::{MainThreadMarker, NSOperatingSystemVersion, NSProcessInfo, ns_string};
+use objc2_foundation::{MainThreadMarker, NSOperatingSystemVersion, NSProcessInfo, NSString};
 
 use crate::bundle;
 
@@ -23,6 +25,9 @@ pub const ROMAN_MODE: &str = "com.apple.inputmethod.Roman";
 /// 入力ソースを追加する、システム設定の画面。
 pub const KEYBOARD_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
+
+/// システム設定のアプリの識別子。
+const SYSTEM_SETTINGS: &str = "com.apple.systempreferences";
 
 /// macOS が入力メソッドを探すディレクトリ。ホームディレクトリの下と、ルートの下にある。
 const INSTALLATION_DIRECTORY: &str = "Library/Input Methods";
@@ -161,8 +166,8 @@ pub fn show_permission_request(main_thread: MainThreadMarker) -> bool {
     if !asks_for_permission() {
         return false;
     }
-    NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!(
-        "com.apple.systempreferences"
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+        SYSTEM_SETTINGS,
     ))
     .iter()
     .find(|settings| settings.isFinishedLaunching())
@@ -175,8 +180,18 @@ pub fn show_permission_request(main_thread: MainThreadMarker) -> bool {
     })
 }
 
+/// システム設定が、手前のアプリであるかどうかを返す。
+#[must_use]
+pub fn is_system_settings_in_front() -> bool {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|application| application.bundleIdentifier())
+        .is_some_and(|identifier| identifier.to_string() == SYSTEM_SETTINGS)
+}
+
 /// 入力ソースへの追加で、macOS が利用者に許可を求めるかどうかを返す。
-fn asks_for_permission() -> bool {
+#[must_use]
+pub fn asks_for_permission() -> bool {
     !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(FIRST_VERSION_WITHOUT_PERMISSION)
 }
 

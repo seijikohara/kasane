@@ -7,9 +7,23 @@
     reason = "色は、赤・緑・青を 2 桁ずつ並べて書く"
 )]
 
-use gpui::{App, Context, FontFeatures, Global, Hsla, Subscription, Window, WindowAppearance, rgb};
+use gpui::{
+    App, Context, FontFeatures, Global, Hsla, Rgba, Subscription, Window, WindowAppearance, rgb,
+};
+use objc2_app_kit::{NSColor, NSColorSpace};
+use objc2_foundation::{NSUserDefaults, ns_string};
 
 use crate::accessibility;
+
+/// WCAG 2 が、小さい文字に求めるコントラスト比。
+const MIN_TEXT_CONTRAST: f32 = 4.5;
+
+/// 利用者が選んだ強調の色の、相対輝度の上限。明るい文字を重ねる配色で使う。
+const MAX_LUMINANCE_UNDER_LIGHT_TEXT: f32 = 0.18;
+/// 利用者が選んだ強調の色の、相対輝度の上限。濃い文字と、白いつまみを重ねる配色で使う。
+const MAX_LUMINANCE_UNDER_LIGHT_KNOB: f32 = 0.29;
+/// 相対輝度に合う明るさを探す回数。1 回ごとに、範囲を半分にする。
+const LIGHTNESS_STEPS: usize = 20;
 
 /// 1 つの外観の配色。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,17 +71,45 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
-    /// macOS の外観に合う配色を返す。
+    /// 現在の macOS の設定に合う配色を返す。
     #[must_use]
-    pub fn for_appearance(appearance: WindowAppearance, increases_contrast: bool) -> Self {
-        let theme = match appearance {
+    pub fn for_system(appearance: WindowAppearance) -> Self {
+        let mut theme = match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
             WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
         };
-        if increases_contrast {
-            theme.with_increased_contrast()
+        if let Some(color) = chosen_accent() {
+            theme = theme.with_accent(color);
+        }
+        if accessibility::increases_contrast() {
+            theme = theme.with_increased_contrast();
+        }
+        theme
+    }
+
+    /// 強調の色を、`color` と同じ色相の色に替える。
+    ///
+    /// 明るさは配色に合わせる。利用者が選んだ色のままでは、文字と面を見分けるコントラスト比を
+    /// 保てないためである。
+    #[must_use]
+    pub fn with_accent(self, color: Hsla) -> Self {
+        let max = if luminance(self.on_accent) > luminance(self.accent) {
+            MAX_LUMINANCE_UNDER_LIGHT_TEXT
         } else {
-            theme
+            MAX_LUMINANCE_UNDER_LIGHT_KNOB
+        };
+        let target = luminance(color).clamp(luminance(self.accent), max);
+        let accent = with_luminance(color, target);
+        let on_accent_muted = if contrast(self.on_accent_muted, accent) < MIN_TEXT_CONTRAST {
+            self.on_accent
+        } else {
+            self.on_accent_muted
+        };
+        Self {
+            accent,
+            on_accent_muted,
+            focus_ring: with_luminance(color, luminance(self.focus_ring)),
+            ..self
         }
     }
 
@@ -104,7 +146,7 @@ impl Theme {
             accent: color(0x4096C0),
             on_accent: color(0x0E1317),
             on_accent_muted: color(0x1A2126),
-            switch_off: color(0x5A6975),
+            switch_off: color(0x728290),
             knob: color(0xFFFFFF),
             focus_ring: color(0xA9DCF2),
             critical: color(0xF8958D),
@@ -158,10 +200,11 @@ pub fn follow_appearance<T: 'static>(window: &mut Window, cx: &mut Context<T>) -
     })
 }
 
-/// 現在の macOS の設定を、配色に反映する。GPUI は、「コントラストを上げる」の変更を
-/// 通知しない。
+/// 現在の macOS の設定を、配色と動きに反映する。GPUI は、アクセントカラー、「コントラストを
+/// 上げる」、「視差効果を減らす」の変更を通知しない。
 pub fn refresh(appearance: WindowAppearance, cx: &mut App) {
-    let theme = Theme::for_appearance(appearance, accessibility::increases_contrast());
+    cx.set_reduce_motion(accessibility::reduces_motion());
+    let theme = Theme::for_system(appearance);
     if *cx.theme() != theme {
         cx.set_global(theme);
         cx.refresh_windows();
@@ -178,44 +221,102 @@ fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
+/// 利用者が選んだアクセントカラーを返す。macOS の既定の「マルチカラー」では `None` を返す。
+/// 「マルチカラー」は、アプリの色を使う設定であるためである。
+fn chosen_accent() -> Option<Hsla> {
+    NSUserDefaults::standardUserDefaults().objectForKey(ns_string!("AppleAccentColor"))?;
+    let color =
+        NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    let [r, g, b] = [
+        color.redComponent(),
+        color.greenComponent(),
+        color.blueComponent(),
+    ]
+    .map(|channel| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "色の成分は 0 から 1 であり、画面の色の段階より細かい差を使わない"
+        )]
+        let channel = channel as f32;
+        channel
+    });
+    Some(Rgba { r, g, b, a: 1. }.into())
+}
+
+/// 色相と彩度を変えずに、相対輝度が `target` になる色を返す。
+fn with_luminance(color: Hsla, target: f32) -> Hsla {
+    let with_lightness = |l| Hsla { l, a: 1., ..color };
+    let (mut low, mut high) = (0., 1.);
+    for _ in 0..LIGHTNESS_STEPS {
+        let middle = f32::midpoint(low, high);
+        if luminance(with_lightness(middle)) < target {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    with_lightness(f32::midpoint(low, high))
+}
+
+/// WCAG 2 が定める相対輝度を返す。
+fn luminance(color: Hsla) -> f32 {
+    let Rgba { r, g, b, .. } = color.into();
+    let [r, g, b] = [r, g, b].map(|channel| {
+        if channel <= 0.040_45 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    [(0.2126, r), (0.7152, g), (0.0722, b)]
+        .map(|(weight, channel): (f32, f32)| weight * channel)
+        .iter()
+        .sum()
+}
+
+/// WCAG 2 が定めるコントラスト比を返す。
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::Rgba;
-
     use super::*;
 
-    /// WCAG 2 が、小さい文字に求めるコントラスト比。
-    const MIN_TEXT_CONTRAST: f32 = 4.5;
     /// WCAG 2 が、操作する部品に求めるコントラスト比。
     const MIN_CONTROL_CONTRAST: f32 = 3.;
 
-    fn luminance(color: Hsla) -> f32 {
-        let Rgba { r, g, b, .. } = color.into();
-        let [r, g, b] = [r, g, b].map(|channel| {
-            if channel <= 0.040_45 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
+    /// 既定の配色と、さまざまなアクセントカラーを選んだ時の配色を返す。
+    fn themes() -> Vec<Theme> {
+        let accents: Vec<Hsla> = (0_u8..12)
+            .flat_map(|hue| {
+                [(0., 0.5), (0.5, 0.2), (1., 0.5), (1., 0.8)]
+                    .map(|(s, l)| gpui::hsla(f32::from(hue) / 12., s, l, 1.))
+            })
+            .collect();
+        [Theme::dark(), Theme::light()]
+            .into_iter()
+            .flat_map(|theme| {
+                let chosen = accents
+                    .iter()
+                    .map(|&accent| theme.clone().with_accent(accent))
+                    .collect::<Vec<_>>();
+                std::iter::once(theme).chain(chosen)
+            })
+            .flat_map(|theme| [theme.clone(), theme.with_increased_contrast()])
+            .collect()
+    }
+
+    #[test]
+    fn keeps_the_hue_of_the_chosen_accent() {
+        let blue = color(0x007AFF);
+        for theme in [Theme::dark(), Theme::light()] {
+            let theme = theme.with_accent(blue);
+            for color in [theme.accent, theme.focus_ring] {
+                assert!((color.h - blue.h).abs() < 0.01, "{color}");
             }
-        });
-        [(0.2126, r), (0.7152, g), (0.0722, b)]
-            .map(|(weight, channel): (f32, f32)| weight * channel)
-            .iter()
-            .sum()
-    }
-
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
-    fn themes() -> [Theme; 4] {
-        [
-            Theme::dark(),
-            Theme::light(),
-            Theme::dark().with_increased_contrast(),
-            Theme::light().with_increased_contrast(),
-        ]
+        }
     }
 
     #[test]
@@ -248,6 +349,7 @@ mod tests {
                 // つまみの位置が、オンとオフを表す。
                 (theme.knob, theme.accent),
                 (theme.knob, theme.switch_off),
+                (theme.switch_off, theme.surface),
                 // 選択した項目。候補の一覧、選択肢、設定画面の一覧にある。
                 (theme.accent, theme.floating),
                 (theme.accent, theme.control),

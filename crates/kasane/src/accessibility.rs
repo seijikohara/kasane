@@ -1,4 +1,4 @@
-//! スクリーンリーダーへの通知。
+//! スクリーンリーダーへの通知と、macOS のアクセシビリティの設定。
 
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
@@ -43,4 +43,10 @@ pub fn is_voice_over_enabled() -> bool {
 #[must_use]
 pub fn increases_contrast() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+}
+
+/// macOS の「視差効果を減らす」が有効かどうかを返す。
+#[must_use]
+pub fn reduces_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }

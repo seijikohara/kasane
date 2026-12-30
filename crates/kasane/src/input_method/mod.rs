@@ -20,7 +20,6 @@ use objc2_input_method_kit::IMKServer;
 
 use self::{controller::Controller, panel_window::PanelWindow, server::Server};
 use crate::{
-    accessibility,
     host::{Host, Resources},
     input_source,
     storage::Storage,
@@ -90,10 +89,7 @@ fn start(
     on_ready: impl FnOnce(&mut AsyncApp) + 'static,
     cx: &mut App,
 ) {
-    cx.set_global(Theme::for_appearance(
-        cx.window_appearance(),
-        accessibility::increases_contrast(),
-    ));
+    cx.set_global(Theme::for_system(cx.window_appearance()));
     Server::install(host, cx.to_async());
 
     cx.spawn(async move |cx| {

@@ -62,6 +62,12 @@ const MIN_WIDTH: Pixels = px(120.);
 /// 長い予測は、末尾を省略して表示する。
 const MAX_WIDTH: Pixels = px(480.);
 
+/// 表示していないページのうち、幅を測る候補の数。すべてを測ると時間がかかるため、幅の見積もりが
+/// 大きい候補だけを測る。
+const MEASURED_CANDIDATES: usize = 4;
+/// 漢字とかなの幅を 1 とした時の、英字と半角の文字の幅の見積もり。
+const NARROW_WIDTH: f32 = 0.55;
+
 /// 予測を選ぶキーの表示。
 const SUGGESTION_HINT: &str = "tab";
 
@@ -81,10 +87,9 @@ type ActionHandler = Rc<dyn Fn(Action, &mut App)>;
 /// 内容に合うウィンドウの寸法。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
-    /// 内容が収まる大きさ。
+    /// すべてのページが収まる大きさ。ページを移動するボタンを続けてクリックできるように、
+    /// ページを移動しても変えない。
     pub size: Size<Pixels>,
-    /// ページを移動した時に、最も大きくなる大きさ。幅は、縦書きの場合だけ、他のページを含む。
-    pub max_size: Size<Pixels>,
     /// ウィンドウの左端から、候補の文字までの距離。
     pub text_inset: Pixels,
 }
@@ -152,7 +157,6 @@ impl CandidatePanel {
         &mut self,
         panel: &Panel,
         size: CandidateSize,
-        is_vertical: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Layout {
@@ -163,19 +167,16 @@ impl CandidatePanel {
         self.metrics = Metrics::new(size);
         self.scrolled = px(0.);
         cx.notify();
-        let mut layout = self.layout(window);
-        if is_vertical {
-            // すべての候補の幅を測ると時間がかかるため、幅で側を決める縦書きに限る。
-            layout.max_size.width = self.width(&rows(panel, 0..self.count), window);
-        }
-        layout
+        self.layout(&widest_rows(panel, self.metrics), window)
     }
 
-    /// 行が収まるウィンドウの幅を返す。
-    fn width(&self, rows: &[Row], window: &Window) -> Pixels {
+    /// 表示しているページと `others` の行が収まる、ウィンドウの幅を返す。
+    fn width(&self, others: &[Row], window: &Window) -> Pixels {
         let metrics = self.metrics;
-        let width = rows
+        let width = self
+            .rows
             .iter()
+            .chain(others)
             .map(|row| {
                 let number = if row.number.is_some() {
                     metrics.number_width
@@ -202,7 +203,8 @@ impl CandidatePanel {
             .clamp(MIN_WIDTH, MAX_WIDTH)
     }
 
-    fn layout(&self, window: &Window) -> Layout {
+    /// `others` は、表示していないページにある、幅の広い行である。
+    fn layout(&self, others: &[Row], window: &Window) -> Layout {
         let metrics = self.metrics;
         let frame = (PADDING + BORDER_WIDTH) * 2.;
         let footer = if self.position.is_some() || self.notice.is_some() {
@@ -210,17 +212,15 @@ impl CandidatePanel {
         } else {
             px(0.)
         };
-        let height = |rows: usize| metrics.row_height * rows + footer + frame;
+        let height = metrics.row_height * self.count.min(PAGE_SIZE) + footer + frame;
         let is_numbered = self.rows.iter().any(|row| row.number.is_some());
         let number = if is_numbered {
             metrics.number_width
         } else {
             px(0.)
         };
-        let width = self.width(&self.rows, window);
         Layout {
-            size: size(width, height(self.rows.len())),
-            max_size: size(width, height(self.count.min(PAGE_SIZE))),
+            size: size(self.width(others, window), height),
             text_inset: PADDING + BORDER_WIDTH + ROW_PADDING + number,
         }
     }
@@ -275,6 +275,7 @@ impl CandidatePanel {
             .aria_position_in_set(row.index + 1)
             .aria_size_of_set(self.count)
             .flex()
+            .flex_none()
             .items_center()
             .h(metrics.row_height)
             .px(ROW_PADDING)
@@ -311,6 +312,8 @@ impl CandidatePanel {
             .flex()
             .items_center()
             .justify_end()
+            // 最後のページの行が少ない時も、ボタンの位置を変えない。
+            .mt_auto()
             .h(FOOTER_HEIGHT)
             .line_height(FOOTER_HEIGHT)
             .font_features(tabular_digits())
@@ -380,6 +383,8 @@ impl Render for CandidatePanel {
             .id("candidates")
             .role(Role::ListBox)
             .aria_label("候補")
+            .flex()
+            .flex_col()
             .size_full()
             .p(PADDING)
             .bg(theme.floating)
@@ -420,6 +425,44 @@ fn text_width(text: &SharedString, font_size: Pixels, window: &Window) -> Pixels
         .text_system()
         .shape_line(text, font_size, &[run], None)
         .width()
+}
+
+/// 幅の見積もりが大きい順に、候補の行を返す。1 ページに収まる場合は、空の一覧を返す。
+fn widest_rows(panel: &Panel, metrics: Metrics) -> Vec<Row> {
+    let Panel::Candidates { items, .. } = panel else {
+        return Vec::new();
+    };
+    if items.len() <= PAGE_SIZE {
+        return Vec::new();
+    }
+    let mut widths: Vec<(usize, Pixels)> = items
+        .iter()
+        .map(|candidate| {
+            let note = candidate.note.map_or(px(0.), |note| {
+                GAP + estimated_width(note, metrics.note_font_size)
+            });
+            estimated_width(&candidate.surface, metrics.font_size) + note
+        })
+        .enumerate()
+        .collect();
+    widths.sort_by(|(_, a), (_, b)| b.as_f32().total_cmp(&a.as_f32()));
+    widths
+        .iter()
+        .take(MEASURED_CANDIDATES)
+        .flat_map(|&(index, _)| rows(panel, index..index + 1))
+        .collect()
+}
+
+/// 文字の種類から、文字列の幅を見積もる。
+fn estimated_width(text: &str, font_size: Pixels) -> Pixels {
+    let units: f32 = text
+        .chars()
+        .map(|character| match character {
+            '\0'..='\u{FF}' | '\u{FF61}'..='\u{FF9F}' => NARROW_WIDTH,
+            _ => 1.,
+        })
+        .sum();
+    font_size * units
 }
 
 /// 現在のページにある候補の、添字の範囲を返す。
@@ -588,8 +631,7 @@ mod tests {
             ]
             .map(|panel| {
                 view.update_in(cx, |view, window, cx| {
-                    view.show(&panel, CandidateSize::Small, false, window, cx)
-                        .size
+                    view.show(&panel, CandidateSize::Small, window, cx).size
                 })
             });
             assert!(after.width >= before.width);
@@ -600,39 +642,36 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keeps_the_height_of_the_longest_page(cx: &mut TestAppContext) {
+    fn grows_with_the_text_and_the_number_of_rows(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) =
             cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
-        let mut layout = |panel: &Panel, size| {
+        let mut height = |count, size| {
             view.update_in(cx, |view, window, cx| {
-                view.show(panel, size, false, window, cx)
+                view.show(&candidates(count, 0), size, window, cx)
+                    .size
+                    .height
             })
         };
-        let first = layout(&candidates(12, 0), CandidateSize::Medium);
-        let last = layout(&candidates(12, 11), CandidateSize::Medium);
-        assert!(last.size.height < first.size.height);
-        assert_eq!(first.max_size, first.size);
-        assert_eq!(last.max_size.height, first.size.height);
-        let large = layout(&candidates(12, 0), CandidateSize::Large);
-        assert!(large.size.height > first.size.height);
+        let few = height(3, CandidateSize::Medium);
+        let many = height(9, CandidateSize::Medium);
+        assert!(few < many);
+        assert!(many < height(9, CandidateSize::Large));
     }
 
     #[gpui::test]
-    fn measures_every_page_beside_a_vertical_line(cx: &mut TestAppContext) {
+    fn keeps_the_size_on_every_page(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) =
             cx.add_window_view(|window, cx| CandidatePanel::new(|_, _| {}, window, cx));
         let panel = |selected| {
-            let surface = |index| {
-                if index == 11 {
-                    "長い候補".repeat(4)
-                } else {
-                    "短".to_owned()
-                }
+            let surface = |index| match index {
+                10 => "ABC".to_owned(),
+                19 => "長い候補".repeat(4),
+                _ => "短".to_owned(),
             };
             Panel::Candidates {
-                items: (0..12)
+                items: (0..20)
                     .map(|index| Candidate::new(surface(index)))
                     .collect(),
                 selected,
@@ -640,14 +679,13 @@ mod tests {
                 forgetting: None,
             }
         };
-        let [first, last] = [0, 11].map(|selected| {
+        let [first, second, last] = [0, 9, 19].map(|selected| {
             view.update_in(cx, |view, window, cx| {
-                view.show(&panel(selected), CandidateSize::Medium, true, window, cx)
+                view.show(&panel(selected), CandidateSize::Medium, window, cx)
             })
         });
-        assert!(first.size.width < last.size.width);
-        assert_eq!(first.max_size, last.max_size);
-        assert_eq!(first.max_size.width, last.size.width);
+        assert_eq!(first, second);
+        assert_eq!(first, last);
     }
 
     #[gpui::test]
@@ -662,7 +700,7 @@ mod tests {
                 offset: 0,
                 forgetting: None,
             };
-            let layout = view.show(&panel, CandidateSize::Large, false, window, cx);
+            let layout = view.show(&panel, CandidateSize::Large, window, cx);
             let position = text_width(
                 &position_text(1_000, 1_000),
                 view.metrics.note_font_size,
@@ -689,7 +727,7 @@ mod tests {
         let show = |count, cx: &mut VisualTestContext| {
             view.update_in(cx, |view, window, cx| {
                 let panel = candidates(count, 0);
-                view.show(&panel, CandidateSize::Medium, false, window, cx);
+                view.show(&panel, CandidateSize::Medium, window, cx);
             });
         };
         let scroll = |delta, touch_phase, cx: &mut VisualTestContext| {

@@ -4,14 +4,14 @@
 //! キーを押す必要がなく、画面の外にある行にも届く。
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, FocusHandle, Hsla, KeyDownEvent, Pixels, Role,
-    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
-    relative,
+    AnyElement, Context, Div, ElementId, EmptyView, FocusHandle, Hsla, KeyDownEvent, Pixels, Role,
+    ScrollStrategy, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, div,
+    prelude::*, px, relative,
 };
 
 use crate::{
     theme::Theme,
-    ui::components::{caption, card, focus_ring, index_for_key},
+    ui::components::{Tooltip, caption, card, focus_ring, index_for_key},
 };
 
 const ROW_HEIGHT: Pixels = px(34.);
@@ -185,15 +185,13 @@ impl Row {
                 }
             })
             .child(
-                div()
+                shortened_text("leading", self.leading)
                     .w(relative(LEADING_RATIO))
                     .max_w(MAX_LEADING_WIDTH)
                     .flex_none()
-                    .truncate()
-                    .text_color(muted)
-                    .child(self.leading),
+                    .text_color(muted),
             )
-            .child(div().flex_1().min_w_0().truncate().child(self.text))
+            .child(shortened_text("text", self.text).flex_1().min_w_0())
             .child(caption(theme).text_color(muted).child(self.note))
             .child(
                 div()
@@ -202,6 +200,24 @@ impl Row {
                     .children(buttons(is_emphasized.then_some(theme.on_accent))),
             )
     }
+}
+
+/// 列に収まらない文字列の末尾を省略し、全文を吹き出しで表示する列を作る。
+fn shortened_text(id: &'static str, text: SharedString) -> Stateful<Div> {
+    let content = StyledText::new(text.clone());
+    let layout = content.layout().clone();
+    div()
+        .id(id)
+        .truncate()
+        .child(content)
+        .tooltip(move |_, cx| {
+            // GPUI は、吹き出しを出さないことを選べない。省略していない時は、何も描かない。
+            if layout.text() == text.as_str() {
+                cx.new(|_| EmptyView).into()
+            } else {
+                Tooltip::view(text.clone(), cx)
+            }
+        })
 }
 
 /// 一覧に行がない時の説明を作る。

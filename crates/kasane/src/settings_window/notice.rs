@@ -1,5 +1,7 @@
 //! 操作の結果の表示。
 
+use std::io;
+
 use gpui::{App, Div, SharedString, Window, div, prelude::*, text};
 use objc2_foundation::MainThreadMarker;
 
@@ -8,6 +10,34 @@ use crate::{
     theme::Theme,
     ui::components::{Button, CONTROL_HEIGHT, caption},
 };
+
+/// ユーザーのデータの保存場所。失敗の説明で使う。
+pub(super) const STORAGE: &str = "ホームの「ライブラリ/Application Support/Kasane」";
+
+/// 読み書きの失敗を、原因と対処を含む文で説明する。
+///
+/// `action` は失敗した操作、`place` は読み書きした場所である。macOS が返す説明は英語であり、対処を
+/// 含まないため、原因が分からない場合だけ表示する。
+pub(super) fn failure(action: &str, place: &str, error: &io::Error) -> String {
+    log::error!("{action}: {error}");
+    let reason = match error.kind() {
+        io::ErrorKind::PermissionDenied => {
+            format!("{place}のアクセス権がない。Finder の「情報を見る」で、アクセス権を確かめる。")
+        }
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            "空き容量がない。不要なファイルを削除してから、もう一度操作する。".to_owned()
+        }
+        io::ErrorKind::ReadOnlyFilesystem => format!("{place}は、読み取り専用である。"),
+        io::ErrorKind::NotFound => {
+            format!("{place}がない。移動または削除していないかを確かめる。")
+        }
+        io::ErrorKind::InvalidData => {
+            "ファイルの内容が壊れている。設定を変えると、元の内容を残して作り直す。".to_owned()
+        }
+        _ => format!("もう一度操作する。原因: {error}"),
+    };
+    format!("{action}。{reason}")
+}
 
 /// 操作の結果。
 #[derive(Clone, Debug)]
@@ -78,4 +108,28 @@ pub(super) fn footer(
                 Button::new("undo", "元に戻す").on_click(move |_, window, cx| on_undo(window, cx)),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explains_a_failure_with_a_remedy() {
+        let text = |error: io::Error| failure("設定を保存できない", STORAGE, &error);
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::StorageFull,
+            io::ErrorKind::ReadOnlyFilesystem,
+            io::ErrorKind::NotFound,
+            io::ErrorKind::InvalidData,
+        ] {
+            let text = text(kind.into());
+            assert!(text.starts_with("設定を保存できない。"), "{text}");
+            assert!(!text.contains(&kind.to_string()), "{text}");
+        }
+        // 原因が分からない場合は、macOS の説明を表示する。
+        let text = text(io::Error::other("unknown"));
+        assert!(text.ends_with("原因: unknown"), "{text}");
+    }
 }

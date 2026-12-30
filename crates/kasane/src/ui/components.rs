@@ -1,9 +1,10 @@
 //! 複数の画面が使う、状態を持たない部品。
 
 use gpui::{
-    AnyView, App, AppContext as _, BoxShadow, ClickEvent, Context, Div, ElementId, Hsla,
-    KeyDownEvent, Keystroke, MouseButton, Pixels, Role, SharedString, Stateful, StyleRefinement,
-    Toggled, Window, div, prelude::*, px, svg,
+    AnimationExt as _, AnyView, App, AppContext as _, BoxShadow, ClickEvent, Context, Div,
+    ElementId, Hsla, KeyDownEvent, Keystroke, MouseButton, Pixels, Role, SharedString,
+    SpringAnimation, SpringConfig, Stateful, StyleRefinement, Toggled, Window, div, prelude::*, px,
+    svg,
 };
 
 use crate::{
@@ -22,13 +23,19 @@ const FOCUS_RING_WIDTH: Pixels = px(2.);
 /// 切り替えスイッチの大きさ。
 const SWITCH_WIDTH: Pixels = px(34.);
 const SWITCH_HEIGHT: Pixels = px(20.);
-const SWITCH_INSET: Pixels = px(2.);
+const SWITCH_BORDER: Pixels = px(1.);
+/// 枠とつまみの間隔。
+const SWITCH_INSET: Pixels = px(1.);
+/// つまみの動き。行き過ぎずに、約 0.2 秒で止まる。
+const SWITCH_SPRING: SpringConfig = SpringConfig::new(900., 60., 1.);
 
 /// 使えない部品の濃さ。
 const DISABLED_OPACITY: f32 = 0.5;
 
 /// 吹き出しの幅の上限。
-const MAX_TOOLTIP_WIDTH: Pixels = px(280.);
+const MAX_TOOLTIP_WIDTH: Pixels = px(360.);
+/// 吹き出しの行の数の上限。
+const MAX_TOOLTIP_LINES: usize = 12;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -269,13 +276,15 @@ impl RenderOnce for Button {
     }
 }
 
-/// ポインタを重ねた時に、アイコンだけのボタンの名前を表示する吹き出し。
-struct Tooltip {
+/// ポインタを重ねた時に、文を表示する吹き出し。
+#[derive(Debug)]
+pub struct Tooltip {
     text: SharedString,
 }
 
 impl Tooltip {
-    fn view(text: SharedString, cx: &mut App) -> AnyView {
+    /// 吹き出しを作る。
+    pub fn view(text: SharedString, cx: &mut App) -> AnyView {
         cx.new(|_| Self { text }).into()
     }
 }
@@ -293,7 +302,7 @@ impl Render for Tooltip {
             .border_color(theme.border)
             .shadow_md()
             .text_color(theme.text)
-            .truncate()
+            .line_clamp(MAX_TOOLTIP_LINES)
             .child(self.text.clone())
     }
 }
@@ -305,12 +314,9 @@ pub fn switch(
     theme: &Theme,
     on_change: impl Fn(bool, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let knob = SWITCH_HEIGHT - SWITCH_INSET * 2.;
-    let left = if is_on {
-        SWITCH_WIDTH - SWITCH_INSET - knob
-    } else {
-        SWITCH_INSET
-    };
+    let knob = SWITCH_HEIGHT - (SWITCH_BORDER + SWITCH_INSET) * 2.;
+    let on_position = SWITCH_WIDTH - SWITCH_BORDER * 2. - SWITCH_INSET - knob;
+    let (off_color, on_color, knob_color) = (theme.switch_off, theme.accent, theme.knob);
     control(label, Role::Switch, label, theme)
         .aria_toggled(Toggled::from(is_on))
         .flex_none()
@@ -322,19 +328,24 @@ pub fn switch(
                 .w(SWITCH_WIDTH)
                 .h(SWITCH_HEIGHT)
                 .rounded_full()
-                .bg(if is_on {
-                    theme.accent
-                } else {
-                    theme.switch_off
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .top(SWITCH_INSET)
-                        .left(left)
-                        .size(knob)
-                        .rounded_full()
-                        .bg(theme.knob),
+                .border(SWITCH_BORDER)
+                .border_color(theme.outline)
+                .with_spring(
+                    "track",
+                    SpringAnimation::new(SWITCH_SPRING).to(is_on),
+                    move |track, phase| {
+                        track
+                            .bg(phase.interpolate_clamped(off_color, on_color))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(SWITCH_INSET)
+                                    .left(phase.interpolate_clamped(SWITCH_INSET, on_position))
+                                    .size(knob)
+                                    .rounded_full()
+                                    .bg(knob_color),
+                            )
+                    },
                 ),
         )
         .on_click(move |_, _, cx| on_change(!is_on, cx))
@@ -450,10 +461,11 @@ pub fn card(theme: &Theme) -> Div {
 #[must_use]
 pub fn setting_row(
     title: &'static str,
-    description: &'static str,
+    description: impl Into<SharedString>,
     control: Stateful<Div>,
     theme: &Theme,
 ) -> Div {
+    let description = description.into();
     div()
         .flex()
         .items_center()
@@ -465,7 +477,7 @@ pub fn setting_row(
                 .flex_1()
                 .min_w_0()
                 .child(title)
-                .child(caption(theme).child(description)),
+                .child(caption(theme).child(description.clone())),
         )
         .child(control.aria_description(description))
 }

@@ -8,7 +8,7 @@ use gpui::{
 };
 use kasane_engine::history::{History, HistoryEntry};
 
-use super::notice::{Kind, Notice, footer};
+use super::notice::{Kind, Notice, STORAGE, failure, footer};
 use crate::{
     assets::Icon,
     storage::Storage,
@@ -83,7 +83,11 @@ impl HistoryList {
                 self.notice.take_if(|notice| notice.kind == Kind::Error);
                 self.show(&history, cx);
             }
-            Err(error) => self.report(Kind::Error, format!("学習履歴を読み取れない: {error}"), cx),
+            Err(error) => self.report(
+                Kind::Error,
+                failure("学習履歴を読み取れない", STORAGE, &error),
+                cx,
+            ),
         }
     }
 
@@ -110,7 +114,11 @@ impl HistoryList {
                 true
             }
             Err(error) => {
-                self.report(Kind::Error, format!("学習履歴を保存できない: {error}"), cx);
+                self.report(
+                    Kind::Error,
+                    failure("学習履歴を保存できない", STORAGE, &error),
+                    cx,
+                );
                 false
             }
         }

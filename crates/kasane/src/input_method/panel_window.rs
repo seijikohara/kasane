@@ -14,21 +14,22 @@ use gpui::{
 };
 use kasane_engine::{converter::Suggestion, session::Panel};
 use objc2::{
-    Message as _,
     rc::Retained,
     runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel},
     sel,
 };
 use objc2_app_kit::{NSAccessibility as _, NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::client::Line;
 use crate::{
     accessibility,
     storage::CandidateSize,
     theme,
-    ui::candidate_panel::{self, Action, CandidatePanel, Layout},
+    ui::{
+        candidate_panel::{self, Action, CandidatePanel, Layout},
+        native,
+    },
 };
 
 /// 行と候補ウィンドウの間隔。
@@ -86,7 +87,7 @@ impl PanelWindow {
                 cx.new(|cx| CandidatePanel::new(on_action, window, cx))
             })
             .await?;
-        let view = app.update(|cx| handle.update(cx, |_, window, _| native_view(window)))??;
+        let view = app.update(|cx| handle.update(cx, |_, window, _| native::view(window)))??;
         let window = view
             .window()
             .ok_or_else(|| anyhow::anyhow!("ビューがウィンドウに属していない"))?;
@@ -116,10 +117,7 @@ impl PanelWindow {
             }],
             selected: None,
         };
-        if self
-            .update(&sample, CandidateSize::default(), false)
-            .is_some()
-        {
+        if self.update(&sample, CandidateSize::default()).is_some() {
             self.draw();
         }
     }
@@ -130,7 +128,7 @@ impl PanelWindow {
             self.app
                 .update(|cx| theme::refresh(cx.window_appearance(), cx));
         }
-        let Some(layout) = self.update(panel, size, line.is_vertical) else {
+        let Some(layout) = self.update(panel, size) else {
             return;
         };
         let screens: Vec<Screen> = NSScreen::screens(self.main_thread)
@@ -171,12 +169,11 @@ impl PanelWindow {
     }
 
     /// 内容を置き換え、内容に合う寸法を返す。
-    fn update(&self, panel: &Panel, size: CandidateSize, is_vertical: bool) -> Option<Layout> {
+    fn update(&self, panel: &Panel, size: CandidateSize) -> Option<Layout> {
         self.app
             .update(|cx| {
-                self.handle.update(cx, |view, window, cx| {
-                    view.show(panel, size, is_vertical, window, cx)
-                })
+                self.handle
+                    .update(cx, |view, window, cx| view.show(panel, size, window, cx))
             })
             .inspect_err(|error| log::error!("候補ウィンドウを更新できない: {error:#}"))
             .ok()
@@ -231,29 +228,12 @@ fn refuse_keyboard_focus(window: &NSWindow) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn native_view(window: &gpui::Window) -> anyhow::Result<Retained<NSView>> {
-    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window)
-        .map_err(|error| anyhow::anyhow!("ウィンドウを取得できない: {error}"))?
-        .as_raw()
-    else {
-        anyhow::bail!("AppKit のウィンドウではない");
-    };
-    // SAFETY: GPUI は、開いているウィンドウのビューのポインタを返す。このコードは、ビューを
-    // 所有するメインスレッドで動く。
-    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    Ok(view.retain())
-}
-
 /// ウィンドウの範囲を決める。
 ///
 /// 横書きでは行の下に、縦書きでは行の左に置く。次の行がある側である。画面に収まらない場合は、
-/// 行の反対側に置く。ページを移動しても同じ側に置くため、最も大きいページで判断する。
+/// 行の反対側に置く。
 fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
     let size = NSSize::new(layout.size.width.to_f64(), layout.size.height.to_f64());
-    let (max_width, max_height) = (
-        layout.max_size.width.to_f64(),
-        layout.max_size.height.to_f64(),
-    );
     let NSRect {
         origin,
         size: line_size,
@@ -279,7 +259,7 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
         },
     );
     let position = if line.is_vertical {
-        let x = if origin.x - LINE_GAP - max_width >= min.x {
+        let x = if origin.x - LINE_GAP - size.width >= min.x {
             origin.x - LINE_GAP - size.width
         } else {
             (right + LINE_GAP).min(max.x - size.width)
@@ -287,7 +267,7 @@ fn place(line: Line, layout: &Layout, screens: &[Screen]) -> NSRect {
         let y = (top - size.height).min(max.y - size.height).max(min.y);
         NSPoint::new(x, y)
     } else {
-        let y = if origin.y - LINE_GAP - max_height >= min.y {
+        let y = if origin.y - LINE_GAP - size.height >= min.y {
             origin.y - LINE_GAP - size.height
         } else {
             (top + LINE_GAP).min(max.y - size.height)
@@ -322,25 +302,18 @@ mod tests {
         },
     };
 
-    fn layout(height: f32) -> Layout {
-        Layout {
-            size: size(px(200.), px(height)),
-            max_size: size(px(300.), px(100.)),
-            text_inset: px(13.),
-        }
-    }
+    const LAYOUT: Layout = Layout {
+        size: size(px(200.), px(100.)),
+        text_inset: px(13.),
+    };
 
-    fn origin_of(x: f64, y: f64, height: f32) -> (f64, f64) {
+    fn origin(x: f64, y: f64) -> (f64, f64) {
         let line = Line {
             rect: NSRect::new(NSPoint::new(x, y), NSSize::new(1., 20.)),
             is_vertical: false,
         };
-        let frame = place(line, &layout(height), &[SCREEN]);
+        let frame = place(line, &LAYOUT, &[SCREEN]);
         (frame.origin.x, frame.origin.y)
-    }
-
-    fn origin(x: f64, y: f64) -> (f64, f64) {
-        origin_of(x, y, 100.)
     }
 
     #[test]
@@ -359,12 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn stays_on_the_same_side_when_the_page_becomes_shorter() {
-        assert_eq!(origin_of(300., 150., 40.), (287., 174.));
-        assert_eq!(origin_of(300., 400., 40.), (287., 356.));
-    }
-
-    #[test]
     fn stays_on_the_screen() {
         assert_eq!(origin(990., 400.).0, 800.);
         assert_eq!(origin(2., 400.).0, 0.);
@@ -377,13 +344,11 @@ mod tests {
                 rect: NSRect::new(NSPoint::new(x, y), NSSize::new(20., 1.)),
                 is_vertical: true,
             };
-            let frame = place(line, &layout(100.), &[SCREEN]);
+            let frame = place(line, &LAYOUT, &[SCREEN]);
             (frame.origin.x, frame.origin.y)
         };
         assert_eq!(origin(500., 400.), (296., 301.));
         assert_eq!(origin(100., 400.), (124., 301.));
-        // 現在のページは収まるが、最も幅の広いページは収まらない。
-        assert_eq!(origin(250., 400.), (274., 301.));
         assert_eq!(origin(500., 100.), (296., 80.));
     }
 }

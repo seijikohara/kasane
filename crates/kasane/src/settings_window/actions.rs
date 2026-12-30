@@ -6,11 +6,19 @@
 )]
 
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use objc2_app_kit::NSApplication;
+use objc2_foundation::{MainThreadMarker, NSString};
 
 use crate::ui::text_input;
 
 /// 設定画面のキーの割り当てが有効な範囲。
 pub(super) const WINDOW_CONTEXT: &str = "Settings";
+
+/// ユーザーガイドの場所。
+const GUIDE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/guide.md");
+
+const WINDOW_MENU: &str = "ウインドウ";
+const HELP_MENU: &str = "ヘルプ";
 
 actions!(
     settings,
@@ -29,6 +37,12 @@ actions!(
         CloseWindow,
         /// ウィンドウを Dock に入れる。
         Minimize,
+        /// ウィンドウの大きさを、画面に合う大きさと元の大きさの間で切り替える。
+        Zoom,
+        /// フルスクリーンの表示を切り替える。
+        ToggleFullScreen,
+        /// ユーザーガイドを開く。
+        OpenGuide,
         /// 次の部品を、キーボードの操作の対象にする。
         FocusNextControl,
         /// 前の部品を、キーボードの操作の対象にする。
@@ -48,6 +62,7 @@ pub(super) fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &OpenGuide, cx| cx.open_url(GUIDE));
 
     let window = Some(WINDOW_CONTEXT);
     cx.bind_keys([
@@ -56,6 +71,7 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, window),
         KeyBinding::new("tab", FocusNextControl, window),
         KeyBinding::new("shift-tab", FocusPreviousControl, window),
         KeyBinding::new("escape", Cancel, window),
@@ -84,10 +100,36 @@ pub(super) fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("検索", Find),
         ]),
-        Menu::new("ウインドウ").items([
+        Menu::new("表示").items([MenuItem::action(
+            "フルスクリーンの表示を切り替える",
+            ToggleFullScreen,
+        )]),
+        Menu::new(WINDOW_MENU).items([
             MenuItem::action("しまう", Minimize),
+            MenuItem::action("拡大/縮小", Zoom),
             MenuItem::separator(),
             MenuItem::action("閉じる", CloseWindow),
         ]),
+        Menu::new(HELP_MENU).items([MenuItem::action("Kasane ユーザーガイド", OpenGuide)]),
     ]);
+    if let Some(main_thread) = MainThreadMarker::new() {
+        assign_system_menus(main_thread);
+    }
+}
+
+/// ウインドウのメニューとヘルプのメニューを、macOS に伝える。
+///
+/// macOS は、ウインドウのメニューにウィンドウの一覧と配置の項目を、ヘルプのメニューに検索の
+/// 入力欄を加える。GPUI は、英語の名前のメニューだけを伝える。
+fn assign_system_menus(main_thread: MainThreadMarker) {
+    let application = NSApplication::sharedApplication(main_thread);
+    let Some(menu) = application.mainMenu() else {
+        return;
+    };
+    let submenu = |title: &str| {
+        menu.itemWithTitle(&NSString::from_str(title))
+            .and_then(|item| item.submenu())
+    };
+    application.setWindowsMenu(submenu(WINDOW_MENU).as_deref());
+    application.setHelpMenu(submenu(HELP_MENU).as_deref());
 }

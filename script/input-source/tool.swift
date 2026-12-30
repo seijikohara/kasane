@@ -6,7 +6,10 @@
 //   choose <名前>                   メニューバーの入力メニューで、入力ソースを選ぶ
 //   current                         選択中の入力ソースの識別子を表示する
 //   shows <アプリ> <文字列>         要素があれば yes、なければ no を表示する
-//   click <アプリ> <文字列> [番号]  要素をクリックする。番号は 0 から数え、-1 は最後を表す
+//   click <アプリ> <文字列> [番号] [回数]
+//                                   要素の位置を、続けてクリックする。番号は 0 から数え、-1 は最後を
+//                                   表す
+//   hover <アプリ> <文字列>         ポインタを要素の中央に移す
 //   activate <アプリ>               アプリを手前に表示する
 //   front                           手前のアプリの名前を表示する
 //   text <アプリ>                   複数行の入力欄の内容を表示する。改行を「⏎」で表す
@@ -14,6 +17,7 @@
 //   panels <アプリ>                 アプリがメニューより手前に表示するウィンドウの数を表示する
 //   windows <アプリ>                支援技術に公開するウィンドウの数を表示する
 //   place <アプリ> <入力先>         ウィンドウが、入力先の最後の行のどの側にあるかを表示する
+//   menu <アプリ> <メニュー>        メニューバーのメニューにある項目の名前を表示する
 //   item <アプリ> <項目>            メニューバーのメニューの項目を選ぶ
 //   press <アプリ> <文字列>         VoiceOver と同じ「押す」の操作を、要素に送る
 //   scroll <アプリ> <行数>          ウィンドウの上で、マウスのホイールを回す。正は上を表す
@@ -138,6 +142,12 @@ func lastLine(of name: String) -> CGRect? {
     return bounds
 }
 
+func menuBar(of name: String) -> AXUIElement? {
+    application(name)
+        .flatMap { attribute(AXUIElementCreateApplication($0.processIdentifier), kAXMenuBarAttribute) }
+        .map { $0 as! AXUIElement }
+}
+
 /// メニューバーのメニューの項目を、深さによらず探す。
 func menuItem(_ title: String, in element: AXUIElement) -> AXUIElement? {
     for child in attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
@@ -190,12 +200,20 @@ func press(_ description: String) {
     press(code, flags, isJIS: isJIS)
 }
 
-func click(_ point: CGPoint) {
-    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+func sendMouse(_ types: [CGEventType], at point: CGPoint) {
+    for type in types {
         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
             .post(tap: .cghidEventTap)
         usleep(keyInterval)
     }
+}
+
+func click(_ point: CGPoint) {
+    sendMouse([.mouseMoved, .leftMouseDown, .leftMouseUp], at: point)
+}
+
+func center(_ element: AXUIElement) -> CGPoint {
+    CGPoint(x: frame(element).midX, y: frame(element).midY)
 }
 
 // MARK: - 入力メニュー
@@ -209,9 +227,6 @@ func chooseFromInputMenu(_ title: String) -> Bool {
             AXUIElementCreateApplication(agent.processIdentifier), kAXExtrasMenuBarAttribute),
         let button = (attribute(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement])?.first
     else { return false }
-    func center(_ element: AXUIElement) -> CGPoint {
-        CGPoint(x: frame(element).midX, y: frame(element).midY)
-    }
     click(center(button))
     usleep(interval)
     let menu = (attribute(button, kAXChildrenAttribute) as? [AXUIElement])?.first
@@ -274,14 +289,20 @@ case "click":
     for _ in 0..<attempts {
         let found = matches(argument(1), argument(2))
         if let element = number < 0 ? found.last : found.dropFirst(number).first {
-            activate(argument(1))
-            let frame = frame(element)
-            click(CGPoint(x: frame.midX, y: frame.midY))
+            // 入力メソッドを手前にすると、入力先のアプリの入力が終わる。
+            if application(argument(1))?.activationPolicy == .regular { activate(argument(1)) }
+            let point = center(element)
+            for _ in 0..<(Int(argument(4)) ?? 1) { click(point) }
             exit(0)
         }
         usleep(interval)
     }
     fail("\(argument(1)) に「\(argument(2))」がない")
+case "hover":
+    guard let element = matches(argument(1), argument(2)).first else {
+        fail("\(argument(1)) に「\(argument(2))」がない")
+    }
+    sendMouse([.mouseMoved], at: center(element))
 case "activate":
     activate(argument(1))
 case "front":
@@ -318,11 +339,18 @@ case "place":
     } else {
         print(panel.maxX <= line.minX ? "left" : "right")
     }
+case "menu":
+    let menu = menuBar(of: argument(1)).flatMap { bar in
+        (attribute(bar, kAXChildrenAttribute) as? [AXUIElement])?
+            .first { labels($0).contains(argument(2)) }
+    }
+    guard let menu, let content = (attribute(menu, kAXChildrenAttribute) as? [AXUIElement])?.first else {
+        fail("「\(argument(2))」のメニューがない")
+    }
+    let items = attribute(content, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    print(items.compactMap { labels($0).first }.joined(separator: "、"))
 case "item":
-    guard let application = application(argument(1)),
-        let bar = attribute(
-            AXUIElementCreateApplication(application.processIdentifier), kAXMenuBarAttribute),
-        let item = menuItem(argument(2), in: bar as! AXUIElement)
+    guard let bar = menuBar(of: argument(1)), let item = menuItem(argument(2), in: bar)
     else { fail("メニューに「\(argument(2))」がない") }
     guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
         fail("「\(argument(2))」を選べない")

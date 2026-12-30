@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# VoiceOver の通知を調べる(一時的)。runner だけで実行する。
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true ]] || exit 1
+output="$PWD/target/voiceover"
+mkdir -p "$output"
+bin="$(mktemp -d)"
+swiftc -O -o "$bin/tool" script/input-source/tool.swift
+swiftc -O -o "$bin/try" script/try-voiceover.swift
+echo "本文" >"$output/note.txt"
+open -a TextEdit "$output/note.txt"
+sleep 5
+/System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver >"$output/voiceover.log" 2>&1 &
+sleep 8
+"$bin/tool" click "VoiceOver Quickstart" "Use VoiceOver" || true
+sleep 8
+"$bin/tool" activate TextEdit
+sleep 2
+"$bin/try" "$output" | tee "$output/result.txt"

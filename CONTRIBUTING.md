@@ -49,12 +49,12 @@ Xcode の本体は不要である。GPUI のシェーダーを、アプリの起
 | lint を実行する | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | 単体テストを実行する | `cargo test --workspace` |
 | 言語モデルのテストを実行する | `cargo test --release --package kasane_neural -- --ignored` |
-| 入力先を模した統合テストを実行する | `cargo test --release --package kasane --test input_method` |
+| 画面を使う統合テストを実行する | `cargo test --release --package kasane --test input_method --test panel_window` |
 | ターミナルで変換を試す | `cargo run --release --package kasane_engine --example convert -- assets/kasane.dict` |
 | 文書の画像を作り直す | `cargo run --release --package kasane --example screenshots -- docs/images` |
 
 統合テストは、候補ウィンドウを画面に表示する。画面にログインした状態で実行する。
-統合テストは、キー入力の応答時間を測り、次の上限を超えた場合に失敗する。
+`input_method` は、模擬の入力先にキー入力を送る。応答時間を測り、次の上限を超えた場合に失敗する。
 
 | 値 | 上限 |
 | --- | --- |

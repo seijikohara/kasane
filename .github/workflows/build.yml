@@ -55,8 +55,8 @@ jobs:
       - name: 言語モデルのテストを実行する
         run: cargo test --release --package kasane_neural --locked -- --ignored
       # キー入力の応答時間の中央値が上限を超えた場合も失敗する。
-      - name: 入力先を模した統合テストを実行する
-        run: cargo test --release --package kasane --test input_method --locked
+      - name: 画面を使う統合テストを実行する
+        run: cargo test --release --package kasane --test input_method --test panel_window --locked
       - name: アプリのバンドルを作成する
         env:
           KASANE_VERSION: ${{ inputs.version }}

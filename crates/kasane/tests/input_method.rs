@@ -11,15 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{
-    AppContext as _, AsyncApp, Context, Empty, IntoElement, Render, Window, WindowKind,
-    WindowOptions,
-};
+use gpui::AsyncApp;
 use kasane::{
     host::Resources,
     input_method,
     storage::{Document, Storage},
-    ui::native,
 };
 use objc2::{
     AllocAnyThread as _, DefinedClass as _, define_class, msg_send,
@@ -484,42 +480,6 @@ async fn switches_modes(cx: &AsyncApp) {
     assert!(!field.press(0, "a", latin).await);
 }
 
-/// 内容のないパネル。
-struct EmptyPanel;
-
-impl Render for EmptyPanel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
-/// 案内のパネルと同じ設定のパネルを開き、閉じる。閉じる時の例外は、プロセスを終える。
-async fn closes_a_panel(cx: &mut AsyncApp) {
-    let options = WindowOptions {
-        focus: false,
-        show: false,
-        kind: WindowKind::PopUp,
-        ..WindowOptions::default()
-    };
-    let panel = cx
-        .open_window(options, |_, cx| cx.new(|_| EmptyPanel))
-        .await
-        .unwrap();
-    let view = panel
-        .update(cx, |_, window, _| native::view(window))
-        .unwrap()
-        .unwrap();
-    let window = view.window().unwrap();
-    native::refuse_keyboard_focus(&window).unwrap();
-    assert!(!window.canBecomeKeyWindow());
-    assert!(!window.canBecomeMainWindow());
-    drop((view, window));
-    panel
-        .update(cx, |_, window, _| window.remove_window())
-        .unwrap();
-    cx.background_executor().timer(SETTLE_TIME).await;
-}
-
 fn report(mut responses: Vec<Duration>) {
     responses.sort_unstable();
     let at = |percent: usize| responses[(responses.len() - 1) * percent / 100];
@@ -558,7 +518,6 @@ fn main() {
             reverts_a_committed_text(cx).await;
             changes_the_character_form(cx).await;
             switches_modes(cx).await;
-            closes_a_panel(cx).await;
             report(responses);
             cx.update(|cx| cx.quit());
         })

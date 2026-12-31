@@ -21,7 +21,10 @@ use std::{borrow::Cow, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{kana, romaji};
+use crate::{
+    kana,
+    romaji::{self, Converted, Table},
+};
 
 /// 句点と読点の組み合わせ。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,7 +92,7 @@ impl Default for TextStyle {
 
 impl TextStyle {
     /// ASCII の記号または数字を、設定に従う表記へ変換する。
-    fn apply(self, character: char) -> char {
+    pub(crate) fn apply(self, character: char) -> char {
         match character {
             ',' => self.punctuation.comma(),
             '.' => self.punctuation.period(),
@@ -174,8 +177,8 @@ struct Element {
     spelling: String,
     /// 直前の文字と同じ綴りから生じた文字かどうか。
     continues: bool,
-    /// 英字入力の文字かどうか。英字入力の記号と数字は、表記を変えない。表記を固定する記号も
-    /// 英字入力として扱う。
+    /// 英字入力の文字かどうか。英字入力の記号と数字は、表記を変えない。表記を固定する記号と、
+    /// 利用者が追加したローマ字の割り当てで入力した文字も、英字入力として扱う。
     is_latin: bool,
 }
 
@@ -189,13 +192,20 @@ pub struct Composition {
     pending: String,
     /// 英字入力が続いているかどうか。
     is_latin: bool,
+    /// ローマ字の割り当て。
+    table: Table,
 }
 
 impl Composition {
-    /// 空の文字列を作る。
+    /// 空の文字列を作る。既定のローマ字の割り当てを使う。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ローマ字の割り当てを変える。入力済みのかなは変えない。
+    pub fn set_table(&mut self, table: Table) {
+        self.table = table;
     }
 
     /// `reading` を入力した状態を作る。かなには代表的な綴りを付ける。記号、数字、英字の表記は、
@@ -270,12 +280,17 @@ impl Composition {
             self.insert_elements(&character.to_string(), &character.to_string(), true);
             return;
         }
-        let step = romaji::advance(&self.pending, character);
+        let step = self.table.advance(&self.pending, character);
         self.pending.clear();
-        for converted in step.converted {
-            self.insert_elements(&converted.kana, &converted.spelling, false);
-        }
+        self.insert_converted(step.converted);
         self.pending = step.pending;
+    }
+
+    /// ローマ字から変換したかなを入力する。利用者が追加した割り当ての記号は、表記を固定する。
+    fn insert_converted(&mut self, converted: Vec<Converted>) {
+        for converted in converted {
+            self.insert_elements(&converted.kana, &converted.spelling, converted.is_custom);
+        }
     }
 
     /// 挿入位置に、かな入力のキーが表す 1 文字を入力する。`key` は、キーが英字の配列で表す文字で
@@ -375,18 +390,7 @@ impl Composition {
     /// かなに変換できていない綴りを確定する。末尾の `n` は「ん」になる。
     pub fn resolve_pending(&mut self) {
         let pending = std::mem::take(&mut self.pending);
-        if pending.is_empty() {
-            return;
-        }
-        let kana = romaji::finish(&pending);
-        if kana == pending {
-            for character in pending.chars() {
-                let text = character.to_string();
-                self.insert_elements(&text, &text, false);
-            }
-        } else {
-            self.insert_elements(&kana, &pending, false);
-        }
+        self.insert_converted(self.table.finish(&pending));
     }
 
     /// かなに変換できていない綴りを返す。
@@ -556,6 +560,7 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::romaji::CustomRules;
 
     const STYLE: TextStyle = TextStyle {
         punctuation: Punctuation::ToutenKuten,
@@ -610,6 +615,26 @@ mod tests {
         composition.resolve_pending();
         assert_eq!(composition.text(STYLE), "ほん");
         assert_eq!(composition.spelling(), "hon");
+    }
+
+    #[test]
+    fn keeps_the_symbols_of_added_rules() {
+        let mut rules = CustomRules::default();
+        assert_eq!(rules.import(",\t，\n!\t!\nqz\tくっ\n").added, 3);
+        let mut composition = Composition::new();
+        composition.set_table(rules.table());
+        for character in "a,!?qzn".chars() {
+            composition.insert(character);
+        }
+        composition.resolve_pending();
+        assert_eq!(composition.text(STYLE), "あ，!？くっん");
+        assert_eq!(composition.spelling(), "a,!?qzn");
+        composition.delete_backward();
+        composition.delete_backward();
+        assert_eq!(composition.text(STYLE), "あ，!？く");
+        // 追加した割り当ては、英字入力を始めない。
+        composition.insert('a');
+        assert_eq!(composition.text(STYLE), "あ，!？くあ");
     }
 
     /// かな入力のキーを順に押す。

@@ -606,6 +606,25 @@ async fn types_kana(cx: &AsyncApp, storage: &Storage) {
     set(InputStyle::Romaji);
 }
 
+/// 設定画面で追加したローマ字の割り当てを、次の入力から使う。
+async fn uses_added_romaji_rules(cx: &AsyncApp, storage: &Storage) {
+    let mut field = Field::new(cx);
+    storage
+        .change_romaji_rules(|rules| assert_eq!(rules.import("kz\tかん\n").added, 1))
+        .unwrap();
+    field.type_text("kzjiwo").await;
+    field.wait(SETTLE_TIME).await;
+    assert_eq!(field.marked(), "漢字を");
+    field.commit();
+    storage
+        .change_romaji_rules(|rules| rules.remove("kz"))
+        .unwrap();
+    field.type_text("kz").await;
+    // 規則のない「k」は、記号の幅の設定に従う。
+    assert_eq!(field.marked(), "ｋz");
+    field.commit();
+}
+
 async fn switches_modes(cx: &AsyncApp) {
     let mut field = Field::new(cx);
     field.type_text("ka").await;
@@ -691,6 +710,7 @@ fn main() {
             keeps_a_selected_text_without_a_reading(cx).await;
             changes_the_character_form(cx).await;
             types_kana(cx, &preferences).await;
+            uses_added_romaji_rules(cx, &preferences).await;
             switches_modes(cx).await;
             uses_the_chosen_layout(cx, &preferences).await;
             report(responses);

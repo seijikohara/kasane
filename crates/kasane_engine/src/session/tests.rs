@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     dictionary::{Dictionary, PosId, SpecialPos, builder::DictionaryBuilder},
+    romaji::CustomRules,
     user_dictionary::{UserDictionary, UserWord, WordClass},
 };
 
@@ -145,6 +146,32 @@ fn ignores_the_kana_of_a_key_in_romaji_input() {
         let _ = session.handle(KeyEvent::new(Key::Character(key)).with_kana(kana));
     }
     assert_eq!(session.view().text(), "今日");
+}
+
+#[test]
+fn converts_with_added_romaji_rules() {
+    let mut rules = CustomRules::default();
+    let import = rules.import("kz\tかん\nq'\tょう\nla\tら\n");
+    assert!(import.errors.is_empty(), "{:?}", import.errors);
+    let mut session = session();
+    session.set_table(rules.table());
+    type_text(&mut session, "kiq'hakzji");
+    assert_eq!(session.view().text(), "今日は漢字");
+    assert_eq!(press(&mut session, Key::Enter), "今日は漢字");
+    // 確定の後と、確定した文字列を戻した後も使う。
+    type_text(&mut session, "kzji");
+    assert_eq!(press(&mut session, Key::Enter), "漢字");
+    assert!(session.revert(Reversion::Reading));
+    type_text(&mut session, "la");
+    assert_eq!(session.view().text(), "かんじら");
+
+    // 入力の途中で割り当てを変えると、次の入力から使う。
+    session.set_table(Table::default());
+    type_text(&mut session, "la");
+    assert_eq!(session.view().text(), "かんじらら");
+    press(&mut session, Key::Enter);
+    type_text(&mut session, "la");
+    assert_eq!(session.view().text(), "ぁ");
 }
 
 #[test]
@@ -932,6 +959,14 @@ fn keeps_the_reading_for_random_keys() {
     ];
     let characters: Vec<char> = CHARACTERS.chars().collect();
     let kana: Vec<char> = KANA.chars().collect();
+    let mut rules = CustomRules::default();
+    assert_eq!(
+        rules
+            .import("kk\tきん\nnka\tなか\n1\tいち\n!\t、ー\n")
+            .added,
+        4
+    );
+    let added = rules.table();
     let converter = converter();
     // 失敗を再現できるように、固定した値から始める xorshift を使う。
     let mut state = 0x1234_5678_9ABC_DEF1_u64;
@@ -950,6 +985,9 @@ fn keeps_the_reading_for_random_keys() {
             ..Settings::default()
         };
         let mut session = Session::new(converter.clone(), Delayed::default(), settings);
+        if random(2) == 0 {
+            session.set_table(added.clone());
+        }
         let mut keys = Vec::new();
         for _ in 0..random(MAX_KEYS) {
             let mut event = KeyEvent::new(if random(5) == 0 {

@@ -330,6 +330,7 @@ impl Controller {
             {
                 let mut session = session.borrow_mut();
                 session.set_settings(server.host.input_settings(is_secure));
+                session.set_table(server.host.romaji_table());
                 session.set_left_context(&context);
             }
             if let Some(reversion) = Reversion::from_event(event) {

@@ -3,7 +3,14 @@
 //! 規則は最長一致で適用する。`n` のように、単独でも変換でき、さらに長い規則の
 //! 接頭辞でもある綴りは、次の文字が決まるまで未確定のまま残す。
 
-use std::{collections::HashMap, sync::LazyLock};
+mod custom;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, LazyLock},
+};
+
+pub use self::custom::{CustomRule, CustomRules, Import, LineError, RuleError};
 
 /// 母音の順序。[`ROWS`] のかなは、この順序で並ぶ。
 const VOWELS: [&str; 5] = ["a", "i", "u", "e", "o"];
@@ -97,47 +104,70 @@ const IRREGULAR_GEMINATE: &str = "tc";
 /// 後ろに子音が続かない「っ」の綴り。
 const SMALL_TSU_SPELLING: &str = "ltu";
 
-static TABLE: LazyLock<Table> = LazyLock::new(Table::new);
-
-#[derive(Debug)]
-struct Table {
-    /// 綴りとかなの対応。
-    rules: HashMap<String, &'static str>,
-    /// 規則の真の接頭辞。最長一致を続けるかどうかを決める。
-    prefixes: std::collections::HashSet<String>,
-    /// かなと、最初に見つかる綴りの対応。
-    spellings: HashMap<&'static str, String>,
+/// 既定の綴りを、[`ROWS`]、[`SINGLES`] の順に返す。
+fn default_rules() -> impl Iterator<Item = (String, &'static str)> {
+    let rows = ROWS.iter().flat_map(|(consonant, kana)| {
+        VOWELS
+            .iter()
+            .zip(kana)
+            .filter(|(_, kana)| !kana.is_empty())
+            .map(move |(vowel, kana)| (format!("{consonant}{vowel}"), *kana))
+    });
+    let singles = SINGLES
+        .iter()
+        .map(|&(spelling, kana)| (spelling.to_owned(), kana));
+    rows.chain(singles)
 }
 
-impl Table {
-    fn new() -> Self {
-        let rows = ROWS.iter().flat_map(|(consonant, kana)| {
-            VOWELS
-                .iter()
-                .zip(kana)
-                .filter(|(_, kana)| !kana.is_empty())
-                .map(move |(vowel, kana)| (format!("{consonant}{vowel}"), *kana))
-        });
-        let singles = SINGLES
-            .iter()
-            .map(|&(spelling, kana)| (spelling.to_owned(), kana));
-        let ordered: Vec<(String, &'static str)> = rows.chain(singles).collect();
+/// 既定の割り当て。
+static DEFAULT: LazyLock<Table> = LazyLock::new(|| {
+    let rules = default_rules().map(|(spelling, kana)| {
+        let assignment = Assignment {
+            kana: kana.to_owned(),
+            is_custom: false,
+        };
+        (spelling, assignment)
+    });
+    Table::from_rules(rules.collect())
+});
 
-        let prefixes = ordered
-            .iter()
-            .flat_map(|(spelling, _)| (1..spelling.len()).map(|end| spelling[..end].to_owned()))
-            .collect();
-        let mut spellings = HashMap::new();
-        for (spelling, kana) in &ordered {
-            spellings.entry(*kana).or_insert_with(|| spelling.clone());
-        }
-        // 「ん」の後に母音が続いても曖昧にならない綴りを使う。
-        spellings.insert("ん", "nn".to_owned());
-        Self {
-            rules: ordered.into_iter().collect(),
-            prefixes,
-            spellings,
-        }
+/// かなと、最初に見つかる綴りの対応。
+static SPELLINGS: LazyLock<HashMap<&'static str, String>> = LazyLock::new(|| {
+    let mut spellings = HashMap::new();
+    for (spelling, kana) in default_rules() {
+        spellings.entry(kana).or_insert(spelling);
+    }
+    // 「ん」の後に母音が続いても曖昧にならない綴りを使う。
+    spellings.insert("ん", "nn".to_owned());
+    spellings
+});
+
+/// 綴りに割り当てたかな。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Assignment {
+    kana: String,
+    /// 利用者が追加した割り当てかどうか。
+    is_custom: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Rules {
+    /// 綴りとかなの対応。
+    rules: BTreeMap<String, Assignment>,
+    /// 規則の真の接頭辞。最長一致を続けるかどうかを決める。
+    prefixes: BTreeSet<String>,
+}
+
+/// 綴りとかなの割り当て。複製は、内容を共有する。
+///
+/// 既定の割り当ては [`Table::default`]、利用者の割り当てを加えたものは [`CustomRules::table`] で
+/// 作る。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Table(Arc<Rules>);
+
+impl Default for Table {
+    fn default() -> Self {
+        DEFAULT.clone()
     }
 }
 
@@ -148,6 +178,19 @@ pub struct Converted {
     pub spelling: String,
     /// 綴りに対応するかな。規則のない文字は、入力のまま入る。
     pub kana: String,
+    /// 利用者が追加した割り当てによる変換かどうか。
+    pub is_custom: bool,
+}
+
+impl Converted {
+    /// 規則のない文字を、入力のまま変換した結果を作る。
+    fn literal(character: char) -> Self {
+        Self {
+            spelling: character.to_string(),
+            kana: character.to_string(),
+            is_custom: false,
+        }
+    }
 }
 
 /// 1 文字を追加した結果。
@@ -159,62 +202,109 @@ pub struct Step {
     pub pending: String,
 }
 
-/// 未確定の綴り `pending` に `next` を追加する。
-///
-/// ```
-/// use kasane_engine::romaji;
-///
-/// let step = romaji::advance("k", 'a');
-/// assert_eq!(step.converted[0].kana, "か");
-/// assert_eq!(step.pending, "");
-/// ```
-#[must_use]
-pub fn advance(pending: &str, next: char) -> Step {
-    let mut step = Step {
-        converted: Vec::new(),
-        pending: format!("{pending}{next}"),
-    };
-    while !step.pending.is_empty() {
-        if TABLE.prefixes.contains(&step.pending) {
-            return step;
-        }
-        if let Some(kana) = TABLE.rules.get(&step.pending) {
-            step.converted.push(Converted {
-                spelling: std::mem::take(&mut step.pending),
-                kana: (*kana).to_owned(),
-            });
-            return step;
-        }
-        let head = resolve_head(&step.pending);
-        step.pending.drain(..head.spelling.len());
-        step.converted.push(head);
+impl Table {
+    fn from_rules(rules: BTreeMap<String, Assignment>) -> Self {
+        let prefixes = rules
+            .keys()
+            .flat_map(|spelling| (1..spelling.len()).map(|end| spelling[..end].to_owned()))
+            .collect();
+        Self(Arc::new(Rules { rules, prefixes }))
     }
-    step
-}
 
-/// 規則に一致しない綴りの先頭を変換する。
-fn resolve_head(pending: &str) -> Converted {
-    if is_geminate(pending) {
-        return Converted {
-            spelling: pending[..1].to_owned(),
-            kana: "っ".to_owned(),
+    /// 未確定の綴り `pending` に `next` を追加する。
+    ///
+    /// ```
+    /// use kasane_engine::romaji::Table;
+    ///
+    /// let step = Table::default().advance("k", 'a');
+    /// assert_eq!(step.converted[0].kana, "か");
+    /// assert_eq!(step.pending, "");
+    /// ```
+    #[must_use]
+    pub fn advance(&self, pending: &str, next: char) -> Step {
+        let mut step = Step {
+            converted: Vec::new(),
+            pending: format!("{pending}{next}"),
         };
+        while !step.pending.is_empty() {
+            if self.0.prefixes.contains(&step.pending) {
+                return step;
+            }
+            if let Some(converted) = self.convert(&step.pending) {
+                step.converted.push(converted);
+                step.pending.clear();
+                return step;
+            }
+            let head = self.resolve_head(&step.pending);
+            step.pending.drain(..head.spelling.len());
+            step.converted.push(head);
+        }
+        step
     }
-    // 最後の文字の追加で一致しなくなったため、残りの綴りが単独の規則になる場合がある。
-    let end = pending
-        .char_indices()
-        .last()
-        .map_or(pending.len(), |(index, _)| index);
-    if let Some(kana) = TABLE.rules.get(&pending[..end]) {
-        return Converted {
-            spelling: pending[..end].to_owned(),
-            kana: (*kana).to_owned(),
-        };
+
+    /// 入力が終わった時の、未確定の綴りの変換結果を返す。
+    ///
+    /// 末尾の `n` は「ん」になる。他の綴りは変わらない。
+    ///
+    /// ```
+    /// use kasane_engine::romaji::Table;
+    ///
+    /// let kana = |pending| Table::default().finish(pending)[0].kana.clone();
+    /// assert_eq!(kana("n"), "ん");
+    /// assert_eq!(kana("k"), "k");
+    /// ```
+    #[must_use]
+    pub fn finish(&self, pending: &str) -> Vec<Converted> {
+        let mut converted = Vec::new();
+        let mut rest = pending;
+        while let Some(first) = rest.chars().next() {
+            let head = match self.convert(rest) {
+                Some(whole) => whole,
+                None if DEFAULT.0.prefixes.contains(rest) => Converted::literal(first),
+                // 追加した綴りを待つ間に、既定の綴りが完成していることがある。
+                None => self.resolve_head(rest),
+            };
+            rest = &rest[head.spelling.len()..];
+            converted.push(head);
+        }
+        converted
     }
-    let first: String = pending.chars().take(1).collect();
-    Converted {
-        kana: first.clone(),
-        spelling: first,
+
+    /// 綴りの全体が規則に一致する場合に、変換結果を返す。
+    fn convert(&self, spelling: &str) -> Option<Converted> {
+        let assignment = self.0.rules.get(spelling)?;
+        Some(Converted {
+            spelling: spelling.to_owned(),
+            kana: assignment.kana.clone(),
+            is_custom: assignment.is_custom,
+        })
+    }
+
+    /// 規則に一致しない綴りの先頭を変換する。
+    fn resolve_head(&self, pending: &str) -> Converted {
+        if is_geminate(pending) {
+            return Converted {
+                spelling: pending[..1].to_owned(),
+                kana: "っ".to_owned(),
+                is_custom: false,
+            };
+        }
+        // 最後の文字の追加で一致しなくなったため、残りの綴りが単独の規則になる場合がある。
+        let mut ends = pending
+            .char_indices()
+            .map(|(index, _)| index)
+            .filter(|&index| index > 0)
+            .rev();
+        let end = ends.next().unwrap_or(pending.len());
+        let waited = &pending[..end];
+        self.convert(waited)
+            .or_else(|| {
+                // 追加した綴りだけを待っていた場合は、待たない時と同じ結果にする。
+                let is_default = DEFAULT.0.prefixes.contains(waited);
+                ends.filter(|_| !is_default)
+                    .find_map(|end| self.convert(&pending[..end]))
+            })
+            .unwrap_or_else(|| Converted::literal(pending.chars().next().unwrap_or_default()))
     }
 }
 
@@ -224,24 +314,6 @@ fn is_geminate(pending: &str) -> bool {
         return false;
     };
     (is_doubled_consonant(first) && first == second) || pending.starts_with(IRREGULAR_GEMINATE)
-}
-
-/// 入力が終わった時の、未確定の綴りの変換結果を返す。
-///
-/// 末尾の `n` は「ん」になる。他の綴りは変わらない。
-///
-/// ```
-/// use kasane_engine::romaji;
-///
-/// assert_eq!(romaji::finish("n"), "ん");
-/// assert_eq!(romaji::finish("k"), "k");
-/// ```
-#[must_use]
-pub fn finish(pending: &str) -> String {
-    TABLE
-        .rules
-        .get(pending)
-        .map_or_else(|| pending.to_owned(), |kana| (*kana).to_owned())
 }
 
 /// かなの代表的な綴りを返す。規則のない文字は、入力のまま返す。
@@ -286,7 +358,7 @@ fn spell_head(text: &str, first: char) -> (usize, String) {
         .into_iter()
         .chain([single])
         .find_map(|end| {
-            let spelling = TABLE.spellings.get(&text[..end])?;
+            let spelling = SPELLINGS.get(&text[..end])?;
             Some((end, spelling.clone()))
         })
         .unwrap_or_else(|| (single, first.to_string()))
@@ -298,15 +370,15 @@ fn is_doubled_consonant(character: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// 綴りを 1 文字ずつ入力し、かなと未確定の綴りを返す。
-    fn type_text(text: &str) -> (String, String) {
+    pub(super) fn type_with(table: &Table, text: &str) -> (String, String) {
         let mut kana = String::new();
         let mut pending = String::new();
         for character in text.chars() {
-            let step = advance(&pending, character);
+            let step = table.advance(&pending, character);
             kana.extend(step.converted.into_iter().map(|converted| converted.kana));
             pending = step.pending;
         }
@@ -315,7 +387,10 @@ mod tests {
 
     #[track_caller]
     fn assert_typed(text: &str, kana: &str, pending: &str) {
-        assert_eq!(type_text(text), (kana.to_owned(), pending.to_owned()));
+        assert_eq!(
+            type_with(&DEFAULT, text),
+            (kana.to_owned(), pending.to_owned())
+        );
     }
 
     #[test]
@@ -365,9 +440,13 @@ mod tests {
 
     #[test]
     fn finishes_a_trailing_n() {
-        assert_eq!(finish("n"), "ん");
-        assert_eq!(finish("ky"), "ky");
-        assert_eq!(finish(""), "");
+        let finish = |pending| -> Vec<String> {
+            let converted = DEFAULT.finish(pending).into_iter();
+            converted.map(|converted| converted.kana).collect()
+        };
+        assert_eq!(finish("n"), ["ん"]);
+        assert_eq!(finish("ky"), ["k", "y"]);
+        assert!(finish("").is_empty());
     }
 
     #[test]

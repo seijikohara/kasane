@@ -102,6 +102,9 @@ const TYPINGS: &[Typing] = &[
     },
 ];
 
+/// ローマ字の追加の割り当ての例。
+const ROMAJI_RULES: &str = "kz\tかん\nla\tら\n;\tっ\n";
+
 /// 学習履歴の例。読み、表記、回数を並べる。
 const HISTORY: &[(&str, &str, u32)] = &[
     ("かさね", "襲", 2),
@@ -207,6 +210,9 @@ fn main() -> Result<()> {
         .map(|(reading, surface, class)| UserWord::new(reading, surface, class))
         .collect::<Result<Vec<_>, _>>()?;
     storage.change_user_dictionary(|dictionary| *dictionary = UserDictionary::from_iter(words))?;
+    storage.change_romaji_rules(|rules| {
+        rules.import(ROMAJI_RULES);
+    })?;
     let lines: Vec<String> = (0_u64..)
         .zip(HISTORY)
         .map(|(last_used, (reading, surface, count))| {
@@ -230,6 +236,7 @@ fn main() -> Result<()> {
         ),
         (INPUT_SOURCE_GUIDE, Section::General, Theme::light),
         ("settings-model-dark", Section::LanguageModel, Theme::dark),
+        ("settings-romaji-light", Section::Romaji, Theme::light),
         ("settings-words-light", Section::Words, Theme::light),
         ("settings-history-dark", Section::History, Theme::dark),
     ] {

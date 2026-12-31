@@ -6,8 +6,10 @@
 
 mod actions;
 mod history_list;
+mod import;
 mod input_source_guide;
 mod notice;
+mod romaji_list;
 mod word_list;
 
 use std::{io, mem, time::Duration};
@@ -34,6 +36,7 @@ use self::{
     history_list::HistoryList,
     input_source_guide::{Guide, Stage},
     notice::{Kind, Notice, STORAGE, failure},
+    romaji_list::RomajiList,
     word_list::WordList,
 };
 use crate::{
@@ -87,6 +90,8 @@ pub enum Section {
     LanguageModel,
     /// 記号と数字の表記
     TextStyle,
+    /// ローマ字の追加の割り当て
+    Romaji,
     /// ユーザー辞書
     Words,
     /// 学習履歴
@@ -97,10 +102,11 @@ pub enum Section {
 
 impl Section {
     /// 表示する順の一覧。
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
         Self::LanguageModel,
         Self::TextStyle,
+        Self::Romaji,
         Self::Words,
         Self::History,
         Self::About,
@@ -111,6 +117,7 @@ impl Section {
             Self::General => "入力",
             Self::LanguageModel => "AI 変換",
             Self::TextStyle => "表記",
+            Self::Romaji => "ローマ字",
             Self::Words => "ユーザー辞書",
             Self::History => "学習",
             Self::About => "このアプリについて",
@@ -122,6 +129,7 @@ impl Section {
             Self::General => Icon::Keyboard,
             Self::LanguageModel => Icon::Sparkle,
             Self::TextStyle => Icon::Text,
+            Self::Romaji => Icon::Arrows,
             Self::Words => Icon::Book,
             Self::History => Icon::History,
             Self::About => Icon::Info,
@@ -239,6 +247,7 @@ pub struct SettingsWindow {
     layout_source: LayoutSource,
     /// 選べるキー配列。先頭は既定の配列である。
     layouts: Vec<KeyboardLayout>,
+    romaji: Entity<RomajiList>,
     words: Entity<WordList>,
     history: Entity<HistoryList>,
     /// 入力ソースに追加する手順の案内。
@@ -292,6 +301,7 @@ impl SettingsWindow {
         window.set_window_title(section.title());
         let mut this = Self {
             preferences: Preferences::default(),
+            romaji: cx.new(|cx| RomajiList::new(storage.clone(), window, cx)),
             words: cx.new(|cx| WordList::new(storage.clone(), window, cx)),
             history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
             storage,
@@ -440,6 +450,10 @@ impl SettingsWindow {
     /// 表示している一覧に、取り消せる変更とやり直せる変更があるかどうかを返す。
     fn can_undo_and_redo(&self, cx: &App) -> (bool, bool) {
         match self.section {
+            Section::Romaji => {
+                let romaji = self.romaji.read(cx);
+                (romaji.can_undo(), romaji.can_redo())
+            }
             Section::Words => {
                 let words = self.words.read(cx);
                 (words.can_undo(), words.can_redo())
@@ -454,6 +468,7 @@ impl SettingsWindow {
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         match self.section {
+            Section::Romaji => self.romaji.update(cx, |list, cx| list.undo(window, cx)),
             Section::Words => self.words.update(cx, |words, cx| words.undo(window, cx)),
             Section::History => self.history.update(cx, HistoryList::undo),
             _ => {}
@@ -462,6 +477,7 @@ impl SettingsWindow {
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
         match self.section {
+            Section::Romaji => self.romaji.update(cx, |list, cx| list.redo(window, cx)),
             Section::Words => self.words.update(cx, |words, cx| words.redo(window, cx)),
             Section::History => self.history.update(cx, HistoryList::redo),
             _ => {}
@@ -886,6 +902,23 @@ impl SettingsWindow {
             ))
     }
 
+    fn romaji(&self, cx: &Context<Self>) -> Div {
+        let note = match self.preferences.input.input_style {
+            InputStyle::Romaji => "追加した割り当てを、既定の割り当てより優先する。",
+            InputStyle::Kana => {
+                "「入力の方式」がかな入力であるため、追加した割り当てを使っていない。"
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(caption(cx.theme()).flex_none().child(text!(note)))
+            .child(self.romaji.clone())
+    }
+
     fn learning(&self, window: &Window, cx: &Context<Self>) -> Div {
         let theme = &*theme::for_window(window, cx);
         div()
@@ -954,12 +987,14 @@ impl Render for SettingsWindow {
             Section::General => self.general(window, cx).into_any_element(),
             Section::LanguageModel => self.language_model(window, cx).into_any_element(),
             Section::TextStyle => self.text_style(window, cx).into_any_element(),
+            Section::Romaji => self.romaji(cx).into_any_element(),
             Section::Words => self.words.clone().into_any_element(),
             Section::History => self.learning(window, cx).into_any_element(),
             Section::About => Self::about(cx).into_any_element(),
         };
         // 一覧がある分類では、一覧だけをスクロールする。
-        let has_list = matches!(self.section, Section::Words | Section::History);
+        let has_search = matches!(self.section, Section::Words | Section::History);
+        let has_list = has_search || self.section == Section::Romaji;
         div()
             .key_context(WINDOW_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -975,7 +1010,7 @@ impl Render for SettingsWindow {
             // 取り消せない時は処理を登録しない。メニューの項目が無効になる。
             .when(can_undo, |this| this.on_action(cx.listener(Self::undo)))
             .when(can_redo, |this| this.on_action(cx.listener(Self::redo)))
-            .when(has_list, |this| this.on_action(cx.listener(Self::find)))
+            .when(has_search, |this| this.on_action(cx.listener(Self::find)))
             .flex()
             .size_full()
             .bg(theme.background)
@@ -1099,7 +1134,7 @@ mod tests {
     #[gpui::test]
     fn opens_the_last_section_again(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::General, cx);
-        cx.simulate_keystrokes("tab down down down");
+        cx.simulate_keystrokes("tab down down down down");
         window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
         assert_eq!(storage.preferences().unwrap().section, Section::Words);
         assert_eq!(cx.window_title().as_deref(), Some("ユーザー辞書"));

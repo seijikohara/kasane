@@ -17,7 +17,9 @@ use std::{
     time::SystemTime,
 };
 
-use kasane_engine::{history::History, session::Settings, user_dictionary::UserDictionary};
+use kasane_engine::{
+    history::History, romaji::CustomRules, session::Settings, user_dictionary::UserDictionary,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -38,6 +40,8 @@ const BACKUP_EXTENSION: &str = "bak";
 pub enum Document {
     /// 設定
     Preferences,
+    /// ローマ字の追加の割り当て
+    RomajiRules,
     /// ユーザー辞書
     UserDictionary,
     /// 学習履歴
@@ -50,6 +54,7 @@ impl Document {
     const fn file_name(self) -> &'static str {
         match self {
             Self::Preferences => "preferences.json",
+            Self::RomajiRules => "romaji_rules.tsv",
             Self::UserDictionary => "user_dictionary.tsv",
             Self::History => "history.jsonl",
             Self::ModelError => "model_error.txt",
@@ -122,6 +127,15 @@ fn parse_preferences(text: &str) -> Option<Preferences> {
     Some(preferences)
 }
 
+/// ローマ字の追加の割り当てを読む。使えない行を無視する。
+fn parse_romaji_rules(text: &str) -> CustomRules {
+    let mut rules = CustomRules::default();
+    for error in rules.import(text).errors {
+        log::warn!("ローマ字の割り当てを読めない: {error}");
+    }
+    rules
+}
+
 /// 変更した内容。
 #[derive(Clone, Debug)]
 pub struct Changed<T> {
@@ -184,6 +198,32 @@ impl Storage {
             Document::Preferences,
             parse_preferences,
             |preferences| Ok(serde_json::to_string_pretty(preferences)?),
+            change,
+        )
+    }
+
+    /// ローマ字の追加の割り当てを読む。ファイルがない場合は、空の一覧を返す。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み取れない場合にエラーを返す。
+    pub fn romaji_rules(&self) -> io::Result<CustomRules> {
+        Ok(parse_romaji_rules(&self.read(Document::RomajiRules)?))
+    }
+
+    /// ローマ字の追加の割り当てを変更する。
+    ///
+    /// # Errors
+    ///
+    /// ファイルを読み書きできない場合にエラーを返す。変更は保存されない。
+    pub fn change_romaji_rules(
+        &self,
+        change: impl FnOnce(&mut CustomRules),
+    ) -> io::Result<Changed<CustomRules>> {
+        self.change(
+            Document::RomajiRules,
+            |text| Some(parse_romaji_rules(text)),
+            |rules| Ok(rules.to_string()),
             change,
         )
     }
@@ -371,6 +411,7 @@ mod tests {
     fn starts_with_empty_documents() {
         let (_directory, storage) = storage();
         assert_eq!(storage.preferences().unwrap(), Preferences::default());
+        assert!(storage.romaji_rules().unwrap().rules().is_empty());
         assert!(storage.user_dictionary().unwrap().words().is_empty());
         assert!(storage.history().unwrap().is_empty());
         assert_eq!(storage.modified(Document::History), None);
@@ -387,6 +428,12 @@ mod tests {
             .unwrap();
         assert!(!changed.value.language_model);
         assert_eq!(storage.preferences().unwrap(), changed.value);
+
+        let changed = storage
+            .change_romaji_rules(|rules| assert_eq!(rules.import("la\tら\n").added, 1))
+            .unwrap();
+        assert_eq!(storage.romaji_rules().unwrap(), changed.value);
+        assert_eq!(changed.value.rules().len(), 1);
 
         let word = UserWord::new("かさね", "重", WordClass::Noun).unwrap();
         let changed = storage

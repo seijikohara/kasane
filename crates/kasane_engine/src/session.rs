@@ -43,6 +43,7 @@ use crate::{
     converter::{Candidate, Conversion, Converter, Request, Segment, Suggestion},
     history::Learned,
     kana, rewriter,
+    romaji::Table,
 };
 
 /// 1 ページに表示する候補の数。数字キー 1 から 9 で選べる数である。
@@ -470,6 +471,8 @@ pub struct Session<B> {
     converter: Arc<Converter>,
     backend: B,
     settings: Settings,
+    /// ローマ字の割り当て。
+    table: Table,
     composition: Composition,
     phase: Phase,
     live: Live,
@@ -489,6 +492,7 @@ impl<B: Backend> Session<B> {
             converter,
             backend,
             settings,
+            table: Table::default(),
             composition: Composition::new(),
             phase: Phase::default(),
             live: Live::default(),
@@ -503,6 +507,14 @@ impl<B: Backend> Session<B> {
     /// 設定を変える。入力中の文字列には、次の入力から反映する。
     pub const fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    /// ローマ字の割り当てを変える。次の入力から使う。
+    pub fn set_table(&mut self, table: Table) {
+        self.table = table;
+        if self.is_idle() {
+            self.composition.set_table(self.table.clone());
+        }
     }
 
     /// 未確定の文字列がない場合に `true` を返す。
@@ -801,6 +813,7 @@ impl<B: Backend> Session<B> {
             return false;
         };
         self.composition = commit.composition;
+        self.composition.set_table(self.table.clone());
         self.composition.move_to_end();
         self.composition.end_latin();
         match reversion {
@@ -863,6 +876,7 @@ impl<B: Backend> Session<B> {
         };
         self.forget_commit();
         self.composition = composition;
+        self.composition.set_table(self.table.clone());
         self.live.reading = reading;
         self.live.conversion = conversion;
         self.original = Some(text.to_owned());
@@ -893,6 +907,7 @@ impl<B: Backend> Session<B> {
     /// 未確定の文字列を破棄する。
     pub fn reset(&mut self) {
         self.composition = Composition::new();
+        self.composition.set_table(self.table.clone());
         self.phase = Phase::Composing;
         self.live = Live::default();
         self.suggestions = Suggestions::default();

@@ -12,10 +12,11 @@ use std::{
 use crate::{
     dictionary::{Dictionary, PosId, Word},
     kana, numeral,
+    user_dictionary::is_typed,
 };
 
 /// 辞書にない 1 文字のコスト。辞書の単語を必ず優先する大きさである。
-const UNKNOWN_CHARACTER_COST: i32 = 30_000;
+pub(crate) const UNKNOWN_CHARACTER_COST: i32 = 30_000;
 /// 英字の連続のコスト。
 const LATIN_COST: i32 = 3_000;
 /// 数字の連続のコスト。
@@ -77,6 +78,19 @@ struct Node {
     cost: i32,
     surface: Surface,
     is_preferred: bool,
+}
+
+impl Node {
+    fn extra(range: Range<usize>, word: ExtraWord) -> Self {
+        Self {
+            range,
+            left: word.left,
+            right: word.right,
+            cost: word.cost,
+            surface: Surface::Text(word.surface),
+            is_preferred: word.is_preferred,
+        }
+    }
 }
 
 /// 経路の中の単語。
@@ -211,6 +225,30 @@ impl<'a> Lattice<'a> {
         lattice
     }
 
+    /// 表記の `text` に、`words` の単語を並べる。単語の表記には、読みを入れる。
+    ///
+    /// 数字、英字、記号は、表記と読みが同じであるため、`words` に含めない。
+    pub(crate) fn from_words(
+        dictionary: &'a Dictionary,
+        text: &'a str,
+        words: impl IntoIterator<Item = (Range<usize>, ExtraWord)>,
+    ) -> Self {
+        let mut lattice = Self {
+            dictionary,
+            reading: text,
+            nodes: vec![Vec::new(); text.len()],
+        };
+        for (range, word) in words {
+            lattice.nodes[range.start].push(Node::extra(range, word));
+        }
+        for (start, first) in text.char_indices() {
+            if is_typed(first) && !kana::is_hiragana(first) {
+                lattice.add_unknown_words(start);
+            }
+        }
+        lattice
+    }
+
     fn add_dictionary_words(&mut self, start: usize) {
         let mut cursor = self.dictionary.start();
         for (index, character) in self.reading[start..].char_indices() {
@@ -235,14 +273,7 @@ impl<'a> Lattice<'a> {
         for (index, character) in text.char_indices().take(extra.max_reading_length()) {
             let end = index + character.len_utf8();
             for word in extra.lookup(&text[..end]) {
-                self.nodes[start].push(Node {
-                    range: start..start + end,
-                    left: word.left,
-                    right: word.right,
-                    cost: word.cost,
-                    surface: Surface::Text(word.surface),
-                    is_preferred: word.is_preferred,
-                });
+                self.nodes[start].push(Node::extra(start..start + end, word));
             }
         }
     }

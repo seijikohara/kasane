@@ -400,6 +400,49 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         option_label,
         is_enabled,
     } = choice;
+    let options = options
+        .iter()
+        .map(|&option| (option, SharedString::from(option_label(option))))
+        .collect();
+    listed_radio_group(
+        ListedChoice {
+            label,
+            options,
+            selected,
+            is_enabled,
+        },
+        theme,
+        on_select,
+    )
+}
+
+/// 実行の時に決まる選択肢から、1 つを選ぶ選択肢。
+#[derive(Clone, Debug)]
+pub struct ListedChoice<T> {
+    /// スクリーンリーダー用の名前。
+    pub label: &'static str,
+    /// 選択肢と、選択肢の名前。
+    pub options: Vec<(T, SharedString)>,
+    /// 選択している値。
+    pub selected: T,
+    /// 選択を変えられるかどうか。
+    pub is_enabled: bool,
+}
+
+/// 実行の時に決まる選択肢を、[`radio_group`] と同じ見た目で並べる。
+pub fn listed_radio_group<T: Clone + PartialEq + 'static>(
+    choice: ListedChoice<T>,
+    theme: &Theme,
+    on_select: impl Fn(T, &mut App) + Clone + 'static,
+) -> Stateful<Div> {
+    let ListedChoice {
+        label,
+        options,
+        selected,
+        is_enabled,
+    } = choice;
+    let selected = options.iter().position(|(option, _)| *option == selected);
+    let values: Vec<T> = options.iter().map(|(option, _)| option.clone()).collect();
     let (accent, ring_color, background) = (theme.accent, theme.focus_ring, theme.control);
     div()
         .id(label)
@@ -426,39 +469,42 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
             this.tab_index(0)
                 .focus_visible(move |style| focus_ring(style, ring_color, background))
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                    let index = options.iter().position(|&option| option == selected);
-                    let next = index_for_key(&event.keystroke, index, options.len());
-                    if let Some(&option) = next.and_then(|index| options.get(index)) {
+                    let next = index_for_key(&event.keystroke, selected, values.len());
+                    if let Some(option) = next.and_then(|index| values.get(index)) {
                         cx.stop_propagation();
-                        on_select(option, cx);
+                        on_select(option.clone(), cx);
                     }
                 })
         })
-        .children(options.iter().map(|&option| {
-            let is_selected = option == selected;
-            let label = option_label(option);
-            let on_select = on_select.clone();
-            pointer_control(label, Role::RadioButton, label)
-                .aria_toggled(Toggled::from(is_selected))
-                .flex()
-                .items_center()
-                .h(px(22.))
-                .px_2p5()
-                .rounded(CONTROL_RADIUS)
-                .map(|this| {
-                    if is_selected {
-                        this.bg(accent)
-                            .text_color(theme.on_accent)
-                            .aria_active_descendant()
-                    } else {
-                        this.text_color(theme.text)
-                    }
-                })
-                .when(is_enabled, |this| {
-                    this.on_click(move |_, _, cx| on_select(option, cx))
-                })
-                .child(label)
-        }))
+        .children(
+            options
+                .into_iter()
+                .enumerate()
+                .map(|(index, (option, name))| {
+                    let is_selected = selected == Some(index);
+                    let on_select = on_select.clone();
+                    pointer_control((label, index), Role::RadioButton, name.clone())
+                        .aria_toggled(Toggled::from(is_selected))
+                        .flex()
+                        .items_center()
+                        .h(px(22.))
+                        .px_2p5()
+                        .rounded(CONTROL_RADIUS)
+                        .map(|this| {
+                            if is_selected {
+                                this.bg(accent)
+                                    .text_color(theme.on_accent)
+                                    .aria_active_descendant()
+                            } else {
+                                this.text_color(theme.text)
+                            }
+                        })
+                        .when(is_enabled, |this| {
+                            this.on_click(move |_, _, cx| on_select(option.clone(), cx))
+                        })
+                        .child(name)
+                }),
+        )
 }
 
 /// 関連する設定をまとめる面を作る。

@@ -6,8 +6,10 @@
 
 mod actions;
 mod history_list;
+mod import;
 mod input_source_guide;
 mod notice;
+mod romaji_list;
 mod word_list;
 
 use std::{io, mem, time::Duration};
@@ -19,7 +21,7 @@ use gpui::{
 };
 use kasane_engine::{
     composition::{Punctuation, Width},
-    session::AutoCommit,
+    session::{AutoCommit, InputStyle},
 };
 use objc2_app_kit::NSApplication;
 use objc2_foundation::MainThreadMarker;
@@ -34,18 +36,20 @@ use self::{
     history_list::HistoryList,
     input_source_guide::{Guide, Stage},
     notice::{Kind, Notice, STORAGE, failure},
+    romaji_list::RomajiList,
     word_list::WordList,
 };
 use crate::{
     VERSION, accessibility,
     assets::{APP_ICON, Assets, Icon},
-    bundle, input_source,
+    bundle,
+    input_source::{self, DEFAULT_LAYOUT, KeyboardLayout},
     storage::{CandidateSize, Preferences, Storage},
     theme::{self, ActiveTheme as _, Theme},
     ui::{
         components::{
-            Button, Choice, caption, card, divider, focus_ring, icon, index_for_key,
-            pointer_control, radio_group, setting_row, switch,
+            Button, Choice, ListedChoice, caption, card, divider, focus_ring, icon, index_for_key,
+            listed_radio_group, pointer_control, radio_group, setting_row, switch,
         },
         text_input::{Redo, Undo},
     },
@@ -66,6 +70,8 @@ pub const WINDOW_SIZE: Size<Pixels> = size(px(780.), px(560.));
 pub const MIN_WINDOW_SIZE: Size<Pixels> = size(px(680.), px(560.));
 
 const SIDEBAR_WIDTH: Pixels = px(184.);
+/// キー配列の選択肢の幅の上限。配列の数に上限がないため、説明の幅を残して折り返す。
+const LAYOUTS_MAX_WIDTH: Pixels = px(220.);
 /// ウィンドウのボタンがある領域の高さ。
 const TITLE_BAR_HEIGHT: Pixels = px(52.);
 
@@ -84,6 +90,8 @@ pub enum Section {
     LanguageModel,
     /// 記号と数字の表記
     TextStyle,
+    /// ローマ字の追加の割り当て
+    Romaji,
     /// ユーザー辞書
     Words,
     /// 学習履歴
@@ -94,10 +102,11 @@ pub enum Section {
 
 impl Section {
     /// 表示する順の一覧。
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
         Self::LanguageModel,
         Self::TextStyle,
+        Self::Romaji,
         Self::Words,
         Self::History,
         Self::About,
@@ -108,6 +117,7 @@ impl Section {
             Self::General => "入力",
             Self::LanguageModel => "AI 変換",
             Self::TextStyle => "表記",
+            Self::Romaji => "ローマ字",
             Self::Words => "ユーザー辞書",
             Self::History => "学習",
             Self::About => "このアプリについて",
@@ -119,6 +129,7 @@ impl Section {
             Self::General => Icon::Keyboard,
             Self::LanguageModel => Icon::Sparkle,
             Self::TextStyle => Icon::Text,
+            Self::Romaji => Icon::Arrows,
             Self::Words => Icon::Book,
             Self::History => Icon::History,
             Self::About => Icon::Info,
@@ -164,6 +175,10 @@ pub fn run() -> anyhow::Result<()> {
                             .map_or_else(|_| Section::default(), |preferences| preferences.section)
                     };
                     let mut this = SettingsWindow::new(storage, section, window, cx);
+                    this.set_layout_source(
+                        move |selected| input_source::latin_layouts(selected, main_thread),
+                        cx,
+                    );
                     if needs_guide {
                         this.guide_until_added(InputSourceMonitor::for_system(main_thread), cx);
                     }
@@ -221,11 +236,18 @@ pub fn init(theme: Theme, cx: &mut App) {
     .detach();
 }
 
+/// 選べるキー配列を調べる関数。選択している配列の識別子を渡す。
+type LayoutSource = Box<dyn Fn(&str) -> Vec<KeyboardLayout>>;
+
 /// 設定画面の最上位のビュー。
 pub struct SettingsWindow {
     storage: Storage,
     preferences: Preferences,
     section: Section,
+    layout_source: LayoutSource,
+    /// 選べるキー配列。先頭は既定の配列である。
+    layouts: Vec<KeyboardLayout>,
+    romaji: Entity<RomajiList>,
     words: Entity<WordList>,
     history: Entity<HistoryList>,
     /// 入力ソースに追加する手順の案内。
@@ -279,10 +301,13 @@ impl SettingsWindow {
         window.set_window_title(section.title());
         let mut this = Self {
             preferences: Preferences::default(),
+            romaji: cx.new(|cx| RomajiList::new(storage.clone(), window, cx)),
             words: cx.new(|cx| WordList::new(storage.clone(), window, cx)),
             history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
             storage,
             section,
+            layout_source: Box::new(|_| vec![KeyboardLayout::default()]),
+            layouts: Vec::new(),
             guide: None,
             awaits_announcement: false,
             error: None,
@@ -293,6 +318,16 @@ impl SettingsWindow {
         };
         this.reload(cx);
         this
+    }
+
+    /// 選べるキー配列を調べる方法を設定する。設定しない場合は、既定の配列だけを選べる。
+    pub fn set_layout_source(
+        &mut self,
+        source: impl Fn(&str) -> Vec<KeyboardLayout> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout_source = Box::new(source);
+        self.reload(cx);
     }
 
     /// 入力ソースに追加されるまで追加の手順を表示し、追加された後は次の操作を表示する。
@@ -357,6 +392,8 @@ impl SettingsWindow {
             }
             Err(error) => self.report("設定を読み取れない", &error),
         }
+        // 利用者は、設定画面を開いたまま、システム設定で配列を追加できる。
+        self.layouts = (self.layout_source)(&self.preferences.keyboard_layout);
         self.has_model_error = self.storage.has_model_error();
         self.history.update(cx, HistoryList::reload);
         cx.notify();
@@ -413,6 +450,10 @@ impl SettingsWindow {
     /// 表示している一覧に、取り消せる変更とやり直せる変更があるかどうかを返す。
     fn can_undo_and_redo(&self, cx: &App) -> (bool, bool) {
         match self.section {
+            Section::Romaji => {
+                let romaji = self.romaji.read(cx);
+                (romaji.can_undo(), romaji.can_redo())
+            }
             Section::Words => {
                 let words = self.words.read(cx);
                 (words.can_undo(), words.can_redo())
@@ -427,6 +468,7 @@ impl SettingsWindow {
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         match self.section {
+            Section::Romaji => self.romaji.update(cx, |list, cx| list.undo(window, cx)),
             Section::Words => self.words.update(cx, |words, cx| words.undo(window, cx)),
             Section::History => self.history.update(cx, HistoryList::undo),
             _ => {}
@@ -435,6 +477,7 @@ impl SettingsWindow {
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
         match self.section {
+            Section::Romaji => self.romaji.update(cx, |list, cx| list.redo(window, cx)),
             Section::Words => self.words.update(cx, |words, cx| words.redo(window, cx)),
             Section::History => self.history.update(cx, HistoryList::redo),
             _ => {}
@@ -571,6 +614,8 @@ impl SettingsWindow {
     fn input(&self, theme: &Theme, cx: &Context<Self>) -> Div {
         let input = self.preferences.input;
         card(theme)
+            .child(self.input_style(theme, cx))
+            .child(divider(theme))
             .child(setting_row(
                 "ライブ変換",
                 "入力の途中で、スペースキーを押さずに変換する。",
@@ -657,11 +702,74 @@ impl SettingsWindow {
                 ),
                 theme,
             ))
+            .child(divider(theme))
+            .child(self.keyboard_layout(theme, cx))
+    }
+
+    fn input_style(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+        let selected = self.preferences.input.input_style;
+        setting_row(
+            "入力の方式",
+            match selected {
+                InputStyle::Romaji => "英字の綴りで、かなを入力する。",
+                InputStyle::Kana => "JIS 配列のかなの位置で、かなを入力する。",
+            },
+            radio_group(
+                Choice {
+                    label: "入力の方式",
+                    options: &[InputStyle::Romaji, InputStyle::Kana],
+                    selected,
+                    option_label: |value| match value {
+                        InputStyle::Romaji => "ローマ字入力",
+                        InputStyle::Kana => "かな入力",
+                    },
+                    is_enabled: true,
+                },
+                theme,
+                Self::setter(cx, |preferences, value| {
+                    preferences.input.input_style = value;
+                }),
+            ),
+            theme,
+        )
+    }
+
+    fn keyboard_layout(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+        let options: Vec<(String, SharedString)> = self
+            .layouts
+            .iter()
+            .map(|layout| (layout.identifier.clone(), layout.name.clone().into()))
+            .collect();
+        // Mac にない配列を選んでいる間、入力メソッドは既定の配列を使う。
+        let selected = &self.preferences.keyboard_layout;
+        let selected = if options.iter().any(|(option, _)| option == selected) {
+            selected.clone()
+        } else {
+            DEFAULT_LAYOUT.to_owned()
+        };
+        setting_row(
+            "キー配列",
+            "入力に使う配列。システム設定で入力ソースに追加した、英字の配列から選ぶ。",
+            listed_radio_group(
+                ListedChoice {
+                    label: "キー配列",
+                    options,
+                    selected,
+                    is_enabled: true,
+                },
+                theme,
+                Self::setter(cx, |preferences, value| {
+                    preferences.keyboard_layout = value;
+                }),
+            )
+            .max_w(LAYOUTS_MAX_WIDTH),
+            theme,
+        )
     }
 
     fn language_model(&self, window: &Window, cx: &Context<Self>) -> Div {
         let theme = &*theme::for_window(window, cx);
-        let preferences = self.preferences;
+        let preferences = &self.preferences;
         div()
             .flex()
             .flex_col()
@@ -794,6 +902,23 @@ impl SettingsWindow {
             ))
     }
 
+    fn romaji(&self, cx: &Context<Self>) -> Div {
+        let note = match self.preferences.input.input_style {
+            InputStyle::Romaji => "追加した割り当てを、既定の割り当てより優先する。",
+            InputStyle::Kana => {
+                "「入力の方式」がかな入力であるため、追加した割り当てを使っていない。"
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(caption(cx.theme()).flex_none().child(text!(note)))
+            .child(self.romaji.clone())
+    }
+
     fn learning(&self, window: &Window, cx: &Context<Self>) -> Div {
         let theme = &*theme::for_window(window, cx);
         div()
@@ -862,12 +987,14 @@ impl Render for SettingsWindow {
             Section::General => self.general(window, cx).into_any_element(),
             Section::LanguageModel => self.language_model(window, cx).into_any_element(),
             Section::TextStyle => self.text_style(window, cx).into_any_element(),
+            Section::Romaji => self.romaji(cx).into_any_element(),
             Section::Words => self.words.clone().into_any_element(),
             Section::History => self.learning(window, cx).into_any_element(),
             Section::About => Self::about(cx).into_any_element(),
         };
         // 一覧がある分類では、一覧だけをスクロールする。
-        let has_list = matches!(self.section, Section::Words | Section::History);
+        let has_search = matches!(self.section, Section::Words | Section::History);
+        let has_list = has_search || self.section == Section::Romaji;
         div()
             .key_context(WINDOW_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -883,7 +1010,7 @@ impl Render for SettingsWindow {
             // 取り消せない時は処理を登録しない。メニューの項目が無効になる。
             .when(can_undo, |this| this.on_action(cx.listener(Self::undo)))
             .when(can_redo, |this| this.on_action(cx.listener(Self::redo)))
-            .when(has_list, |this| this.on_action(cx.listener(Self::find)))
+            .when(has_search, |this| this.on_action(cx.listener(Self::find)))
             .flex()
             .size_full()
             .bg(theme.background)
@@ -966,8 +1093,12 @@ mod tests {
     fn saves_a_changed_setting(cx: &mut TestAppContext) {
         let (_directory, storage, _window, cx) = open(Section::General, cx);
         assert!(storage.preferences().unwrap().input.live_conversion);
-        // 分類の一覧の次に、最初のスイッチがある。
-        cx.simulate_keystrokes("tab tab space");
+        // 分類の一覧の次に、入力の方式がある。
+        cx.simulate_keystrokes("tab tab right");
+        let input = storage.preferences().unwrap().input;
+        assert_eq!(input.input_style, InputStyle::Kana);
+        // 次に、最初のスイッチがある。
+        cx.simulate_keystrokes("tab space");
         // クリックは、キーを離した時に成立する。
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("space").unwrap(),
@@ -982,9 +1113,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn chooses_a_keyboard_layout(cx: &mut TestAppContext) {
+        const DVORAK: &str = "com.apple.keylayout.Dvorak";
+        let (_directory, storage, window, cx) = open(Section::General, cx);
+        let dvorak = KeyboardLayout {
+            identifier: DVORAK.to_owned(),
+            name: "Dvorak".to_owned(),
+        };
+        window.update(cx, |window, cx| {
+            window.set_layout_source(move |_| vec![KeyboardLayout::default(), dvorak.clone()], cx);
+        });
+        // 分類の一覧と 5 つの設定の次に、キー配列がある。
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab right");
+        assert_eq!(storage.preferences().unwrap().keyboard_layout, DVORAK);
+        cx.simulate_keystrokes("left");
+        let layout = storage.preferences().unwrap().keyboard_layout;
+        assert_eq!(layout, DEFAULT_LAYOUT);
+    }
+
+    #[gpui::test]
     fn opens_the_last_section_again(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::General, cx);
-        cx.simulate_keystrokes("tab down down down");
+        cx.simulate_keystrokes("tab down down down down");
         window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
         assert_eq!(storage.preferences().unwrap().section, Section::Words);
         assert_eq!(cx.window_title().as_deref(), Some("ユーザー辞書"));

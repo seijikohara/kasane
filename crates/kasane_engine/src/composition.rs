@@ -21,7 +21,10 @@ use std::{borrow::Cow, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use crate::romaji;
+use crate::{
+    kana,
+    romaji::{self, Converted, Table},
+};
 
 /// 句点と読点の組み合わせ。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,7 +92,7 @@ impl Default for TextStyle {
 
 impl TextStyle {
     /// ASCII の記号または数字を、設定に従う表記へ変換する。
-    fn apply(self, character: char) -> char {
+    pub(crate) fn apply(self, character: char) -> char {
         match character {
             ',' => self.punctuation.comma(),
             '.' => self.punctuation.period(),
@@ -155,9 +158,25 @@ pub(crate) fn without_style(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// 濁点のキーが入力する文字。
+const DAKUTEN: char = '゛';
+/// 半濁点のキーが入力する文字。
+const HANDAKUTEN: char = '゜';
+
 /// 数字の間で区切りとして働く記号かどうかを返す。
 const fn is_number_separator(character: char) -> bool {
     matches!(character, ',' | '.' | '-' | '/' | ':')
+}
+
+/// 文字の表記の決め方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Notation {
+    /// [`TextStyle`] に従う。
+    Styled,
+    /// 入力したとおりの表記に固定する。
+    Fixed,
+    /// 英字入力の文字である。入力したとおりの表記に固定する。
+    Latin,
 }
 
 /// 表示する 1 文字。
@@ -169,9 +188,7 @@ struct Element {
     spelling: String,
     /// 直前の文字と同じ綴りから生じた文字かどうか。
     continues: bool,
-    /// 英字入力の文字かどうか。英字入力の記号と数字は、表記を変えない。表記を固定する記号も
-    /// 英字入力として扱う。
-    is_latin: bool,
+    notation: Notation,
 }
 
 /// 1 回の変換の対象になる、入力中の文字列。
@@ -184,13 +201,62 @@ pub struct Composition {
     pending: String,
     /// 英字入力が続いているかどうか。
     is_latin: bool,
+    /// ローマ字の割り当て。
+    table: Table,
 }
 
 impl Composition {
-    /// 空の文字列を作る。
+    /// 空の文字列を作る。既定のローマ字の割り当てを使う。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ローマ字の割り当てを変える。入力済みのかなは変えない。
+    pub fn set_table(&mut self, table: Table) {
+        self.table = table;
+    }
+
+    /// `reading` を入力した状態を作る。かなには代表的な綴りを付ける。記号、数字、英字の表記は、
+    /// 設定に関係なく `reading` と同じにする。
+    ///
+    /// 同じ読みになる入力がない場合は `None` を返す。
+    pub(crate) fn from_reading(reading: &str) -> Option<Self> {
+        let mut composition = Self::new();
+        let is_kana = |character| kana::is_hiragana(character) && character != 'ー';
+        for run in reading
+            .chars()
+            .collect::<Vec<_>>()
+            .chunk_by(|&left, &right| is_kana(left) && is_kana(right))
+        {
+            let text: String = run.iter().collect();
+            if run.iter().copied().all(is_kana) {
+                composition.insert_kana(&text);
+            } else if text == "ー" {
+                composition.insert_elements("-", "-", Notation::Styled);
+            } else {
+                composition.insert_elements(&text, &without_style(&text), Notation::Fixed);
+            }
+        }
+        (composition.reading(TextStyle::default()) == reading).then_some(composition)
+    }
+
+    /// 末尾に、ひらがなの文字列を入力する。
+    fn insert_kana(&mut self, kana: &str) {
+        let mut typed = Self::new();
+        for key in romaji::spell(kana).chars() {
+            typed.insert(key);
+        }
+        typed.resolve_pending();
+        if typed.reading(TextStyle::default()) == kana {
+            self.elements.append(&mut typed.elements);
+            self.cursor = self.elements.len();
+            return;
+        }
+        // 「っっ」のように、続けて入力すると別の文字になる綴りがある。
+        for character in kana.chars().map(String::from) {
+            self.insert_elements(&character, &romaji::spell(&character), Notation::Styled);
+        }
     }
 
     /// 入力した文字が 1 つもない場合に `true` を返す。
@@ -220,15 +286,70 @@ impl Composition {
             self.is_latin = true;
         }
         if self.is_latin {
-            self.insert_elements(&character.to_string(), &character.to_string(), true);
+            let text = character.to_string();
+            self.insert_elements(&text, &text, Notation::Latin);
             return;
         }
-        let step = romaji::advance(&self.pending, character);
+        let step = self.table.advance(&self.pending, character);
         self.pending.clear();
-        for converted in step.converted {
-            self.insert_elements(&converted.kana, &converted.spelling, false);
-        }
+        self.insert_converted(step.converted);
         self.pending = step.pending;
+    }
+
+    /// ローマ字から変換したかなを入力する。利用者が追加した割り当ての記号は、表記を固定する。
+    fn insert_converted(&mut self, converted: Vec<Converted>) {
+        for converted in converted {
+            let notation = if converted.is_custom {
+                Notation::Fixed
+            } else {
+                Notation::Styled
+            };
+            self.insert_elements(&converted.kana, &converted.spelling, notation);
+        }
+    }
+
+    /// 挿入位置に、かな入力のキーが表す 1 文字を入力する。`key` は、キーが英字の配列で表す文字で
+    /// あり、入力したキーの列に加える。
+    ///
+    /// `kana` の記号は、[`Self::insert`] と同じく ASCII で表す。濁点と半濁点は、直前の文字に
+    /// 付ける。付かない場合は、1 文字として入力する。
+    ///
+    /// ```
+    /// use kasane_engine::composition::{Composition, TextStyle};
+    ///
+    /// let mut composition = Composition::new();
+    /// for (kana, key) in [('か', 't'), ('゛', '['), (',', '<')] {
+    ///     composition.insert_kana_key(kana, key);
+    /// }
+    /// assert_eq!(composition.text(TextStyle::default()), "が、");
+    /// assert_eq!(composition.spelling(), "t[<");
+    /// ```
+    pub fn insert_kana_key(&mut self, kana: char, key: char) {
+        self.resolve_pending();
+        self.end_latin();
+        if !self.combine_mark(kana, key) {
+            self.insert_elements(&kana.to_string(), &key.to_string(), Notation::Styled);
+        }
+    }
+
+    /// 濁点または半濁点を直前の文字に付ける。付かない場合は、何もせずに `false` を返す。
+    fn combine_mark(&mut self, mark: char, key: char) -> bool {
+        let combine = match mark {
+            DAKUTEN => kana::with_dakuten,
+            HANDAKUTEN => kana::with_handakuten,
+            _ => return false,
+        };
+        let Some(index) = self.cursor.checked_sub(1) else {
+            return false;
+        };
+        let Some(combined) = combine(self.elements[index].character) else {
+            return false;
+        };
+        self.split_group(index);
+        let element = &mut self.elements[index];
+        element.character = combined;
+        element.spelling.push(key);
+        true
     }
 
     /// 英字入力を終える。次の小文字は、ローマ字として扱う。
@@ -244,7 +365,8 @@ impl Composition {
             self.elements.remove(self.cursor);
         }
         // 英字をすべて削除した場合は、かなの入力に戻る。
-        self.is_latin &= self.cursor > 0 && self.elements[self.cursor - 1].is_latin;
+        self.is_latin &=
+            self.cursor > 0 && self.elements[self.cursor - 1].notation == Notation::Latin;
     }
 
     /// 挿入位置の直後の 1 文字を削除する。
@@ -284,18 +406,7 @@ impl Composition {
     /// かなに変換できていない綴りを確定する。末尾の `n` は「ん」になる。
     pub fn resolve_pending(&mut self) {
         let pending = std::mem::take(&mut self.pending);
-        if pending.is_empty() {
-            return;
-        }
-        let kana = romaji::finish(&pending);
-        if kana == pending {
-            for character in pending.chars() {
-                let text = character.to_string();
-                self.insert_elements(&text, &text, false);
-            }
-        } else {
-            self.insert_elements(&kana, &pending, false);
-        }
+        self.insert_converted(self.table.finish(&pending));
     }
 
     /// かなに変換できていない綴りを返す。
@@ -380,7 +491,9 @@ impl Composition {
         if count < self.elements.len() {
             self.split_group(count);
             // 前の数字を取り除いた後も、区切りの記号の表記を変えない。
-            self.elements[count].is_latin |= self.separates_digits(count);
+            if self.separates_digits(count) && self.elements[count].notation == Notation::Styled {
+                self.elements[count].notation = Notation::Fixed;
+            }
         }
         self.elements.drain(..count);
         self.cursor = self.cursor.saturating_sub(count);
@@ -393,7 +506,7 @@ impl Composition {
         }
     }
 
-    fn insert_elements(&mut self, text: &str, spelling: &str, is_latin: bool) {
+    fn insert_elements(&mut self, text: &str, spelling: &str, notation: Notation) {
         if self
             .elements
             .get(self.cursor)
@@ -410,7 +523,7 @@ impl Composition {
                     String::new()
                 },
                 continues: index > 0,
-                is_latin,
+                notation,
             };
             self.elements.insert(self.cursor, element);
             self.cursor += 1;
@@ -441,7 +554,7 @@ impl Composition {
             .iter()
             .enumerate()
             .map(move |(index, element)| {
-                if element.is_latin || self.separates_digits(index) {
+                if element.notation != Notation::Styled || self.separates_digits(index) {
                     element.character
                 } else {
                     style.apply(element.character)
@@ -465,6 +578,7 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::romaji::CustomRules;
 
     const STYLE: TextStyle = TextStyle {
         punctuation: Punctuation::ToutenKuten,
@@ -491,11 +605,145 @@ mod tests {
     }
 
     #[test]
+    fn restores_the_spelling_of_a_reading() {
+        for (reading, spelling) in [
+            ("きょうはがっこう", "kyouhagakkou"),
+            ("かんい、「らーめん」2.5こ", "kanni,「ra-menn」2.5ko"),
+            ("Rustの本！", "Rustno本!"),
+            ("あっっか", "altultuka"),
+        ] {
+            let composition = Composition::from_reading(reading).unwrap();
+            assert_eq!(composition.spelling(), spelling);
+            // 記号の表記の設定に影響されない。
+            let style = TextStyle {
+                punctuation: Punctuation::CommaPeriod,
+                digits: Width::Full,
+                symbols: Width::Half,
+            };
+            assert_eq!(composition.reading(style), reading);
+            assert!(composition.is_cursor_at_end());
+        }
+        // 数字の間の長音記号は、キーで入力すると「-」になる。
+        assert_eq!(Composition::from_reading("1ー2"), None);
+    }
+
+    #[test]
     fn resolves_a_trailing_n() {
         let mut composition = typed("hon");
         composition.resolve_pending();
         assert_eq!(composition.text(STYLE), "ほん");
         assert_eq!(composition.spelling(), "hon");
+    }
+
+    #[test]
+    fn keeps_the_symbols_of_added_rules() {
+        let mut rules = CustomRules::default();
+        assert_eq!(rules.import(",\t，\n!\t!\nqz\tくっ\n").added, 3);
+        let mut composition = Composition::new();
+        composition.set_table(rules.table());
+        for character in "a,!?qzn".chars() {
+            composition.insert(character);
+        }
+        composition.resolve_pending();
+        assert_eq!(composition.text(STYLE), "あ，!？くっん");
+        assert_eq!(composition.spelling(), "a,!?qzn");
+        composition.delete_backward();
+        composition.delete_backward();
+        assert_eq!(composition.text(STYLE), "あ，!？く");
+        // 追加した割り当ては、英字入力を始めない。
+        composition.insert('a');
+        assert_eq!(composition.text(STYLE), "あ，!？くあ");
+    }
+
+    #[test]
+    fn returns_to_kana_after_deleting_the_latin_letters() {
+        let mut rules = CustomRules::default();
+        assert_eq!(rules.import("la\tら\n").added, 1);
+        let mut added = Composition::new();
+        added.set_table(rules.table());
+        for character in "la".chars() {
+            added.insert(character);
+        }
+        // 数字を取り除いた後の区切りの記号も、表記だけを固定する。
+        let mut separated = typed("2026/1");
+        separated.remove_front(4);
+        separated.move_to_start();
+        separated.move_forward();
+        for (mut composition, expected) in [
+            (added, "らか"),
+            (Composition::from_reading("1！").unwrap(), "1！か"),
+            (separated, "/か1"),
+        ] {
+            for character in "Rust".chars() {
+                composition.insert(character);
+            }
+            for _ in 0..4 {
+                composition.delete_backward();
+            }
+            for character in "ka".chars() {
+                composition.insert(character);
+            }
+            assert_eq!(composition.text(STYLE), expected);
+        }
+    }
+
+    /// かな入力のキーを順に押す。
+    fn typed_kana(keys: &[(char, char)]) -> Composition {
+        let mut composition = Composition::new();
+        for &(kana, key) in keys {
+            composition.insert_kana_key(kana, key);
+        }
+        composition
+    }
+
+    #[test]
+    fn combines_voicing_marks_with_the_previous_kana() {
+        for (base, marks, expected) in [
+            ("うかきくけこさしすせそ", '゛', "ゔがぎぐげござじずぜぞ"),
+            ("たちつてとはひふへほ", '゛', "だぢづでどばびぶべぼ"),
+            ("はひふへほ", '゜', "ぱぴぷぺぽ"),
+            // 付かない文字の後では、1 文字として入力する。
+            ("あがっ", '゛', "あ゛が゛っ゛"),
+            ("かば", '゜', "か゜ば゜"),
+        ] {
+            let mut composition = Composition::new();
+            for character in base.chars() {
+                composition.insert_kana_key(character, 'x');
+                composition.insert_kana_key(marks, '[');
+            }
+            assert_eq!(composition.text(STYLE), expected);
+            assert_eq!(composition.spelling(), "x[".repeat(base.chars().count()));
+        }
+        assert_eq!(typed_kana(&[('゛', '[')]).text(STYLE), "゛");
+    }
+
+    #[test]
+    fn combines_a_voicing_mark_at_the_cursor() {
+        let mut composition = typed_kana(&[('か', 't'), ('く', 'h')]);
+        composition.move_backward();
+        composition.insert_kana_key('゛', '[');
+        assert_eq!(composition.text(STYLE), "がく");
+        assert_eq!(composition.cursor(), 1);
+        composition.delete_backward();
+        assert_eq!(composition.text(STYLE), "く");
+
+        // 1 つの綴りから生じた文字は、個別の綴りに分ける。
+        let mut composition = typed("sho");
+        composition.move_backward();
+        composition.insert_kana_key('゛', '[');
+        assert_eq!(composition.text(STYLE), "じょ");
+        assert_eq!(composition.spelling(), "si[lyo");
+    }
+
+    #[test]
+    fn applies_the_style_to_the_symbols_of_kana_keys() {
+        let composition = typed_kana(&[(',', '<'), ('.', '>'), ('[', '{'), (']', '|'), ('/', '?')]);
+        assert_eq!(composition.text(STYLE), "、。「」・");
+        let style = TextStyle {
+            punctuation: Punctuation::CommaPeriod,
+            ..STYLE
+        };
+        assert_eq!(composition.text(style), "，．「」・");
     }
 
     #[test]

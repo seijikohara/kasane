@@ -46,6 +46,8 @@ use crate::{
     user_dictionary::UserDictionary,
 };
 
+mod reading;
+
 /// 1 つの文節の候補として列挙する経路の数の上限。
 const MAX_CANDIDATE_PATHS: usize = 80;
 /// 続きの入力で変わりやすい、末尾の文節の数。
@@ -112,6 +114,15 @@ pub struct Conversion {
 }
 
 impl Conversion {
+    /// 全体の読みを返す。
+    #[must_use]
+    pub fn reading(&self) -> String {
+        self.segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect()
+    }
+
     /// 全体の表記を返す。
     #[must_use]
     pub fn surface(&self) -> String {

@@ -227,3 +227,32 @@ pub(crate) const fn with_handakuten(character: char) -> Option<char> {
 pub const fn is_hiragana(character: char) -> bool {
     matches!(character, 'ぁ'..='ゖ' | 'ー')
 }
+
+/// ひらがな、カタカナ、漢字のいずれかを 1 文字でも含む場合に `true` を返す。長音記号と句読点は、
+/// 文字として数えない。
+pub(crate) fn contains_japanese(text: &str) -> bool {
+    text.chars().any(|character| {
+        matches!(
+            character,
+            'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ｦ'..='ｯ' | 'ｱ'..='ﾝ'
+            // 漢字。拡張した範囲と、互換漢字を含む。
+            | '々' | '〇' | '㐀'..='䶿' | '一'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{3FFFF}'
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_japanese_characters() {
+        for text in ["か", "ヴ", "ｶ", "漢", "𠮷", "getの", "々"] {
+            assert!(contains_japanese(text), "{text}");
+        }
+        for text in ["", "get", "Ａ１", "ー", "ｰ", "・、。「」", "é", "😀"] {
+            assert!(!contains_japanese(text), "{text}");
+        }
+    }
+}

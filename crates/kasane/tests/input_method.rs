@@ -509,7 +509,14 @@ async fn keeps_a_selected_text_without_a_reading(cx: &AsyncApp) {
     let shift_control = CONTROL | NSEventModifierFlags::Shift;
     let mut field = Field::new(cx);
     let long = "記者".repeat(21);
-    for selected in ["記者\n記者", "記者齉", &long] {
+    for selected in [
+        "記者\n記者",
+        "記者齉",
+        "getUserName",
+        "foo_bar()",
+        "https://example.com",
+        &long,
+    ] {
         field.select("昨日の", selected);
         assert!(!field.press(R, "R", shift_control).await, "{selected}");
         assert!(!field.press(BACKSPACE, "", CONTROL).await, "{selected}");

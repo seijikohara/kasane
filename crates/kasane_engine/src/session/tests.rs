@@ -516,6 +516,16 @@ fn keeps_a_selected_text_that_cannot_be_converted() {
     for text in ["", "鱻", "今日\n晴れ", "今日 晴れ", "晴れ😀"] {
         assert!(!session.reconvert(text, &unknown), "{text}");
     }
+    // 日本語の文字を含まない文字列は、読みが分かる場合も変換し直さない。
+    for text in [
+        "getUserName",
+        "foo_bar()",
+        "https://example.com",
+        "Ａ１",
+        "ー・、",
+    ] {
+        assert!(!session.reconvert(text, &read), "{text}");
+    }
     assert!(!session.reconvert(&long, &read));
     assert!(session.is_idle());
     assert_eq!(session.view(), View::default());

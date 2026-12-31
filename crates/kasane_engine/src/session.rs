@@ -837,6 +837,9 @@ impl<B: Backend> Session<B> {
     /// 呼び出し元は、選択した文字列を [`Self::view`] の表示で置き換える。変換を取り消すと、選択した
     /// 文字列を確定する。`read` は、[`Converter::restore`] と同じく、辞書にない部分の読みを返す。
     ///
+    /// ひらがな、カタカナ、漢字を 1 文字も含まない文字列は、変換し直さない。識別子や
+    /// URL を選択した時に、入力先が同じキーに割り当てた操作を妨げないためである。
+    ///
     /// ```
     /// # use std::sync::Arc;
     /// # use kasane_engine::{
@@ -862,7 +865,7 @@ impl<B: Backend> Session<B> {
     /// # }
     /// ```
     pub fn reconvert(&mut self, text: &str, read: &dyn Fn(&str) -> Option<String>) -> bool {
-        if !self.is_idle() {
+        if !self.is_idle() || !kana::contains_japanese(text) {
             return false;
         }
         let Some(conversion) = self.converter.restore(text, read) else {

@@ -2,9 +2,13 @@
 
 use std::{iter, ops::Range, path::Path};
 
-use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
-    Render, Window, div, prelude::*, uniform_list,
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, KeyDownEvent, MouseButton,
+    Render, Window,
+    component::{Icon, button::ButtonVariants as _},
+    div,
+    prelude::*,
+    px, uniform_list,
 };
 use kasane_engine::romaji::{CustomRule, CustomRules, Import, RuleError, UnusableLine};
 
@@ -14,13 +18,13 @@ use super::{
     notice::{Kind, Notice, STORAGE, failure, footer},
 };
 use crate::{
-    assets::Icon,
+    assets::IconName,
     storage::Storage,
     theme::{self, Theme},
     ui::{
-        components::{Button, caption, card},
-        list::{Command, ListState, Row, empty_message},
-        text_input::{Redo, TextChanged, TextInput, TextSubmitted, Undo},
+        components::{button, caption, card, empty_message, once},
+        list::{Command, ListState, Row, row_button},
+        text_field::{Redo, TextChanged, TextField, TextSubmitted, Undo},
     },
 };
 
@@ -58,8 +62,8 @@ impl Item {
 pub(super) struct RomajiList {
     storage: Storage,
     rules: CustomRules,
-    spelling: Entity<TextInput>,
-    kana: Entity<TextInput>,
+    spelling: Entity<TextField>,
+    kana: Entity<TextField>,
     /// 編集している割り当ての、編集の前の綴り。
     editing: Option<String>,
     /// 入力欄の内容の誤り。
@@ -71,9 +75,9 @@ pub(super) struct RomajiList {
 }
 
 impl RomajiList {
-    pub(super) fn new(storage: Storage, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(storage: Storage, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let [spelling, kana] = [("綴り", "例: la"), ("かな", "例: ら")].map(|(label, example)| {
-            let input = cx.new(|cx| TextInput::new(label, example, cx));
+            let input = cx.new(|cx| TextField::new(label, example, window, cx));
             cx.subscribe_in(&input, window, |this, _, _: &TextSubmitted, window, cx| {
                 this.register(window, cx);
             })
@@ -193,7 +197,7 @@ impl RomajiList {
     }
 
     /// 直前の変更を取り消す。
-    pub(super) fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.undo.pop() else {
             return;
         };
@@ -215,7 +219,7 @@ impl RomajiList {
     }
 
     /// 取り消した変更をやり直す。
-    pub(super) fn redo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.redo.pop() else {
             return;
         };
@@ -238,7 +242,10 @@ impl RomajiList {
 
     /// 入力欄の内容を登録する。編集している割り当てがある場合は、割り当てを更新する。
     fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rule = CustomRule::new(self.spelling.read(cx).text(), self.kana.read(cx).text());
+        let rule = CustomRule::new(
+            &self.spelling.read(cx).text(cx),
+            &self.kana.read(cx).text(cx),
+        );
         let rule = match rule {
             Ok(rule) => rule,
             Err(error) => return self.report_form_error(&error, window, cx),
@@ -290,13 +297,13 @@ impl RomajiList {
         self.list.focus_handle.focus(window, cx);
     }
 
-    fn finish_editing(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.fill("", "", window, cx);
         cx.notify();
     }
 
-    fn fill(&mut self, spelling: &str, kana: &str, window: &Window, cx: &mut Context<Self>) {
+    fn fill(&mut self, spelling: &str, kana: &str, window: &mut Window, cx: &mut Context<Self>) {
         for (input, text) in [(&self.spelling, spelling), (&self.kana, kana)] {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
         }
@@ -376,30 +383,28 @@ impl RomajiList {
         }
     }
 
-    fn form(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn form(&self, theme: &Theme, cx: &Context<Self>) -> Div {
         let is_editing = self.editing.is_some();
         let has_steps = [&self.spelling, &self.kana]
             .iter()
-            .any(|input| input.read(cx).has_steps());
+            .any(|input| input.read(cx).has_steps(cx));
         let register = if is_editing {
-            Button::new("register", "更新")
+            button("register", "更新")
         } else {
-            Button::new("register", "登録").icon(Icon::Plus)
+            button("register", "登録").icon(Icon::new(IconName::Plus))
         };
-        let field = |label: &'static str, input: &Entity<TextInput>| {
+        let field = |label: &'static str, input: &Entity<TextField>| {
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(caption(theme).child(label))
+                .child(caption(cx).child(label))
                 .child(input.clone())
         };
-        card(theme)
+        div()
             .flex_none()
-            .gap_3()
-            .p_4()
             // 一方の入力欄に変更がある間は、もう一方の入力欄の取り消しを、一覧の取り消しに
             // しない。
             .when(has_steps, |this| {
@@ -407,31 +412,30 @@ impl RomajiList {
                     .on_action(|_: &Redo, _, _| {})
             })
             .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap_2()
-                    .child(field("綴り", &self.spelling))
-                    .child(field("かな", &self.kana))
-                    .when(is_editing, |this| {
-                        this.child(
-                            Button::new("cancel", "キャンセル").on_click(
-                                cx.listener(|this, _, window, cx| this.cancel(window, cx)),
-                            ),
-                        )
-                    })
+                card(px(12.), cx)
                     .child(
-                        register
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| this.register(window, cx))),
-                    ),
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .child(field("綴り", &self.spelling))
+                            .child(field("かな", &self.kana))
+                            .when(is_editing, |this| {
+                                this.child(button("cancel", "キャンセル").outline().on_click(once(
+                                    cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+                                )))
+                            })
+                            .child(register.primary().on_click(once(
+                                cx.listener(|this, _, window, cx| this.register(window, cx)),
+                            ))),
+                    )
+                    .children(self.form_error.as_ref().map(|error| error.text(theme))),
             )
-            .children(self.form_error.as_ref().map(|error| error.text(theme)))
     }
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(item) = self.item(index) else {
-            return gpui::Empty.into_any_element();
+            return gpui_kit::Empty.into_any_element();
         };
         let spelling = item.spelling();
         let (text, note) = match &item {
@@ -451,23 +455,21 @@ impl RomajiList {
         };
         let buttons = |tint| {
             let edit = matches!(item, Item::Rule(_)).then(|| {
-                Button::icon_only(
+                row_button(
                     ("edit", index),
+                    IconName::Pencil,
                     format!("「{spelling}」を編集"),
-                    Icon::Pencil,
+                    tint,
+                    cx.listener(move |this, _, window, cx| this.edit(index, window, cx)),
                 )
-                .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.edit(index, window, cx)))
-                .into_any_element()
             });
-            let remove = Button::icon_only(
+            let remove = row_button(
                 ("remove", index),
+                IconName::Trash,
                 format!("「{spelling}」を削除"),
-                Icon::Trash,
-            )
-            .in_list(tint)
-            .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
-            .into_any_element();
+                tint,
+                cx.listener(move |this, _, window, cx| this.remove(index, window, cx)),
+            );
             edit.into_iter().chain([remove]).collect()
         };
         row.render(&self.list, window, &theme::for_window(window, cx), buttons)
@@ -479,7 +481,7 @@ impl RomajiList {
                 }),
             )
             .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.edit(index, window, cx);
                     }
@@ -504,19 +506,21 @@ impl Render for RomajiList {
                 this.on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
             })
             .child(self.form(theme, cx))
-            .child(
-                div().flex().flex_none().justify_end().child(
-                    Button::new("import", "読み込む…")
-                        .on_click(cx.listener(|_, _, _, cx| choose_file(cx, Self::import_file))),
-                ),
-            )
+            .child(div().flex().flex_none().justify_end().child(
+                button("import", "読み込む…").outline().on_click(once(
+                    cx.listener(|_, _, _, cx| choose_file(cx, Self::import_file)),
+                )),
+            ))
             .child(
                 self.list
                     .frame("追加した割り当て", theme)
                     .on_key_down(cx.listener(Self::on_list_key))
                     .map(|this| {
                         if count == 0 {
-                            this.child(empty_message("追加した割り当てはない。", theme))
+                            this.child(empty_message(
+                                IconName::ArrowLeftRight,
+                                "追加した割り当てはない。",
+                            ))
                         } else {
                             this.child(
                                 uniform_list(
@@ -538,6 +542,7 @@ impl Render for RomajiList {
                 self.notice.as_ref(),
                 count,
                 theme,
+                cx,
                 move |window, cx| {
                     // ウィンドウを閉じた後の操作は、結果を使わない。
                     drop(this.update(cx, |this, cx| {
@@ -594,7 +599,7 @@ fn describe(import: &Import) -> String {
 mod tests {
     use std::fs;
 
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -611,7 +616,7 @@ mod tests {
         cx.update(|cx| super::super::init(Theme::dark(), cx));
         let (list, cx) = {
             let storage = storage.clone();
-            cx.add_window_view(|window, cx| RomajiList::new(storage, window, cx))
+            super::super::open_view(cx, |window, cx| RomajiList::new(storage, window, cx))
         };
         (directory, storage, list, cx)
     }
@@ -636,7 +641,7 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn registers_edits_and_removes_rules(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         list.update_in(cx, |list, window, cx| {
@@ -663,15 +668,15 @@ mod tests {
         assert_eq!(saved(&storage), "la\tらあ\n");
 
         for expected in ["la\tらあ\nli\tり\n", "la\tら\nli\tり\n", "la\tら\n", ""] {
-            list.update_in(cx, |list, window, cx| list.undo(window, cx));
+            list.update_in(cx, RomajiList::undo);
             assert_eq!(saved(&storage), expected);
         }
-        list.update_in(cx, |list, window, cx| list.redo(window, cx));
+        list.update_in(cx, RomajiList::redo);
         assert_eq!(saved(&storage), "la\tら\n");
         list.read_with(cx, |list, _| assert!(list.can_undo() && list.can_redo()));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn explains_a_conflict_in_the_form(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         for (spelling, kana, reason) in [
@@ -694,7 +699,7 @@ mod tests {
         list.read_with(cx, |list, _| assert_eq!(list.undo.len(), 1));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn lists_the_unusable_lines_of_the_file(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("romaji_rules.tsv");
@@ -704,7 +709,7 @@ mod tests {
         cx.update(|cx| super::super::init(Theme::dark(), cx));
         let (list, cx) = {
             let storage = storage.clone();
-            cx.add_window_view(|window, cx| RomajiList::new(storage, window, cx))
+            super::super::open_view(cx, |window, cx| RomajiList::new(storage, window, cx))
         };
         list.read_with(cx, |list, _| {
             assert_eq!(list.count(), 3);
@@ -732,14 +737,14 @@ mod tests {
             list.remove(0, window, cx);
         });
         assert_eq!(saved(&storage), "la\tら\nli\tり\nx\n");
-        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+        list.update_in(cx, RomajiList::undo);
         assert_eq!(saved(&storage), "la\tら\nli\tり\nkax\tかっ\nx\n");
         // 使えない行の後に、新しい割り当てを先に並べる。
         list.update_in(cx, |list, window, cx| list.remove(2, window, cx));
         assert_eq!(saved(&storage), "la\tら\nkax\tかっ\nx\n");
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn explains_the_lines_that_cannot_be_imported(cx: &mut TestAppContext) {
         let (directory, storage, list, cx) = open(cx);
         add(&list, "li", "り", cx);
@@ -763,7 +768,7 @@ mod tests {
             }
             assert!(!text.contains("ほかに"), "{text}");
         });
-        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+        list.update_in(cx, RomajiList::undo);
         assert_eq!(saved(&storage), "li\tり\n");
 
         fs::write(&file, "x\n".repeat(MAX_LISTED_ERRORS + 2)).unwrap();

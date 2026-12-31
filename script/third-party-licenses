@@ -17,6 +17,8 @@ LICENSE_FILE_PREFIXES = ("license", "licence", "copying", "notice", "unlicense")
 SHORTEST_LICENSE = 200
 REPOSITORY = Path(__file__).parent.parent
 MIT_LICENSE = REPOSITORY / "LICENSE"
+APACHE_LICENSE = REPOSITORY / "script/Apache-2.0.txt"
+APACHE_TITLE = "Apache License"
 MOZC = REPOSITORY / "assets/mozc"
 SEPARATOR = "=" * 80
 
@@ -69,7 +71,12 @@ def license_texts(package: dict) -> list[str]:
         if path.is_file() and path.name.lower().startswith(LICENSE_FILE_PREFIXES)
     )
     texts = [text for text in map(read, files) if len(text) >= SHORTEST_LICENSE]
-    texts = texts or [mit_license(package)]
+    # 画像のライセンスだけを含む crate がある。
+    is_incomplete = package["license"] == "Apache-2.0" and not any(
+        APACHE_TITLE in text for text in texts
+    )
+    if not texts or is_incomplete:
+        texts.append(standard_license(package))
     # crate の中に、llama.cpp のソースコードを含む。
     if package["name"] == "llama-cpp-sys-2":
         texts.append(f"llama.cpp\n\n{read(directory / 'llama.cpp/LICENSE')}")
@@ -80,10 +87,18 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace").strip()
 
 
+def standard_license(package: dict) -> str:
+    """ライセンスのファイルがない crate について、標準のライセンスの文を返す。"""
+    licenses = re.split(r"[^\w.-]+", package["license"] or "")
+    if "MIT" in licenses:
+        return mit_license(package)
+    if "Apache-2.0" in licenses:
+        return read(APACHE_LICENSE)
+    sys.exit(f"error: {package['name']} にライセンスの文がない")
+
+
 def mit_license(package: dict) -> str:
-    """ライセンスのファイルがない crate について、標準の MIT ライセンスの文を返す。"""
-    if "MIT" not in re.split(r"[^\w.-]+", package["license"] or ""):
-        sys.exit(f"error: {package['name']} にライセンスの文がない")
+    """作者の名前を入れた、標準の MIT ライセンスの文を返す。"""
     names = [author.split("<")[0].strip() for author in package["authors"]]
     holders = ", ".join(names) or f"The {package['name']} contributors"
     lines = read(MIT_LICENSE).splitlines()

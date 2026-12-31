@@ -13,7 +13,7 @@ mod server;
 
 use anyhow::{Context as _, Result};
 use async_channel::Receiver;
-use gpui::{App, AsyncApp, WindowingRequest};
+use gpui_kit::{App, AsyncApp, WindowingRequest};
 use kasane_engine::worker::Completion;
 use objc2::{AllocAnyThread as _, ClassType as _, rc::Retained};
 use objc2_foundation::{MainThreadMarker, NSBundle, NSString, ns_string};
@@ -78,7 +78,7 @@ pub fn serve<C>(
     let _ = Controller::class();
     let _connection = connect()?;
 
-    gpui_platform::application()
+    gpui_kit::application()
         .with_windowing(WindowingRequest::Headless)
         .run(move |cx| start(host, completions, on_ready, cx));
     Ok(())

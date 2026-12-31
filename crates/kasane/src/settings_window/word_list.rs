@@ -2,9 +2,13 @@
 
 use std::{collections::HashSet, fs, ops::Range, path::Path};
 
-use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
-    Render, Window, div, prelude::*, px, uniform_list,
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, KeyDownEvent, MouseButton,
+    Render, Window,
+    component::{Icon, button::ButtonVariants as _},
+    div,
+    prelude::*,
+    px, uniform_list,
 };
 use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordClass, WordError};
 
@@ -14,13 +18,13 @@ use super::{
     notice::{Kind, Notice, STORAGE, failure, footer},
 };
 use crate::{
-    assets::Icon,
+    assets::IconName,
     storage::Storage,
     theme::{self, Theme},
     ui::{
-        components::{Button, Choice, caption, card, radio_group},
-        list::{Command, ListState, Row, empty_message},
-        text_input::{Redo, TextChanged, TextInput, TextSubmitted, Undo},
+        components::{button, caption, card, choice, empty_message, group, once},
+        list::{Command, ListState, Row, row_button},
+        text_field::{Redo, TextChanged, TextField, TextSubmitted, Undo},
     },
 };
 
@@ -50,11 +54,11 @@ pub(super) struct WordList {
     dictionary: UserDictionary,
     /// 表示する単語の、辞書の中での添字。
     visible: Vec<usize>,
-    reading: Entity<TextInput>,
-    surface: Entity<TextInput>,
+    reading: Entity<TextField>,
+    surface: Entity<TextField>,
     class: WordClass,
     editing: Option<Editing>,
-    search: Entity<TextInput>,
+    search: Entity<TextField>,
     /// 入力欄の内容の誤り。
     form_error: Option<Notice>,
     notice: Option<Notice>,
@@ -64,13 +68,13 @@ pub(super) struct WordList {
 }
 
 impl WordList {
-    pub(super) fn new(storage: Storage, window: &Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("検索", "検索", cx).for_search());
+    pub(super) fn new(storage: Storage, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::for_search(window, cx));
         cx.subscribe(&search, |this, _, _: &TextChanged, cx| this.filter(cx))
             .detach();
         let [reading, surface] =
             [("読み", "例: かさね"), ("単語", "例: 襲")].map(|(label, example)| {
-                let input = cx.new(|cx| TextInput::new(label, example, cx));
+                let input = cx.new(|cx| TextField::new(label, example, window, cx));
                 cx.subscribe_in(&input, window, |this, _, _: &TextSubmitted, window, cx| {
                     this.register(window, cx);
                 })
@@ -138,7 +142,8 @@ impl WordList {
 
     /// 検索の語を含む単語を選ぶ。新しい単語を先に並べる。
     fn filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).text();
+        let query = self.search.read(cx).text(cx);
+        let query = query.as_str();
         self.visible = self
             .dictionary
             .words()
@@ -199,7 +204,7 @@ impl WordList {
     }
 
     /// 直前の変更を取り消す。
-    pub(super) fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.undo.pop() else {
             return;
         };
@@ -219,7 +224,7 @@ impl WordList {
     }
 
     /// 取り消した変更をやり直す。
-    pub(super) fn redo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.redo.pop() else {
             return;
         };
@@ -248,7 +253,7 @@ impl WordList {
     }
 
     /// 編集している単語が辞書にない場合に、編集を終える。
-    fn leave_missing_word(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn leave_missing_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .editing
             .as_ref()
@@ -260,14 +265,17 @@ impl WordList {
 
     /// 入力欄の内容を登録する。編集している単語がある場合は、単語を更新する。
     fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (reading, surface) = (self.reading.read(cx).text(), self.surface.read(cx).text());
+        let (reading, surface) = (
+            self.reading.read(cx).text(cx),
+            self.surface.read(cx).text(cx),
+        );
         let original = self
             .editing
             .as_ref()
             .map(|editing| editing.original.clone());
         let comment = original.as_ref().map_or("", UserWord::comment);
-        let word =
-            UserWord::new(reading, surface, self.class).and_then(|word| word.with_comment(comment));
+        let word = UserWord::new(&reading, &surface, self.class)
+            .and_then(|word| word.with_comment(comment));
         let word = match word {
             Ok(word) => word,
             Err(error) => {
@@ -340,7 +348,7 @@ impl WordList {
         self.list.focus_handle.focus(window, cx);
     }
 
-    fn finish_editing(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = self.editing.take() {
             self.class = editing.previous_class;
         }
@@ -348,7 +356,7 @@ impl WordList {
         cx.notify();
     }
 
-    fn fill(&mut self, reading: &str, surface: &str, window: &Window, cx: &mut Context<Self>) {
+    fn fill(&mut self, reading: &str, surface: &str, window: &mut Window, cx: &mut Context<Self>) {
         for (input, text) in [(&self.reading, reading), (&self.surface, surface)] {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
         }
@@ -450,31 +458,29 @@ impl WordList {
         }
     }
 
-    fn form(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn form(&self, theme: &Theme, cx: &Context<Self>) -> Div {
         let this = cx.weak_entity();
         let is_editing = self.editing.is_some();
         let has_steps = [&self.reading, &self.surface]
             .iter()
-            .any(|input| input.read(cx).has_steps());
+            .any(|input| input.read(cx).has_steps(cx));
         let register = if is_editing {
-            Button::new("register", "更新")
+            button("register", "更新")
         } else {
-            Button::new("register", "登録").icon(Icon::Plus)
+            button("register", "登録").icon(Icon::new(IconName::Plus))
         };
-        let field = |label: &'static str, input: &Entity<TextInput>| {
+        let field = |label: &'static str, input: &Entity<TextField>| {
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(caption(theme).child(label))
+                .child(caption(cx).child(label))
                 .child(input.clone())
         };
-        card(theme)
+        div()
             .flex_none()
-            .gap_3()
-            .p_4()
             // 一方の入力欄に変更がある間は、もう一方の入力欄の取り消しを、辞書の取り消しに
             // しない。
             .when(has_steps, |this| {
@@ -482,60 +488,50 @@ impl WordList {
                     .on_action(|_: &Redo, _, _| {})
             })
             .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap_2()
-                    .child(field("読み", &self.reading))
-                    .child(field("単語", &self.surface))
-                    .when(is_editing, |this| {
-                        this.child(
-                            Button::new("cancel", "キャンセル").on_click(
-                                cx.listener(|this, _, window, cx| this.cancel(window, cx)),
-                            ),
-                        )
-                    })
+                card(px(12.), cx)
                     .child(
-                        register
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| this.register(window, cx))),
-                    ),
-            )
-            .children(self.form_error.as_ref().map(|error| error.text(theme)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_1()
-                    .child(caption(theme).child("品詞"))
-                    .child(
-                        radio_group(
-                            Choice {
-                                label: "品詞",
-                                options: &WordClass::ALL,
-                                selected: self.class,
-                                option_label: WordClass::label,
-                                is_enabled: true,
-                            },
-                            theme,
-                            move |class, cx| {
-                                // ウィンドウを閉じた後の操作は、結果を使わない。
-                                drop(this.update(cx, |this, cx| {
-                                    this.class = class;
-                                    cx.notify();
-                                }));
-                            },
-                        )
-                        .aria_description(usage(self.class)),
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .child(field("読み", &self.reading))
+                            .child(field("単語", &self.surface))
+                            .when(is_editing, |this| {
+                                this.child(button("cancel", "キャンセル").outline().on_click(once(
+                                    cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+                                )))
+                            })
+                            .child(register.primary().on_click(once(
+                                cx.listener(|this, _, window, cx| this.register(window, cx)),
+                            ))),
                     )
-                    .child(caption(theme).child(usage(self.class))),
+                    .children(self.form_error.as_ref().map(|error| error.text(theme)))
+                    .child(
+                        group("品詞", usage(self.class))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(caption(cx).child("品詞"))
+                            .child(choice(
+                                "品詞",
+                                WordClass::ALL.map(|class| (class, class.label())),
+                                &self.class,
+                                move |class, cx| {
+                                    // ウィンドウを閉じた後の操作は、結果を使わない。
+                                    drop(this.update(cx, |this, cx| {
+                                        this.class = class;
+                                        cx.notify();
+                                    }));
+                                },
+                            ))
+                            .child(caption(cx).child(usage(self.class))),
+                    ),
             )
     }
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(word) = self.word(index) else {
-            return gpui::Empty.into_any_element();
+            return gpui_kit::Empty.into_any_element();
         };
         let row = Row {
             index,
@@ -546,22 +542,20 @@ impl WordList {
         };
         let buttons = |tint| {
             vec![
-                Button::icon_only(
+                row_button(
                     ("edit", index),
+                    IconName::Pencil,
                     format!("「{}」を編集", word.surface()),
-                    Icon::Pencil,
-                )
-                .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.edit(index, window, cx)))
-                .into_any_element(),
-                Button::icon_only(
+                    tint,
+                    cx.listener(move |this, _, window, cx| this.edit(index, window, cx)),
+                ),
+                row_button(
                     ("remove", index),
+                    IconName::Trash,
                     format!("「{}」を削除", word.surface()),
-                    Icon::Trash,
-                )
-                .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
-                .into_any_element(),
+                    tint,
+                    cx.listener(move |this, _, window, cx| this.remove(index, window, cx)),
+                ),
             ]
         };
         row.render(&self.list, window, &theme::for_window(window, cx), buttons)
@@ -573,7 +567,7 @@ impl WordList {
                 }),
             )
             .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.edit(index, window, cx);
                     }
@@ -587,10 +581,10 @@ impl Render for WordList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &*theme::for_window(window, cx);
         let this = cx.weak_entity();
-        let empty_text = if self.dictionary.words().is_empty() {
-            "登録した単語はない。"
+        let (empty_icon, empty_text) = if self.dictionary.words().is_empty() {
+            (IconName::Book, "登録した単語はない。")
         } else {
-            "一致する単語はない。"
+            (IconName::Search, "一致する単語はない。")
         };
         div()
             .flex()
@@ -613,12 +607,13 @@ impl Render for WordList {
                         div()
                             .flex()
                             .gap_2()
-                            .child(Button::new("import", "読み込む…").on_click(
+                            .child(button("import", "読み込む…").outline().on_click(once(
                                 cx.listener(|_, _, _, cx| choose_file(cx, Self::import_file)),
-                            ))
+                            )))
                             .child(
-                                Button::new("export", "書き出す…")
-                                    .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                                button("export", "書き出す…")
+                                    .outline()
+                                    .on_click(once(cx.listener(|this, _, _, cx| this.export(cx)))),
                             ),
                     ),
             )
@@ -628,7 +623,7 @@ impl Render for WordList {
                     .on_key_down(cx.listener(Self::on_list_key))
                     .map(|this| {
                         if self.visible.is_empty() {
-                            this.child(empty_message(empty_text, theme))
+                            this.child(empty_message(empty_icon, empty_text))
                         } else {
                             this.child(
                                 uniform_list(
@@ -650,6 +645,7 @@ impl Render for WordList {
                 self.notice.as_ref(),
                 self.visible.len(),
                 theme,
+                cx,
                 move |window, cx| {
                     // ウィンドウを閉じた後の操作は、結果を使わない。
                     drop(this.update(cx, |this, cx| {
@@ -685,7 +681,7 @@ fn read_dictionary(file: &Path) -> Result<UserDictionary, String> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -702,7 +698,7 @@ mod tests {
         cx.update(|cx| super::super::init(Theme::dark(), cx));
         let (list, cx) = {
             let storage = storage.clone();
-            cx.add_window_view(|window, cx| WordList::new(storage, window, cx))
+            super::super::open_view(cx, |window, cx| WordList::new(storage, window, cx))
         };
         (directory, storage, list, cx)
     }
@@ -720,7 +716,7 @@ mod tests {
         list.update_in(cx, WordList::register);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn registers_and_removes_words(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "かさね", "襲", cx);
@@ -756,7 +752,7 @@ mod tests {
             .any(|notice| notice.kind == Kind::Error)
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn explains_a_reading_that_cannot_be_typed(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "重ね", "襲", cx);
@@ -767,11 +763,11 @@ mod tests {
         cx.simulate_input("かさね");
         list.read_with(cx, |list, cx| {
             assert!(!has_error(list));
-            assert_eq!(list.reading.read(cx).text(), "かさね");
+            assert_eq!(list.reading.read(cx).text(cx), "かさね");
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn clears_the_error_after_another_operation(cx: &mut TestAppContext) {
         let (_directory, _storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -785,7 +781,7 @@ mod tests {
         list.read_with(cx, |list, _| assert!(list.form_error.is_none()));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn undoing_in_an_empty_field_keeps_the_registered_word(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "そら", "空", cx);
@@ -799,11 +795,11 @@ mod tests {
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(storage.user_dictionary().unwrap().words().len(), 1);
         list.read_with(cx, |list, cx| {
-            assert_eq!(list.reading.read(cx).text(), "うみ");
+            assert_eq!(list.reading.read(cx).text(cx), "うみ");
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn edits_a_word_with_the_keyboard(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -827,7 +823,7 @@ mod tests {
         cx.dispatch_action(Cancel);
         list.read_with(cx, |list, cx| {
             assert!(list.editing.is_none());
-            assert_eq!(list.reading.read(cx).text(), "");
+            assert_eq!(list.reading.read(cx).text(cx), "");
         });
         cx.simulate_keystrokes("backspace");
         assert_eq!(words().len(), 1);
@@ -835,10 +831,10 @@ mod tests {
     }
 
     fn undo(list: &Entity<WordList>, cx: &mut VisualTestContext) {
-        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+        list.update_in(cx, WordList::undo);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn undoes_only_the_change_of_the_window(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -851,7 +847,7 @@ mod tests {
         assert_eq!(storage.user_dictionary().unwrap().words(), [word]);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keeps_the_step_that_cannot_be_saved(cx: &mut TestAppContext) {
         let (directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -871,7 +867,7 @@ mod tests {
         assert!(storage.user_dictionary().unwrap().words().is_empty());
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn leaves_the_form_when_the_edited_word_is_gone(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -886,7 +882,7 @@ mod tests {
         assert_eq!(words.words()[0].reading(), "あい");
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn restores_the_word_class_after_editing(cx: &mut TestAppContext) {
         let (_directory, _storage, list, cx) = open(cx);
         list.update(cx, |list, _| list.class = WordClass::FamilyName);
@@ -903,7 +899,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn ignores_keys_that_are_held_down(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "かさね", "襲", cx);
@@ -915,7 +911,7 @@ mod tests {
             cx.simulate_keystrokes(key);
             for _ in 0..3 {
                 cx.simulate_event(KeyDownEvent {
-                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    keystroke: gpui_kit::Keystroke::parse(key).unwrap(),
                     is_held: true,
                     prefer_character_input: false,
                 });
@@ -929,7 +925,7 @@ mod tests {
         list.read_with(cx, |list, _| assert!(list.editing.is_some()));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn counts_the_imported_words(cx: &mut TestAppContext) {
         let (directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -954,7 +950,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn filters_the_words(cx: &mut TestAppContext) {
         let (_directory, _storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);

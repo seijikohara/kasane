@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &conversion.segments,
                 index,
                 "",
-                jiff::Zoned::now().datetime(),
+                jiff::ZonedDateTime::now().datetime(),
             );
             let list: Vec<&str> = candidates
                 .iter()

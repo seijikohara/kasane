@@ -5,7 +5,7 @@
     reason = "GPUI の `actions!` が作る型である"
 )]
 
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use objc2::sel;
 use objc2_app_kit::NSApplication;
 use objc2_foundation::{MainThreadMarker, NSString, NSUserDefaults, ns_string};

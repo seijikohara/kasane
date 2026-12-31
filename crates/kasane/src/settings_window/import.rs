@@ -2,7 +2,7 @@
 
 use std::{fs, io, path::Path};
 
-use gpui::{Context, PathPromptOptions};
+use gpui_kit::{Context, PathPromptOptions};
 
 use super::notice::failure;
 

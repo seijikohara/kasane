@@ -1,6 +1,6 @@
 //! 複数の画面が使う、状態を持たない部品。
 
-use gpui::{
+use gpui_kit::{
     AnimationExt as _, AnyView, App, AppContext as _, BoxShadow, ClickEvent, Context, Div,
     ElementId, Hsla, KeyDownEvent, Keystroke, MouseButton, Pixels, Role, SharedString,
     SpringAnimation, SpringConfig, Stateful, StyleRefinement, Toggled, Window, div, prelude::*, px,
@@ -98,7 +98,7 @@ pub fn pointer_control(
         .role(role)
         .aria_label(label)
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(gpui_kit::transparent_black())
         // タイトルバーの中では、イベントがウィンドウも動かす。
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }

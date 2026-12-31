@@ -6,7 +6,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{
+use gpui_kit::{
     Canvas, Pixels, ShapedLine, Styled as _, TextAlign, TextRun, Window, canvas, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -79,11 +79,11 @@ fn shorten(text: &str, tail: &str, max_width: Pixels, window: &Window) -> (Shape
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Empty, TestAppContext};
+    use gpui_kit::{Empty, TestAppContext};
 
     use super::*;
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keeps_the_ellipsis_within_the_width(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         cx.update(|window, _| {

@@ -20,7 +20,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 /// # Errors
 ///
 /// AppKit のウィンドウを持たない、テスト用のウィンドウではエラーを返す。
-pub fn view(window: &gpui::Window) -> anyhow::Result<Retained<NSView>> {
+pub fn view(window: &gpui_kit::Window) -> anyhow::Result<Retained<NSView>> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window)
         .map_err(|error| anyhow::anyhow!("ウィンドウを取得できない: {error}"))?
         .as_raw()

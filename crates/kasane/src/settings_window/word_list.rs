@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, fs, ops::Range, path::Path};
 
-use gpui::{
+use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
     Render, Window, div, prelude::*, px, uniform_list,
 };
@@ -535,7 +535,7 @@ impl WordList {
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(word) = self.word(index) else {
-            return gpui::Empty.into_any_element();
+            return gpui_kit::Empty.into_any_element();
         };
         let row = Row {
             index,
@@ -573,7 +573,7 @@ impl WordList {
                 }),
             )
             .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.edit(index, window, cx);
                     }
@@ -685,7 +685,7 @@ fn read_dictionary(file: &Path) -> Result<UserDictionary, String> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -720,7 +720,7 @@ mod tests {
         list.update_in(cx, WordList::register);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn registers_and_removes_words(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "かさね", "襲", cx);
@@ -756,7 +756,7 @@ mod tests {
             .any(|notice| notice.kind == Kind::Error)
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn explains_a_reading_that_cannot_be_typed(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "重ね", "襲", cx);
@@ -771,7 +771,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn clears_the_error_after_another_operation(cx: &mut TestAppContext) {
         let (_directory, _storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -785,7 +785,7 @@ mod tests {
         list.read_with(cx, |list, _| assert!(list.form_error.is_none()));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn undoing_in_an_empty_field_keeps_the_registered_word(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "そら", "空", cx);
@@ -803,7 +803,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn edits_a_word_with_the_keyboard(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -838,7 +838,7 @@ mod tests {
         list.update_in(cx, |list, window, cx| list.undo(window, cx));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn undoes_only_the_change_of_the_window(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -851,7 +851,7 @@ mod tests {
         assert_eq!(storage.user_dictionary().unwrap().words(), [word]);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keeps_the_step_that_cannot_be_saved(cx: &mut TestAppContext) {
         let (directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -871,7 +871,7 @@ mod tests {
         assert!(storage.user_dictionary().unwrap().words().is_empty());
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn leaves_the_form_when_the_edited_word_is_gone(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(words.words()[0].reading(), "あい");
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn restores_the_word_class_after_editing(cx: &mut TestAppContext) {
         let (_directory, _storage, list, cx) = open(cx);
         list.update(cx, |list, _| list.class = WordClass::FamilyName);
@@ -903,7 +903,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn ignores_keys_that_are_held_down(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         add(&list, "かさね", "襲", cx);
@@ -915,7 +915,7 @@ mod tests {
             cx.simulate_keystrokes(key);
             for _ in 0..3 {
                 cx.simulate_event(KeyDownEvent {
-                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    keystroke: gpui_kit::Keystroke::parse(key).unwrap(),
                     is_held: true,
                     prefer_character_input: false,
                 });
@@ -929,7 +929,7 @@ mod tests {
         list.read_with(cx, |list, _| assert!(list.editing.is_some()));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn counts_the_imported_words(cx: &mut TestAppContext) {
         let (directory, storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);
@@ -954,7 +954,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn filters_the_words(cx: &mut TestAppContext) {
         let (_directory, _storage, list, cx) = open(cx);
         add(&list, "あい", "藍", cx);

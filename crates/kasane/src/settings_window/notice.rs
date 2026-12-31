@@ -2,7 +2,7 @@
 
 use std::{io, rc::Rc};
 
-use gpui::{App, Div, Role, SharedString, Window, div, prelude::*, text};
+use gpui_kit::{App, Div, Role, SharedString, Window, div, prelude::*, text};
 use objc2_foundation::MainThreadMarker;
 
 use crate::{

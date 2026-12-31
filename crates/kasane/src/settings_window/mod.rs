@@ -14,7 +14,7 @@ mod word_list;
 
 use std::{io, mem, time::Duration};
 
-use gpui::{
+use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels,
     Render, Role, ScrollHandle, SharedString, Size, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, img, point, prelude::*, px, relative, size, text,
@@ -148,7 +148,7 @@ pub fn run() -> anyhow::Result<()> {
     let main_thread =
         MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("メインスレッドではない"))?;
     actions::disable_automatic_full_screen_item();
-    gpui_platform::application()
+    gpui_kit::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             init(Theme::for_system(cx.window_appearance()), cx);
@@ -164,7 +164,7 @@ pub fn run() -> anyhow::Result<()> {
                 ..WindowOptions::default()
             };
             let needs_guide = input_source::is_installed() && !input_source::is_added(main_thread);
-            let window = cx.open_window(options, move |window, cx| {
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     // 追加の手順は、最初の分類に表示する。
                     let section = if needs_guide {
@@ -224,9 +224,12 @@ fn show_permission_request(main_thread: MainThreadMarker, cx: &App) {
     .detach();
 }
 
-/// 配色、キーの割り当て、メニューを登録する。
+/// 部品、配色、キーの割り当て、メニューを登録する。
+///
+/// 入力メソッドのプロセスは、部品を使わないため、呼び出さない。
 pub fn init(theme: Theme, cx: &mut App) {
-    cx.set_global(theme);
+    gpui_kit::init(cx);
+    theme::init(theme, cx);
     actions::init(cx);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -289,8 +292,11 @@ impl SettingsWindow {
                 this.reload(cx);
                 this.announce_addition();
             }
+            theme::apply(window, cx);
         })
         .detach();
+        cx.observe_global_in::<Theme>(window, |_, window, cx| theme::apply(window, cx))
+            .detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         // 操作の対象の部品が画面から消えると、ウィンドウのキーの割り当ても働かなくなる。
@@ -543,7 +549,7 @@ impl SettingsWindow {
                     .on_key_down(cx.listener(Self::on_sidebar_key))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(gpui::transparent_black())
+                    .border_color(gpui_kit::transparent_black())
                     .focus_visible(move |style| focus_ring(style, ring_color, background))
                     .flex()
                     .flex_col()
@@ -1062,7 +1068,7 @@ impl Render for SettingsWindow {
 mod tests {
     use std::{cell::Cell, rc::Rc};
 
-    use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+    use gpui_kit::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
     use kasane_engine::{
         history::History,
         user_dictionary::{UserWord, WordClass},
@@ -1089,7 +1095,7 @@ mod tests {
         (directory, storage, window, cx)
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn saves_a_changed_setting(cx: &mut TestAppContext) {
         let (_directory, storage, _window, cx) = open(Section::General, cx);
         assert!(storage.preferences().unwrap().input.live_conversion);
@@ -1112,7 +1118,7 @@ mod tests {
         assert_eq!(preferences.candidate_size, CandidateSize::Large);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn chooses_a_keyboard_layout(cx: &mut TestAppContext) {
         const DVORAK: &str = "com.apple.keylayout.Dvorak";
         let (_directory, storage, window, cx) = open(Section::General, cx);
@@ -1131,7 +1137,7 @@ mod tests {
         assert_eq!(layout, DEFAULT_LAYOUT);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn opens_the_last_section_again(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::General, cx);
         cx.simulate_keystrokes("tab down down down down");
@@ -1142,7 +1148,7 @@ mod tests {
         window.read_with(cx, |window, _| assert_eq!(window.section, Section::About));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn undoes_changes_from_the_menu(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::Words, cx);
         let words = || storage.user_dictionary().unwrap().words().len();
@@ -1167,7 +1173,7 @@ mod tests {
         window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keeps_the_keyboard_working_when_the_focused_control_disappears(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::Words, cx);
         let word = UserWord::new("かさね", "襲", WordClass::Noun).unwrap();
@@ -1197,7 +1203,7 @@ mod tests {
         assert!(is_available(cx));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn leaves_the_form_from_the_list(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::Words, cx);
         cx.simulate_keystrokes("tab tab");
@@ -1218,7 +1224,7 @@ mod tests {
         window.read_with(cx, |window, _| assert_eq!(window.section, Section::Words));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn moves_to_the_list_after_using_a_button_that_disappears(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::Words, cx);
         // 登録と削除の後に、「元に戻す」をキーボードで押す。
@@ -1263,7 +1269,7 @@ mod tests {
         assert!(storage.history().unwrap().is_empty());
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn reads_settings_changed_by_the_input_menu(cx: &mut TestAppContext) {
         let (_directory, storage, window, cx) = open(Section::LanguageModel, cx);
         storage
@@ -1282,7 +1288,7 @@ mod tests {
         assert_eq!(storage.preferences().unwrap(), expected);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn guides_until_the_input_source_is_added(cx: &mut TestAppContext) {
         let (_directory, _storage, window, cx) = open(Section::General, cx);
         let [is_added, is_covered] = [(); 2].map(|()| Rc::new(Cell::new(false)));
@@ -1324,7 +1330,7 @@ mod tests {
         assert_eq!(state(cx), (None, 1));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn closes_the_guide_with_the_settings(cx: &mut TestAppContext) {
         let (_directory, _storage, window, cx) = open(Section::General, cx);
         window.update(cx, |window, cx| {
@@ -1347,7 +1353,7 @@ mod tests {
         assert_eq!(cx.windows().len(), 0);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn draws_all_sections(cx: &mut TestAppContext) {
         let (_directory, _storage, window, cx) = open(Section::General, cx);
         for section in Section::ALL {

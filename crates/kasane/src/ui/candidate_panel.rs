@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{
+use gpui_kit::{
     AccessibleAction, App, Div, Hsla, MouseButton, Pixels, Role, ScrollDelta, ScrollEvent,
     SharedString, Size, Stateful, TouchPhase, Window, div, prelude::*, px, size,
 };
@@ -530,7 +530,7 @@ fn position_text(number: usize, count: usize) -> SharedString {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{TestAppContext, VisualTestContext, point};
+    use gpui_kit::{TestAppContext, VisualTestContext, point};
     use kasane_engine::{
         converter::{Candidate, Suggestion},
         session::Panel,
@@ -587,7 +587,7 @@ mod tests {
         panel
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn makes_room_for_the_result_of_forgetting(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) =
@@ -610,7 +610,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn grows_with_the_text_and_the_number_of_rows(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) =
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(visible(2, 1), 0..2);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn shows_fewer_rows_on_a_short_screen(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) =
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(show(20, px(10.)), (px(62.), 1, true));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keeps_the_size_on_every_page(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) =
@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(first, last);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn makes_room_for_the_page_buttons(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let (view, cx) =
@@ -719,7 +719,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn turns_pages_by_scrolling(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
         let actions = Rc::new(RefCell::new(Vec::new()));

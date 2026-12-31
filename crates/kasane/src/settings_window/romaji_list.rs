@@ -2,7 +2,7 @@
 
 use std::{iter, ops::Range, path::Path};
 
-use gpui::{
+use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
     Render, Window, div, prelude::*, uniform_list,
 };
@@ -431,7 +431,7 @@ impl RomajiList {
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(item) = self.item(index) else {
-            return gpui::Empty.into_any_element();
+            return gpui_kit::Empty.into_any_element();
         };
         let spelling = item.spelling();
         let (text, note) = match &item {
@@ -479,7 +479,7 @@ impl RomajiList {
                 }),
             )
             .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.edit(index, window, cx);
                     }
@@ -594,7 +594,7 @@ fn describe(import: &Import) -> String {
 mod tests {
     use std::fs;
 
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -636,7 +636,7 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn registers_edits_and_removes_rules(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         list.update_in(cx, |list, window, cx| {
@@ -671,7 +671,7 @@ mod tests {
         list.read_with(cx, |list, _| assert!(list.can_undo() && list.can_redo()));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn explains_a_conflict_in_the_form(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(cx);
         for (spelling, kana, reason) in [
@@ -694,7 +694,7 @@ mod tests {
         list.read_with(cx, |list, _| assert_eq!(list.undo.len(), 1));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn lists_the_unusable_lines_of_the_file(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("romaji_rules.tsv");
@@ -739,7 +739,7 @@ mod tests {
         assert_eq!(saved(&storage), "la\tら\nkax\tかっ\nx\n");
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn explains_the_lines_that_cannot_be_imported(cx: &mut TestAppContext) {
         let (directory, storage, list, cx) = open(cx);
         add(&list, "li", "り", cx);

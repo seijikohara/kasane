@@ -5,7 +5,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{
+use gpui_kit::{
     AnyElement, Context, Div, ElementId, EmptyView, FocusHandle, Hsla, KeyDownEvent, Pixels, Role,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
     relative,
@@ -234,16 +234,16 @@ pub fn empty_message(text: &'static str, theme: &Theme) -> Div {
         .items_center()
         .justify_center()
         .text_color(theme.text_muted)
-        .child(gpui::text!(text))
+        .child(gpui_kit::text!(text))
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Keystroke, TestAppContext};
+    use gpui_kit::{Keystroke, TestAppContext};
 
     use super::*;
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keys_select_and_operate_rows(cx: &mut TestAppContext) {
         let list = cx.new(|cx| ListState::new(cx));
         list.update(cx, |list, _| {

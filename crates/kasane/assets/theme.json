@@ -1,0 +1,39 @@
+{
+  "name": "Kasane",
+  "themes": [
+    {
+      "name": "Kasane Light",
+      "mode": "light",
+      "radius": 6,
+      "radius.lg": 10,
+      "colors": {
+        "danger.hover.background": "#9E2C24",
+        "danger.active.background": "#89241D",
+        "danger.foreground": "#FFFFFF",
+        "secondary.hover.background": "#D9E1E6",
+        "secondary.active.background": "#CBD7DF",
+        "overlay": "#18222A33",
+        "scrollbar.background": "#F6F8F900",
+        "scrollbar.thumb.background": "#18222A66",
+        "scrollbar.thumb.hover.background": "#18222A99"
+      }
+    },
+    {
+      "name": "Kasane Dark",
+      "mode": "dark",
+      "radius": 6,
+      "radius.lg": 10,
+      "colors": {
+        "danger.hover.background": "#FBAAA3",
+        "danger.active.background": "#E07F77",
+        "danger.foreground": "#2B0D0B",
+        "secondary.hover.background": "#3E4B56",
+        "secondary.active.background": "#485763",
+        "overlay": "#00000066",
+        "scrollbar.background": "#1B212600",
+        "scrollbar.thumb.background": "#E9EEF266",
+        "scrollbar.thumb.hover.background": "#E9EEF299"
+      }
+    }
+  ]
+}

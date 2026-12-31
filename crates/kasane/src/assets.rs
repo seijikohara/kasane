@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString};
+use gpui_kit::{AssetSource, SharedString};
 
 /// アイコンと、アイコンのファイルを定義する。
 macro_rules! icons {
@@ -70,13 +70,13 @@ fn files() -> impl Iterator<Item = (&'static str, &'static [u8])> {
 pub struct Assets;
 
 impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         Ok(files()
             .find(|(file, _)| *file == path)
             .map(|(_, content)| Cow::Borrowed(content)))
     }
 
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         Ok(files()
             .filter(|(file, _)| file.starts_with(path))
             .map(|(file, _)| file.into())

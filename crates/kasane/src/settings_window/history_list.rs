@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, ops::Range};
 
-use gpui::{
+use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, KeyDownEvent, MouseButton, PromptButton,
     PromptLevel, Render, Window, div, prelude::*, px, uniform_list,
 };
@@ -268,7 +268,7 @@ impl HistoryList {
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(entry) = self.visible.get(index) else {
-            return gpui::Empty.into_any_element();
+            return gpui_kit::Empty.into_any_element();
         };
         let row = Row {
             index,
@@ -381,7 +381,7 @@ impl Render for HistoryList {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point};
+    use gpui_kit::{MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point};
 
     use super::*;
     use crate::theme::Theme;
@@ -425,7 +425,7 @@ mod tests {
         list.visible.iter().map(HistoryEntry::surface).collect()
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn clicking_twice_removes_only_one_row(cx: &mut TestAppContext) {
         let (_directory, _storage, list, cx) = open(&["赤", "青", "黄", "緑"], cx);
         cx.run_until_parked();
@@ -460,7 +460,7 @@ mod tests {
         assert!(!cx.has_pending_prompt());
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn removes_learned_conversions(cx: &mut TestAppContext) {
         let (_directory, storage, list, cx) = open(&["愛", "藍"], cx);
         list.read_with(cx, |list, _| assert_eq!(surfaces(list), ["藍", "愛"]));

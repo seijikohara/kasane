@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Div, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
     InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
@@ -973,7 +973,7 @@ fn scroll_to_caret(caret: Pixels, scrolled: Pixels, text: Pixels, visible: Pixel
 mod tests {
     use super::*;
     use crate::theme::Theme;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
 
     fn open(cx: &mut TestAppContext) -> (Entity<TextInput>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -987,7 +987,7 @@ mod tests {
         (input, cx)
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn edits_whole_characters(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         cx.simulate_input("ab日本");
@@ -995,7 +995,7 @@ mod tests {
         input.read_with(cx, |input, _| assert_eq!(input.text(), "a日"));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn typing_replaces_the_selection(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         cx.simulate_input("safari");
@@ -1006,7 +1006,7 @@ mod tests {
         input.read_with(cx, |input, _| assert_eq!(input.text(), ""));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn moves_text_through_the_clipboard(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         cx.simulate_input("rustc");
@@ -1014,7 +1014,7 @@ mod tests {
         input.read_with(cx, |input, _| assert_eq!(input.text(), "rustcrustc"));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn undoes_and_redoes_changes(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         let text =
@@ -1038,7 +1038,7 @@ mod tests {
         assert_eq!(text(cx), "safary");
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn edits_by_words(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         let mut press = |keys: &str| {
@@ -1067,7 +1067,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keeps_the_caret_visible(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         let caret = |cx: &mut VisualTestContext| {
@@ -1096,7 +1096,7 @@ mod tests {
         assert_eq!(end, "長い文".len() * 200);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn undoes_a_composition_at_once(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         input.update_in(cx, |input, window, cx| {
@@ -1117,7 +1117,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn dragging_before_the_next_frame_selects_only_the_current_text(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         cx.simulate_input("あいう");
@@ -1136,7 +1136,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn an_input_method_replaces_its_unconfirmed_text(cx: &mut TestAppContext) {
         let (input, cx) = open(cx);
         input.update_in(cx, |input, window, cx| {

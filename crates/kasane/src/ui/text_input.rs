@@ -23,9 +23,9 @@ use objc2_foundation::{NSAttributedString, NSString};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    assets::Icon,
+    assets::IconName,
     theme,
-    ui::components::{CONTROL_HEIGHT, focus_ring, icon},
+    ui::components::{CONTROL_HEIGHT, focus_ring},
 };
 
 const KEY_CONTEXT: &str = "TextInput";
@@ -145,7 +145,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     label: SharedString,
     placeholder: SharedString,
-    icon: Option<Icon>,
+    icon: Option<IconName>,
     /// 内容に誤りがあるかどうか。
     is_invalid: bool,
     content: SharedString,
@@ -206,7 +206,7 @@ impl TextInput {
     #[must_use]
     pub fn for_search(self) -> Self {
         Self {
-            icon: Some(Icon::Search),
+            icon: Some(IconName::Search),
             ..self
         }
     }
@@ -792,7 +792,7 @@ impl Render for TextInput {
                         .role(Role::Button)
                         .aria_label("消去")
                         .cursor(CursorStyle::Arrow)
-                        .child(icon(Icon::Close, muted))
+                        .child(icon(IconName::X, muted))
                         .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                 )
             })
@@ -967,6 +967,13 @@ impl Element for TextLine {
 fn scroll_to_caret(caret: Pixels, scrolled: Pixels, text: Pixels, visible: Pixels) -> Pixels {
     let hidden = |width: Pixels| (width + CARET_WIDTH - visible).max(px(0.));
     scrolled.min(caret).max(hidden(caret)).min(hidden(text))
+}
+
+fn icon(name: IconName, color: gpui_kit::Hsla) -> impl IntoElement {
+    gpui_kit::component::Icon::new(name)
+        .size(px(15.))
+        .flex_none()
+        .text_color(color)
 }
 
 #[cfg(test)]

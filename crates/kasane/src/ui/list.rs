@@ -2,19 +2,23 @@
 //!
 //! 一覧の全体を、Tab キーで移る 1 つの部品として扱う。行は矢印キーで選ぶ。行の数だけ Tab
 //! キーを押す必要がなく、画面の外にある行にも届く。
+//!
+//! GPUI Kit の一覧と表は、行の件数と位置の読み上げ、削除のキー、列の省略と全文の吹き出しを
+//! 持たないため、自作の部品を使う。
 
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, EmptyView, FocusHandle, Hsla, KeyDownEvent, Pixels, Role,
-    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
-    relative,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, EmptyView, FocusHandle, Hsla,
+    KeyDownEvent, MouseButton, Pixels, Role, ScrollStrategy, SharedString, Stateful,
+    UniformListScrollHandle, Window, component::tooltip::Tooltip, div, prelude::*, px, relative,
 };
 
 use crate::{
-    theme::Theme,
+    assets::IconName,
+    theme::{CAPTION, Theme},
     ui::{
-        components::{Tooltip, caption, card, focus_ring, index_for_key},
+        components::{focus_ring, icon_button, index_for_key, once},
         shortened_text::shortened_text,
     },
 };
@@ -26,6 +30,8 @@ const LEADING_RATIO: f32 = 0.25;
 const MAX_LEADING_WIDTH: Pixels = px(170.);
 /// Page Up キーと Page Down キーで移る行の数。
 const PAGE_ROWS: usize = 10;
+/// 吹き出しの幅の上限。
+const MAX_TOOLTIP_WIDTH: Pixels = px(360.);
 
 /// 一覧の状態。
 #[derive(Debug)]
@@ -115,15 +121,21 @@ impl ListState {
     #[must_use]
     pub fn frame(&self, label: &'static str, theme: &Theme) -> Stateful<Div> {
         let (color, background) = (theme.focus_ring, theme.surface);
-        card(theme)
+        div()
             .id(label)
             .role(Role::ListBox)
             .aria_label(label)
             .track_focus(&self.focus_handle)
             .focus_visible(move |style| focus_ring(style, color, background))
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .p_1()
+            .rounded(px(6.))
+            .bg(background)
+            .border_1()
+            .border_color(theme.border)
             .overflow_hidden()
     }
 }
@@ -198,14 +210,33 @@ impl Row {
                     .text_color(muted),
             )
             .child(column("text", self.text).flex_1().min_w_0())
-            .child(caption(theme).text_color(muted).child(self.note))
+            .child(div().text_size(CAPTION).text_color(muted).child(self.note))
             .child(
                 div()
                     .flex()
                     .flex_none()
+                    // ボタンを続けて押しても、行のクリックとして扱わない。
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(buttons(is_emphasized.then_some(theme.on_accent))),
             )
     }
+}
+
+/// 行の右端のボタンを作る。キーボードの操作は、一覧が受け取る。
+///
+/// `tint` は、強調した行の中でのアイコンの色である。
+pub fn row_button(
+    id: (&'static str, usize),
+    icon: IconName,
+    label: String,
+    tint: Option<Hsla>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    icon_button(id, icon, label)
+        .tab_stop(false)
+        .when_some(tint, Styled::text_color)
+        .on_click(once(on_click))
+        .into_any_element()
 }
 
 /// 列に収まらない文字列の末尾を省略し、続きを吹き出しで表示する列を作る。
@@ -215,26 +246,16 @@ fn column(id: &'static str, text: SharedString) -> Stateful<Div> {
         .id(id)
         .h_full()
         .child(shortened_text(&text, "", is_shortened.clone()))
-        .tooltip(move |_, cx| {
+        .tooltip(move |window, cx| {
             // GPUI は、吹き出しを出さないことを選べない。省略していない時は、何も描かない。
             if is_shortened.get() {
-                Tooltip::view(text.clone(), cx)
+                Tooltip::new(text.clone())
+                    .max_w(MAX_TOOLTIP_WIDTH)
+                    .build(window, cx)
             } else {
                 cx.new(|_| EmptyView).into()
             }
         })
-}
-
-/// 一覧に行がない時の説明を作る。
-#[must_use]
-pub fn empty_message(text: &'static str, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .text_color(theme.text_muted)
-        .child(gpui_kit::text!(text))
 }
 
 #[cfg(test)]

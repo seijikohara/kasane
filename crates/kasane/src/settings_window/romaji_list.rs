@@ -3,8 +3,12 @@
 use std::{iter, ops::Range, path::Path};
 
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
-    Render, Window, div, prelude::*, uniform_list,
+    AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, KeyDownEvent, MouseButton,
+    Render, Window,
+    component::{Icon, button::ButtonVariants as _},
+    div,
+    prelude::*,
+    px, uniform_list,
 };
 use kasane_engine::romaji::{CustomRule, CustomRules, Import, RuleError, UnusableLine};
 
@@ -14,12 +18,12 @@ use super::{
     notice::{Kind, Notice, STORAGE, failure, footer},
 };
 use crate::{
-    assets::Icon,
+    assets::IconName,
     storage::Storage,
     theme::{self, Theme},
     ui::{
-        components::{Button, caption, card},
-        list::{Command, ListState, Row, empty_message},
+        components::{button, caption, card, empty_message, once},
+        list::{Command, ListState, Row, row_button},
         text_input::{Redo, TextChanged, TextInput, TextSubmitted, Undo},
     },
 };
@@ -376,15 +380,15 @@ impl RomajiList {
         }
     }
 
-    fn form(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn form(&self, theme: &Theme, cx: &Context<Self>) -> Div {
         let is_editing = self.editing.is_some();
         let has_steps = [&self.spelling, &self.kana]
             .iter()
             .any(|input| input.read(cx).has_steps());
         let register = if is_editing {
-            Button::new("register", "更新")
+            button("register", "更新")
         } else {
-            Button::new("register", "登録").icon(Icon::Plus)
+            button("register", "登録").icon(Icon::new(IconName::Plus))
         };
         let field = |label: &'static str, input: &Entity<TextInput>| {
             div()
@@ -393,13 +397,11 @@ impl RomajiList {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(caption(theme).child(label))
+                .child(caption(cx).child(label))
                 .child(input.clone())
         };
-        card(theme)
+        div()
             .flex_none()
-            .gap_3()
-            .p_4()
             // 一方の入力欄に変更がある間は、もう一方の入力欄の取り消しを、一覧の取り消しに
             // しない。
             .when(has_steps, |this| {
@@ -407,26 +409,25 @@ impl RomajiList {
                     .on_action(|_: &Redo, _, _| {})
             })
             .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap_2()
-                    .child(field("綴り", &self.spelling))
-                    .child(field("かな", &self.kana))
-                    .when(is_editing, |this| {
-                        this.child(
-                            Button::new("cancel", "キャンセル").on_click(
-                                cx.listener(|this, _, window, cx| this.cancel(window, cx)),
-                            ),
-                        )
-                    })
+                card(px(12.), cx)
                     .child(
-                        register
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| this.register(window, cx))),
-                    ),
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .child(field("綴り", &self.spelling))
+                            .child(field("かな", &self.kana))
+                            .when(is_editing, |this| {
+                                this.child(button("cancel", "キャンセル").outline().on_click(once(
+                                    cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+                                )))
+                            })
+                            .child(register.primary().on_click(once(
+                                cx.listener(|this, _, window, cx| this.register(window, cx)),
+                            ))),
+                    )
+                    .children(self.form_error.as_ref().map(|error| error.text(theme))),
             )
-            .children(self.form_error.as_ref().map(|error| error.text(theme)))
     }
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -451,23 +452,21 @@ impl RomajiList {
         };
         let buttons = |tint| {
             let edit = matches!(item, Item::Rule(_)).then(|| {
-                Button::icon_only(
+                row_button(
                     ("edit", index),
+                    IconName::Pencil,
                     format!("「{spelling}」を編集"),
-                    Icon::Pencil,
+                    tint,
+                    cx.listener(move |this, _, window, cx| this.edit(index, window, cx)),
                 )
-                .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.edit(index, window, cx)))
-                .into_any_element()
             });
-            let remove = Button::icon_only(
+            let remove = row_button(
                 ("remove", index),
+                IconName::Trash,
                 format!("「{spelling}」を削除"),
-                Icon::Trash,
-            )
-            .in_list(tint)
-            .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
-            .into_any_element();
+                tint,
+                cx.listener(move |this, _, window, cx| this.remove(index, window, cx)),
+            );
             edit.into_iter().chain([remove]).collect()
         };
         row.render(&self.list, window, &theme::for_window(window, cx), buttons)
@@ -504,19 +503,21 @@ impl Render for RomajiList {
                 this.on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
             })
             .child(self.form(theme, cx))
-            .child(
-                div().flex().flex_none().justify_end().child(
-                    Button::new("import", "読み込む…")
-                        .on_click(cx.listener(|_, _, _, cx| choose_file(cx, Self::import_file))),
-                ),
-            )
+            .child(div().flex().flex_none().justify_end().child(
+                button("import", "読み込む…").outline().on_click(once(
+                    cx.listener(|_, _, _, cx| choose_file(cx, Self::import_file)),
+                )),
+            ))
             .child(
                 self.list
                     .frame("追加した割り当て", theme)
                     .on_key_down(cx.listener(Self::on_list_key))
                     .map(|this| {
                         if count == 0 {
-                            this.child(empty_message("追加した割り当てはない。", theme))
+                            this.child(empty_message(
+                                IconName::ArrowLeftRight,
+                                "追加した割り当てはない。",
+                            ))
                         } else {
                             this.child(
                                 uniform_list(
@@ -538,6 +539,7 @@ impl Render for RomajiList {
                 self.notice.as_ref(),
                 count,
                 theme,
+                cx,
                 move |window, cx| {
                     // ウィンドウを閉じた後の操作は、結果を使わない。
                     drop(this.update(cx, |this, cx| {
@@ -611,7 +613,7 @@ mod tests {
         cx.update(|cx| super::super::init(Theme::dark(), cx));
         let (list, cx) = {
             let storage = storage.clone();
-            cx.add_window_view(|window, cx| RomajiList::new(storage, window, cx))
+            super::super::open_view(cx, |window, cx| RomajiList::new(storage, window, cx))
         };
         (directory, storage, list, cx)
     }
@@ -704,7 +706,7 @@ mod tests {
         cx.update(|cx| super::super::init(Theme::dark(), cx));
         let (list, cx) = {
             let storage = storage.clone();
-            cx.add_window_view(|window, cx| RomajiList::new(storage, window, cx))
+            super::super::open_view(cx, |window, cx| RomajiList::new(storage, window, cx))
         };
         list.read_with(cx, |list, _| {
             assert_eq!(list.count(), 3);

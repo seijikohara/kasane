@@ -3,19 +3,25 @@
 use std::{collections::HashSet, ops::Range};
 
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, KeyDownEvent, MouseButton, PromptButton,
-    PromptLevel, Render, Window, div, prelude::*, px, uniform_list,
+    AnyElement, AppContext as _, Context, Entity, KeyDownEvent, MouseButton, Render, Window,
+    component::{
+        WindowExt as _,
+        button::{ButtonVariant, ButtonVariants as _},
+    },
+    div,
+    prelude::*,
+    px, uniform_list,
 };
 use kasane_engine::history::{History, HistoryEntry};
 
 use super::notice::{Kind, Notice, STORAGE, failure, footer};
 use crate::{
-    assets::Icon,
+    assets::IconName,
     storage::Storage,
     theme::{self, tabular_digits},
     ui::{
-        components::Button,
-        list::{Command, ListState, Row, empty_message},
+        components::{button, empty_message, once},
+        list::{Command, ListState, Row, row_button},
         text_input::{TextChanged, TextInput},
     },
 };
@@ -217,28 +223,28 @@ impl HistoryList {
     }
 
     fn confirm_removing_all(window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "すべての学習履歴を削除するか?",
-            Some("設定画面を閉じるまでは、元に戻せる。"),
-            // macOS は、先頭のボタンを Return キーで選ぶ。削除を先頭に置かない。
-            &[
-                PromptButton::cancel("キャンセル"),
-                PromptButton::ok(REMOVE_ALL),
-            ],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(1) {
-                // ウィンドウを閉じた後の操作は、結果を使わない。
-                drop(this.update_in(cx, |this, window, cx| {
-                    this.remove_all(cx);
-                    // 押したボタンは、画面から消える。
-                    this.list.focus_handle.focus(window, cx);
-                }));
-            }
-        })
-        .detach();
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title("すべての学習履歴を削除するか?")
+                .description("設定画面を閉じるまでは、元に戻せる。")
+                .confirm()
+                .ok_text(REMOVE_ALL)
+                // 最初の操作の対象は、キャンセルになる。Return キーで削除しない。
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("キャンセル")
+                .on_ok(move |_, window, cx| {
+                    // ウィンドウを閉じた後の操作は、結果を使わない。
+                    drop(this.update(cx, |this, cx| {
+                        this.remove_all(cx);
+                        // 確認を開いたボタンは、画面から消える。
+                        let list = this.list.focus_handle.clone();
+                        window.defer(cx, move |window, cx| list.focus(window, cx));
+                    }));
+                    true
+                })
+        });
     }
 
     /// すべての記録を削除する。
@@ -278,16 +284,13 @@ impl HistoryList {
             note: format!("{} 回", entry.count()).into(),
         };
         let buttons = |tint| {
-            vec![
-                Button::icon_only(
-                    ("remove", index),
-                    format!("「{}」を削除", entry.surface()),
-                    Icon::Trash,
-                )
-                .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
-                .into_any_element(),
-            ]
+            vec![row_button(
+                ("remove", index),
+                IconName::Trash,
+                format!("「{}」を削除", entry.surface()),
+                tint,
+                cx.listener(move |this, _, window, cx| this.remove(index, window, cx)),
+            )]
         };
         row.render(&self.list, window, &theme::for_window(window, cx), buttons)
             .font_features(tabular_digits())
@@ -311,10 +314,10 @@ impl Render for HistoryList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &*theme::for_window(window, cx);
         let this = cx.weak_entity();
-        let empty_text = if self.is_history_empty {
-            "学習した変換はない。"
+        let (empty_icon, empty_text) = if self.is_history_empty {
+            (IconName::RotateCcwClock, "学習した変換はない。")
         } else {
-            "一致する変換はない。"
+            (IconName::Search, "一致する変換はない。")
         };
         div()
             .flex()
@@ -330,13 +333,9 @@ impl Render for HistoryList {
                     .justify_between()
                     .child(div().w(px(200.)).child(self.search.clone()))
                     .when(!self.is_history_empty, |this| {
-                        this.child(
-                            Button::new("remove-all", "すべて削除…")
-                                .destructive()
-                                .on_click(cx.listener(|_, _, window, cx| {
-                                    Self::confirm_removing_all(window, cx);
-                                })),
-                        )
+                        this.child(button("remove-all", "すべて削除…").danger().on_click(once(
+                            cx.listener(|_, _, window, cx| Self::confirm_removing_all(window, cx)),
+                        )))
                     }),
             )
             .child(
@@ -345,7 +344,7 @@ impl Render for HistoryList {
                     .on_key_down(cx.listener(Self::on_list_key))
                     .map(|this| {
                         if self.visible.is_empty() {
-                            this.child(empty_message(empty_text, theme))
+                            this.child(empty_message(empty_icon, empty_text))
                         } else {
                             this.child(
                                 uniform_list(
@@ -367,6 +366,7 @@ impl Render for HistoryList {
                 self.notice.as_ref(),
                 self.visible.len(),
                 theme,
+                cx,
                 move |window, cx| {
                     // ウィンドウを閉じた後の操作は、結果を使わない。
                     drop(this.update(cx, |this, cx| {
@@ -416,7 +416,7 @@ mod tests {
         cx.update(|cx| super::super::init(Theme::dark(), cx));
         let (list, cx) = {
             let storage = storage.clone();
-            cx.add_window_view(|_, cx| HistoryList::new(storage, cx))
+            super::super::open_view(cx, |_, cx| HistoryList::new(storage, cx))
         };
         (directory, storage, list, cx)
     }

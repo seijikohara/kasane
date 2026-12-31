@@ -15,7 +15,7 @@ use std::{borrow::Cow, rc::Rc};
 use gpui_kit::{
     App, Context, FontFeatures, Global, Hsla, Rems, Rgba, SharedString, Subscription, Window,
     WindowAppearance,
-    component::{self, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeSet},
+    component::{self, Colorize as _, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeSet},
     rems, rgb,
 };
 use objc2_app_kit::{NSColor, NSColorSpace};
@@ -365,9 +365,7 @@ fn set_colors(colors: &mut ThemeConfigColors, theme: &Theme) {
     reason = "配色のファイルの項目は、省略できる型である"
 )]
 fn hex(color: Hsla) -> Option<SharedString> {
-    let Rgba { r, g, b, a } = Rgba::from(color);
-    let [r, g, b, a] = [r, g, b, a].map(|part| (part * 255.).round() as u8);
-    Some(format!("#{r:02X}{g:02X}{b:02X}{a:02X}").into())
+    Some(color.to_hex().into())
 }
 
 /// 数字の幅を揃える。候補を移動した時に、番号と件数の位置が変わらない。
@@ -536,7 +534,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn components_are_readable(cx: &mut TestAppContext) {
+    fn components_are_readable(cx: &TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(Theme::light(), cx);

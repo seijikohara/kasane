@@ -2,6 +2,8 @@
 //!
 //! 手順は、設定画面に表示する。システム設定は、操作の間に設定画面を覆う。手順を見ながら操作
 //! できるように、システム設定が手前にある間は、小さなパネルにも手順を表示する。
+//!
+//! パネルは、枠のないウィンドウの全体に角の丸い面を描く。GPUI Kit には、同じ役割の部品がない。
 
 use std::time::Duration;
 
@@ -9,7 +11,11 @@ use anyhow::Context as _;
 use gpui_kit::{
     AppContext as _, AsyncApp, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Render, Size,
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, point, prelude::*, px, size, text,
+    WindowOptions,
+    component::{ActiveTheme as _, button::ButtonVariants as _, group_box::GroupBox},
+    div, point,
+    prelude::*,
+    px, size, text,
 };
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{MainThreadMarker, NSLocale, NSPoint};
@@ -17,12 +23,11 @@ use objc2_foundation::{MainThreadMarker, NSLocale, NSPoint};
 use super::SettingsWindow;
 use crate::{
     accessibility,
-    assets::Icon,
-    input_source,
-    theme::{self, ActiveTheme as _, Theme},
+    assets::IconName,
+    input_source, theme,
     ui::{
         candidate_panel::CORNER_RADIUS,
-        components::{Button, caption, card},
+        components::{button, caption, card, icon_button, once},
         native,
     },
 };
@@ -34,6 +39,8 @@ pub(super) const CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const PANEL_SIZE: Size<Pixels> = size(px(520.), px(84.));
 /// パネルと、Dock を除く画面の下端の間隔。
 const PANEL_MARGIN: f64 = 12.;
+/// 設定画面の案内の、面の縁と内容の間隔。
+const CARD_PADDING: Pixels = px(12.);
 
 /// システム設定と入力メニューに表示される項目の名前。
 #[derive(Debug)]
@@ -173,9 +180,9 @@ fn heading(stage: Stage) -> Div {
 }
 
 /// 設定画面に表示する案内を作る。
-pub(super) fn guide_card(stage: Stage, theme: &Theme, cx: &Context<SettingsWindow>) -> Div {
+pub(super) fn guide_card(stage: Stage, cx: &Context<SettingsWindow>) -> GroupBox {
     let names = Names::for_system();
-    let card = card(theme).border_color(theme.accent).gap_3().px_4().py_3();
+    let card = card(CARD_PADDING, cx);
     match stage {
         Stage::Adding => {
             let [edit, add] = names.steps();
@@ -192,7 +199,7 @@ pub(super) fn guide_card(stage: Stage, theme: &Theme, cx: &Context<SettingsWindo
             card.child(
                 div()
                     .child(heading(stage))
-                    .child(caption(theme).child(text!(permission))),
+                    .child(caption(cx).child(text!(permission))),
             )
             .child(
                 div().flex().flex_col().gap_1().children(
@@ -204,29 +211,32 @@ pub(super) fn guide_card(stage: Stage, theme: &Theme, cx: &Context<SettingsWindo
             )
             .child(
                 div().flex().child(
-                    Button::new("keyboard-settings", "キーボードの設定を開く")
+                    button("keyboard-settings", "キーボードの設定を開く")
                         .primary()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(once(cx.listener(|this, _, _, cx| {
                             this.set_guide_panel(true);
                             cx.open_url(input_source::KEYBOARD_SETTINGS);
-                        })),
+                        }))),
                 ),
             )
         }
-        Stage::Added => card
-            .flex_row()
-            .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(heading(stage))
-                    .child(caption(theme).child(text!(names.next_step()))),
-            )
-            .child(
-                Button::icon_only("close-guide", "案内を閉じる", Icon::Close)
-                    .on_click(cx.listener(|this, _, _, cx| this.close_guide(cx))),
-            ),
+        Stage::Added => card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(heading(stage))
+                        .child(caption(cx).child(text!(names.next_step()))),
+                )
+                .child(
+                    icon_button("close-guide", IconName::X, "案内を閉じる")
+                        .on_click(once(cx.listener(|this, _, _, cx| this.close_guide(cx)))),
+                ),
+        ),
     }
 }
 
@@ -273,11 +283,11 @@ impl Render for GuidePanel {
             .pl_4()
             .pr_2()
             .py_2()
-            .bg(theme.floating)
+            .bg(theme.popover)
             .rounded(CORNER_RADIUS)
             .border_1()
-            .border_color(theme.accent)
-            .text_color(theme.text)
+            .border_color(theme.primary)
+            .text_color(theme.foreground)
             .text_size(px(12.))
             // システム設定の部品に重なる場合に、利用者がパネルを動かせるようにする。
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
@@ -298,16 +308,21 @@ impl Render for GuidePanel {
                     ),
             )
             .child(
-                Button::icon_only("close-panel", "案内を閉じる", Icon::Close).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        // 設定画面を閉じた後は、パネルだけを閉じる。
-                        drop(
-                            this.settings
-                                .update(cx, |settings, _| settings.set_guide_panel(false)),
-                        );
-                        window.remove_window();
-                    }),
-                ),
+                div()
+                    // ボタンを押しても、パネルを動かさない。
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        icon_button("close-panel", IconName::X, "案内を閉じる").on_click(once(
+                            cx.listener(|this, _, window, cx| {
+                                // 設定画面を閉じた後は、パネルだけを閉じる。
+                                drop(
+                                    this.settings
+                                        .update(cx, |settings, _| settings.set_guide_panel(false)),
+                                );
+                                window.remove_window();
+                            }),
+                        )),
+                    ),
             )
     }
 }

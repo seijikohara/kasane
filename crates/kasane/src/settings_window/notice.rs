@@ -1,15 +1,24 @@
 //! 操作の結果の表示。
+//!
+//! GPUI Kit の通知は、一覧に重なり、時間で消える。「元に戻す」を押せる間は表示し、一覧の位置を
+//! 動かさないため、自作の行を使う。
 
 use std::{io, rc::Rc};
 
-use gpui_kit::{App, Div, Role, SharedString, Window, div, prelude::*, text};
+use gpui_kit::{
+    App, Div, Role, SharedString, Window,
+    component::{Sizable as _, alert::Alert},
+    div,
+    prelude::*,
+    text,
+};
 use objc2_foundation::MainThreadMarker;
 
 use crate::{
     accessibility,
-    theme::Theme,
+    theme::{BODY, Theme},
     ui::{
-        components::{Button, CONTROL_HEIGHT, caption},
+        components::{CONTROL_HEIGHT, button, caption, once},
         shortened_text::shortened_text,
     },
 };
@@ -83,6 +92,13 @@ impl Notice {
             .child(text!(self.text.clone()))
     }
 
+    /// 画面の全体に関わる失敗を、帯で表示する。
+    pub(super) fn alert(&self) -> Alert {
+        Alert::error("error", self.text.clone())
+            .small()
+            .text_size(BODY)
+    }
+
     /// 結果の文を 1 行で表示する。収まらない場合は、「」で囲んだ対象だけを省略し、操作を残す。
     fn line(&self, theme: &Theme) -> impl IntoElement + use<> {
         let (target, action) = self
@@ -107,6 +123,7 @@ pub(super) fn footer(
     notice: Option<&Notice>,
     count: usize,
     theme: &Theme,
+    cx: &App,
     on_undo: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
     let is_removal = notice.is_some_and(|notice| notice.kind == Kind::Removal);
@@ -120,13 +137,15 @@ pub(super) fn footer(
             // 長い単語の削除でも、行の高さを変えない。
             Some(notice) if is_removal => notice.line(theme).into_any_element(),
             Some(notice) => notice.text(theme).flex_1().into_any_element(),
-            None => caption(theme)
+            None => caption(cx)
                 .child(text!(format!("{count} 件")))
                 .into_any_element(),
         })
         .when(is_removal, |this| {
             this.child(
-                Button::new("undo", "元に戻す").on_click(move |_, window, cx| on_undo(window, cx)),
+                button("undo", "元に戻す")
+                    .outline()
+                    .on_click(once(move |_, window, cx| on_undo(window, cx))),
             )
         })
 }

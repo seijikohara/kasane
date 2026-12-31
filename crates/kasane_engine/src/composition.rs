@@ -21,7 +21,7 @@ use std::{borrow::Cow, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use crate::romaji;
+use crate::{kana, romaji};
 
 /// 句点と読点の組み合わせ。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -191,6 +191,48 @@ impl Composition {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `reading` を入力した状態を作る。かなには代表的な綴りを付ける。記号、数字、英字の表記は、
+    /// 設定に関係なく `reading` と同じにする。
+    ///
+    /// 同じ読みになる入力がない場合は `None` を返す。
+    pub(crate) fn from_reading(reading: &str) -> Option<Self> {
+        let mut composition = Self::new();
+        let is_kana = |character| kana::is_hiragana(character) && character != 'ー';
+        for run in reading
+            .chars()
+            .collect::<Vec<_>>()
+            .chunk_by(|&left, &right| is_kana(left) && is_kana(right))
+        {
+            let text: String = run.iter().collect();
+            if run.iter().copied().all(is_kana) {
+                composition.insert_kana(&text);
+            } else if text == "ー" {
+                composition.insert_elements("-", "-", false);
+            } else {
+                composition.insert_elements(&text, &without_style(&text), true);
+            }
+        }
+        (composition.reading(TextStyle::default()) == reading).then_some(composition)
+    }
+
+    /// 末尾に、ひらがなの文字列を入力する。
+    fn insert_kana(&mut self, kana: &str) {
+        let mut typed = Self::new();
+        for key in romaji::spell(kana).chars() {
+            typed.insert(key);
+        }
+        typed.resolve_pending();
+        if typed.reading(TextStyle::default()) == kana {
+            self.elements.append(&mut typed.elements);
+            self.cursor = self.elements.len();
+            return;
+        }
+        // 「っっ」のように、続けて入力すると別の文字になる綴りがある。
+        for character in kana.chars().map(String::from) {
+            self.insert_elements(&character, &romaji::spell(&character), false);
+        }
     }
 
     /// 入力した文字が 1 つもない場合に `true` を返す。
@@ -488,6 +530,29 @@ mod tests {
         assert_eq!(composition.pending(), "h");
         assert_eq!(composition.spelling(), "kyouh");
         assert_eq!(composition.cursor(), 4);
+    }
+
+    #[test]
+    fn restores_the_spelling_of_a_reading() {
+        for (reading, spelling) in [
+            ("きょうはがっこう", "kyouhagakkou"),
+            ("かんい、「らーめん」2.5こ", "kanni,「ra-menn」2.5ko"),
+            ("Rustの本！", "Rustno本!"),
+            ("あっっか", "altultuka"),
+        ] {
+            let composition = Composition::from_reading(reading).unwrap();
+            assert_eq!(composition.spelling(), spelling);
+            // 記号の表記の設定に影響されない。
+            let style = TextStyle {
+                punctuation: Punctuation::CommaPeriod,
+                digits: Width::Full,
+                symbols: Width::Half,
+            };
+            assert_eq!(composition.reading(style), reading);
+            assert!(composition.is_cursor_at_end());
+        }
+        // 数字の間の長音記号は、キーで入力すると「-」になる。
+        assert_eq!(Composition::from_reading("1ー2"), None);
     }
 
     #[test]

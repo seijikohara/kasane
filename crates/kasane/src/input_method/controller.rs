@@ -22,7 +22,7 @@ use objc2_input_method_kit::{IMKInputController, IMKServer};
 use super::{
     client::{ANYWHERE, Client},
     keys::{self, Input},
-    menu,
+    menu, reading,
     server::Server,
 };
 use crate::{
@@ -296,7 +296,9 @@ impl Controller {
                     ivars.last_kana_press.set(last_kana_press);
                 } else if last_kana_press.is_some_and(|last| press.time - last <= double_press()) {
                     let undo = KeyEvent::new(Key::Backspace).with_control();
-                    self.handle_key(&server, undo, client);
+                    // 確定した文字列がない場合は、選択した文字列を変換し直す。
+                    let _ =
+                        self.handle_key(&server, undo, client) || self.reconvert(&server, client);
                 } else {
                     ivars.last_kana_press.set(Some(press.time));
                     self.handle_key(&server, KeyEvent::new(Key::Kana), client);
@@ -331,7 +333,8 @@ impl Controller {
                 session.set_left_context(&context);
             }
             if let Some(reversion) = Reversion::from_event(event) {
-                return self.revert(server, reversion, client);
+                return self.revert(server, reversion, client)
+                    || (reversion == Reversion::Candidates && self.reconvert(server, client));
             }
         }
         let event = self.follow_the_line(server, event, client);
@@ -372,6 +375,29 @@ impl Controller {
         server.save_history_later();
         let view = session.borrow().view();
         self.display(server, client, &view, range);
+        true
+    }
+
+    /// 選択した文字列を変換し直す。変換できない場合は、何もせずに `false` を返す。
+    fn reconvert(&self, server: &Rc<Server>, client: &Client) -> bool {
+        // パスワードの入力中は、入力先の文字列を読み取らない。
+        if input_source::is_secure_input(self.mtm()) {
+            return false;
+        }
+        let Some((text, range)) = client.selected_text() else {
+            return false;
+        };
+        let session = self.session(server);
+        if !session.borrow_mut().reconvert(&text, &reading::read) {
+            return false;
+        }
+        let view = session.borrow().view();
+        self.display(server, client, &view, range);
+        if client.has_kept(range, &text) {
+            session.borrow_mut().reset();
+            self.display(server, client, &View::default(), ANYWHERE);
+            return false;
+        }
         true
     }
 

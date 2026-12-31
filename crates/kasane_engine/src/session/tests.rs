@@ -332,6 +332,77 @@ fn opens_the_candidates_of_a_committed_text() {
     assert_eq!(items[selected], "漢字");
 }
 
+fn unknown(_: &str) -> Option<String> {
+    None
+}
+
+#[test]
+fn converts_a_selected_text_again() {
+    let mut session = session();
+    assert!(session.reconvert("京は晴れ", &unknown));
+    // 最初の表示は、選択した文字列と同じである。
+    assert_eq!(
+        clauses(&session),
+        [("京は".to_owned(), true), ("晴れ".to_owned(), false)]
+    );
+    let (items, selected) = candidates(&session).unwrap();
+    assert_eq!(items[selected], "京は");
+    assert!(items.contains(&"今日は".to_owned()));
+    press(&mut session, Key::Right);
+    press(&mut session, Key::Space);
+    assert_eq!(press(&mut session, Key::Enter), "京は腫れ");
+    assert_eq!(session.last_commit(), Some("京は腫れ"));
+    assert!(!session.converter.history().is_empty());
+}
+
+#[test]
+fn returns_to_the_selected_text_with_escape() {
+    let mut session = session();
+    for keys in [
+        &[Key::Escape][..],
+        &[Key::Space, Key::Right, Key::Space, Key::Escape],
+        // 読みに戻し、入力を変えた後も、元の文字列に戻す。
+        &[Key::Backspace, Key::Escape],
+        &[Key::Backspace, Key::Character('a'), Key::Escape],
+    ] {
+        assert!(session.reconvert("京は晴れ", &unknown));
+        let committed: String = keys.iter().map(|&key| press(&mut session, key)).collect();
+        assert_eq!(committed, "京は晴れ", "{keys:?}");
+        assert!(session.is_idle());
+        assert_eq!(session.last_commit(), None);
+    }
+    assert!(session.converter.history().is_empty());
+    // 次の入力の取り消しでは、文字列を確定しない。
+    type_text(&mut session, "ka");
+    assert_eq!(press(&mut session, Key::Escape), "");
+    assert!(session.is_idle());
+}
+
+#[test]
+fn does_not_learn_an_unchanged_selected_text() {
+    let mut session = session();
+    assert!(session.reconvert("腫れ", &unknown));
+    assert_eq!(session.commit(), "腫れ");
+    assert!(session.converter.history().is_empty());
+}
+
+#[test]
+fn keeps_a_selected_text_that_cannot_be_converted() {
+    let mut session = session();
+    let long = "晴".repeat(MAX_READING_LENGTH + 1);
+    let read = |text: &str| Some("は".repeat(text.chars().count()));
+    for text in ["", "鱻", "今日\n晴れ", "今日 晴れ", "晴れ😀"] {
+        assert!(!session.reconvert(text, &unknown), "{text}");
+    }
+    assert!(!session.reconvert(&long, &read));
+    assert!(session.is_idle());
+    assert_eq!(session.view(), View::default());
+    // 入力中は、別の文字列を変換し直さない。
+    type_text(&mut session, "kyou");
+    assert!(!session.reconvert("晴れ", &unknown));
+    assert_eq!(session.view().text(), "今日");
+}
+
 #[test]
 fn keeps_a_committed_text_during_the_next_input() {
     let mut session = session();

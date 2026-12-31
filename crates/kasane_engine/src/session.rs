@@ -450,6 +450,8 @@ pub struct Session<B> {
     left_context: String,
     revision: Revision,
     last_commit: Option<Commit>,
+    /// 変換し直している、入力先で選択していた文字列。
+    original: Option<String>,
 }
 
 impl<B: Backend> Session<B> {
@@ -467,6 +469,7 @@ impl<B: Backend> Session<B> {
             left_context: String::new(),
             revision: Revision::default(),
             last_commit: None,
+            original: None,
         }
     }
 
@@ -564,7 +567,7 @@ impl<B: Backend> Session<B> {
             Key::Space => self.start_conversion(),
             Key::Down if self.suggestions.items.is_empty() => self.start_conversion(),
             Key::Enter => return Outcome::commit(self.commit()),
-            Key::Escape => self.cancel_composing(),
+            Key::Escape => return Outcome::commit(self.cancel_composing()),
             Key::Backspace => {
                 self.composition.delete_backward();
                 self.update();
@@ -609,7 +612,7 @@ impl<B: Backend> Session<B> {
                 }
                 Key::Character('v') => Key::PageDown,
                 Key::Character('r') => Key::PageUp,
-                Key::Backspace => Key::Escape,
+                Key::Backspace => Key::Backspace,
                 key => match control_key(key) {
                     Some(key) => key,
                     None => return Outcome::handled(),
@@ -633,7 +636,13 @@ impl<B: Backend> Session<B> {
             Key::Home => self.move_focus(isize::MIN),
             Key::End => self.move_focus(isize::MAX),
             Key::Enter => return Outcome::commit(self.commit()),
-            Key::Escape | Key::Backspace => self.cancel_conversion(),
+            Key::Escape => {
+                if let Some(original) = self.take_original() {
+                    return Outcome::commit(original);
+                }
+                self.cancel_conversion();
+            }
+            Key::Backspace => self.cancel_conversion(),
             Key::Character(digit @ '1'..='9') if self.is_list_open() => {
                 return self.choose_by_digit(digit);
             }
@@ -666,7 +675,9 @@ impl<B: Backend> Session<B> {
             .iter()
             .map(|segment| segment.surface.as_str())
             .collect();
-        let learned = if self.settings.learning {
+        // 変換し直さずに確定した文字列は、読みが推定のままである。
+        let is_restored = self.original.as_deref() == Some(&text);
+        let learned = if self.settings.learning && !is_restored {
             self.learn(&segments)
         } else {
             Vec::new()
@@ -773,6 +784,65 @@ impl<B: Backend> Session<B> {
         true
     }
 
+    /// 入力先で選択した文字列を未確定の状態に変え、候補の一覧を開く。変えられない場合は、状態を
+    /// 変えずに `false` を返す。
+    ///
+    /// 呼び出し元は、選択した文字列を [`Self::view`] の表示で置き換える。変換を取り消すと、選択した
+    /// 文字列を確定する。`read` は、[`Converter::restore`] と同じく、辞書にない部分の読みを返す。
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use kasane_engine::{
+    /// #     converter::Converter,
+    /// #     dictionary::{Dictionary, PosId, builder::DictionaryBuilder},
+    /// #     session::{DictionaryOnly, Key, KeyEvent, Session, Settings},
+    /// # };
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let noun = PosId::new(1);
+    /// # let mut builder = DictionaryBuilder::new(2);
+    /// # builder.add_word("かんじ", noun, noun, 100, "漢字")?;
+    /// # builder.add_word("かんじ", noun, noun, 200, "感じ")?;
+    /// # let converter = Arc::new(Converter::new(Dictionary::new(builder.build()?)?));
+    /// # let mut session = Session::new(converter, DictionaryOnly, Settings::default());
+    /// assert!(session.reconvert("漢字", &|_| None));
+    /// session.handle(KeyEvent::new(Key::Space));
+    /// assert_eq!(session.view().text(), "感じ");
+    ///
+    /// let outcome = session.handle(KeyEvent::new(Key::Escape));
+    /// assert_eq!(outcome.committed, "漢字");
+    /// assert!(session.is_idle());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn reconvert(&mut self, text: &str, read: &dyn Fn(&str) -> Option<String>) -> bool {
+        if !self.is_idle() {
+            return false;
+        }
+        let Some(conversion) = self.converter.restore(text, read) else {
+            return false;
+        };
+        let reading = conversion.reading();
+        let Some(composition) = Composition::from_reading(&reading)
+            .filter(|composition| composition.len() <= MAX_READING_LENGTH)
+        else {
+            return false;
+        };
+        self.forget_commit();
+        self.composition = composition;
+        self.live.reading = reading;
+        self.live.conversion = conversion;
+        self.original = Some(text.to_owned());
+        self.select_candidates(true);
+        true
+    }
+
+    /// 変換し直す前の文字列を取り出し、未確定の文字列を破棄する。
+    fn take_original(&mut self) -> Option<String> {
+        let original = self.original.take()?;
+        self.reset();
+        Some(original)
+    }
+
     /// 確定した文節を学習する。ユーザーが学習を削除した表記は、選び直した場合だけ学習する。
     fn learn(&self, segments: &[Segment]) -> Vec<Learned> {
         let is_forgotten = |segment: &Segment| matches!(&self.phase, Phase::Converting(selection) if selection.is_forgotten(segment));
@@ -792,6 +862,7 @@ impl<B: Backend> Session<B> {
         self.phase = Phase::Composing;
         self.live = Live::default();
         self.suggestions = Suggestions::default();
+        self.original = None;
         // 実行中の変換の結果を、次の入力に使わないようにする。
         self.revision.advance();
     }
@@ -923,6 +994,8 @@ impl<B: Backend> Session<B> {
         {
             return String::new();
         }
+        // 一部を確定した後は、全体を元の文字列に戻せない。
+        self.original = None;
         let segment = self.live.conversion.segments.remove(0);
         if self.live.reviewed.segments.first() == Some(&segment) {
             self.live.reviewed.segments.remove(0);
@@ -953,15 +1026,18 @@ impl<B: Backend> Session<B> {
         self.update();
     }
 
-    fn cancel_composing(&mut self) {
+    /// 入力を 1 段階だけ取り消す。変換し直していた場合は、確定する元の文字列を返す。
+    fn cancel_composing(&mut self) -> String {
         if self.suggestions.selected.take().is_some() {
-            return;
+            return String::new();
         }
         if self.shows_live_conversion() {
             self.undo_conversion();
-        } else {
-            self.reset();
+            return String::new();
         }
+        let original = self.take_original();
+        self.reset();
+        original.unwrap_or_default()
     }
 
     /// 入力の途中の変換結果を、ひらがなの読みに戻す。入力した文字は残す。
@@ -1003,6 +1079,11 @@ impl<B: Backend> Session<B> {
             self.live.conversion = self.convert(&reading, Purpose::ExplicitConversion);
             self.live.reading = reading;
         }
+        self.select_candidates(was_converted);
+    }
+
+    /// 変換結果の文節ごとに、候補を選ぶ段階に移る。
+    fn select_candidates(&mut self, is_list_open: bool) {
         let segments = self.live.conversion.segments.clone();
         if segments.is_empty() {
             return;
@@ -1013,7 +1094,7 @@ impl<B: Backend> Session<B> {
             focus: 0,
             candidates: Vec::new(),
             selected: 0,
-            is_list_open: was_converted,
+            is_list_open,
             forgotten: Vec::new(),
             forgetting: None,
         });

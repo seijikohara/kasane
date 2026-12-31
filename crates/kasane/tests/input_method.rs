@@ -44,6 +44,10 @@ const INPUT_MODE_TAG: isize = 0x696D_696D;
 #[derive(Default)]
 struct TextField {
     text: RefCell<String>,
+    /// `text` の末尾で選択している長さ(UTF-16)。
+    selected: Cell<usize>,
+    /// 範囲の置き換えに対応しない入力欄かどうか。
+    keeps_selection: Cell<bool>,
     marked: RefCell<String>,
     /// 未確定の文字列の、文節ごとの下線の太さ。
     underlines: RefCell<Vec<(String, isize)>>,
@@ -78,7 +82,8 @@ define_class!(
 
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
-            NSRange::new(self.length(), 0)
+            let selected = self.ivars().selected.get();
+            NSRange::new(self.length() - selected, selected)
         }
 
         #[unsafe(method(markedRange))]
@@ -93,7 +98,8 @@ define_class!(
 
         #[unsafe(method_id(attributedSubstringFromRange:))]
         fn substring(&self, range: NSRange) -> Retained<NSAttributedString> {
-            let text = NSString::from_str(&self.ivars().text.borrow());
+            let text = self.ivars().text.borrow().clone() + &self.ivars().marked.borrow();
+            let text = NSString::from_str(&text);
             NSAttributedString::from_nsstring(&text.substringWithRange(range))
         }
 
@@ -139,11 +145,17 @@ impl Client {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// 確定した文字列の、末尾の範囲を取り除く。
+    /// 確定した文字列の、末尾の範囲を取り除く。範囲がない場合は、選択した範囲を取り除く。
     fn remove(&self, range: NSRange) {
-        if range.location == NSNotFound.cast_unsigned() {
+        if self.ivars().keeps_selection.get() {
             return;
         }
+        let selected = self.ivars().selected.take();
+        let range = if range.location == NSNotFound.cast_unsigned() {
+            NSRange::new(self.length() - selected, selected)
+        } else {
+            range
+        };
         assert_eq!(range.location + range.length, self.length());
         let mut text = self.ivars().text.borrow_mut();
         let rest: Vec<u16> = text.encode_utf16().take(range.location).collect();
@@ -264,6 +276,18 @@ impl Field {
         self.client.ivars().text.borrow().clone()
     }
 
+    /// 入力欄の内容を、`text` の後の `selected` を選択した状態にする。
+    fn select(&self, text: &str, selected: &str) {
+        let field = self.client.ivars();
+        *field.text.borrow_mut() = format!("{text}{selected}");
+        field.selected.set(selected.encode_utf16().count());
+    }
+
+    /// 確定した文字列と、未確定の文字列を返す。
+    fn state(&self) -> (String, String) {
+        (self.text(), self.marked())
+    }
+
     /// 未確定の文字列の、文節ごとの文字列と下線の太さを返す。
     fn clauses(&self) -> Vec<(String, isize)> {
         self.client.ivars().underlines.borrow().clone()
@@ -283,6 +307,7 @@ const RIGHT: u16 = 0x7C;
 const DOWN: u16 = 0x7D;
 const UP: u16 = 0x7E;
 const BACKSPACE: u16 = 0x33;
+const R: u16 = 0x0F;
 const QUOTE: u16 = 0x27;
 const EISU: u16 = 0x66;
 const KANA: u16 = 0x68;
@@ -439,7 +464,7 @@ async fn reverts_a_committed_text(cx: &AsyncApp) {
     field.press_key(ENTER).await;
 
     let shift_control = CONTROL | NSEventModifierFlags::Shift;
-    assert!(field.press(0x0F, "R", shift_control).await);
+    assert!(field.press(R, "R", shift_control).await);
     assert_eq!(field.text(), "今日");
     assert!(panel().is_some(), "候補の一覧を開く");
     field.press_key(ENTER).await;
@@ -449,6 +474,58 @@ async fn reverts_a_committed_text(cx: &AsyncApp) {
     let text = field.text();
     assert!(!field.press(BACKSPACE, "", CONTROL).await);
     assert_eq!((field.text(), field.marked()), (text, String::new()));
+}
+
+/// 選択した文字列を変換し直す。取り消すと、元の文字列に戻す。
+async fn converts_a_selected_text_again(cx: &AsyncApp) {
+    const SHIFT_CONTROL: NSEventModifierFlags =
+        NSEventModifierFlags(NSEventModifierFlags::Control.0 | NSEventModifierFlags::Shift.0);
+    let mut field = Field::new(cx);
+    field.select("昨日の", "記者");
+    assert!(field.press(R, "R", SHIFT_CONTROL).await);
+    assert_eq!(field.state(), ("昨日の".to_owned(), "記者".to_owned()));
+    assert!(panel().is_some(), "候補の一覧を開く");
+    field.press_key(SPACE).await;
+    let chosen = field.marked();
+    assert_ne!(chosen, "記者");
+    field.press_key(ENTER).await;
+    assert_eq!(field.state(), (format!("昨日の{chosen}"), String::new()));
+
+    // かなキーを 2 回押しても、同じ結果になる。
+    field.select("昨日の", "記者");
+    field.press_key(KANA).await;
+    field.press_key(KANA).await;
+    field.press_key(SPACE).await;
+    assert_eq!(field.state(), ("昨日の".to_owned(), chosen));
+    field.press_key(ESCAPE).await;
+    assert_eq!(field.state(), ("昨日の記者".to_owned(), String::new()));
+    assert!(panel().is_none(), "取り消した後の候補ウィンドウ");
+}
+
+/// 変換し直せない選択を変えず、キーを入力先に渡す。
+async fn keeps_a_selected_text_without_a_reading(cx: &AsyncApp) {
+    const CONTROL: NSEventModifierFlags = NSEventModifierFlags::Control;
+    let shift_control = CONTROL | NSEventModifierFlags::Shift;
+    let mut field = Field::new(cx);
+    let long = "記者".repeat(21);
+    for selected in ["記者\n記者", "記者齉", &long] {
+        field.select("昨日の", selected);
+        assert!(!field.press(R, "R", shift_control).await, "{selected}");
+        assert!(!field.press(BACKSPACE, "", CONTROL).await, "{selected}");
+        field.press_key(KANA).await;
+        field.press_key(KANA).await;
+        assert_eq!(
+            field.client.ivars().selected.get(),
+            selected.encode_utf16().count()
+        );
+        assert_eq!(field.state(), (format!("昨日の{selected}"), String::new()));
+    }
+    // 選択を置き換えない入力欄では、変換を始めない。
+    field.select("昨日の", "記者");
+    field.client.ivars().keeps_selection.set(true);
+    assert!(!field.press(R, "R", shift_control).await);
+    assert_eq!(field.state(), ("昨日の記者".to_owned(), String::new()));
+    assert!(panel().is_none());
 }
 
 /// 入力中と、確定した文字列を読みに戻した後に、文字種を変える。
@@ -531,7 +608,7 @@ async fn uses_the_chosen_layout(cx: &AsyncApp, storage: &Storage) {
     assert_eq!(layout().await, DEFAULT);
     for (chosen, expected) in [(DVORAK, DVORAK), ("unknown", DEFAULT), (DEFAULT, DEFAULT)] {
         storage
-            .change_preferences(|preferences| preferences.keyboard_layout = chosen.to_owned())
+            .change_preferences(|preferences| chosen.clone_into(&mut preferences.keyboard_layout))
             .unwrap();
         assert_eq!(layout().await, expected);
     }
@@ -575,6 +652,8 @@ fn main() {
             shows_candidates_beside_a_vertical_line(cx).await;
             follows_the_direction_of_a_vertical_line(cx).await;
             reverts_a_committed_text(cx).await;
+            converts_a_selected_text_again(cx).await;
+            keeps_a_selected_text_without_a_reading(cx).await;
             changes_the_character_form(cx).await;
             switches_modes(cx).await;
             uses_the_chosen_layout(cx, &preferences).await;

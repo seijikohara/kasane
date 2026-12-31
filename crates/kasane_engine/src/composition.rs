@@ -168,6 +168,17 @@ const fn is_number_separator(character: char) -> bool {
     matches!(character, ',' | '.' | '-' | '/' | ':')
 }
 
+/// 文字の表記の決め方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Notation {
+    /// [`TextStyle`] に従う。
+    Styled,
+    /// 入力したとおりの表記に固定する。
+    Fixed,
+    /// 英字入力の文字である。入力したとおりの表記に固定する。
+    Latin,
+}
+
 /// 表示する 1 文字。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Element {
@@ -177,9 +188,7 @@ struct Element {
     spelling: String,
     /// 直前の文字と同じ綴りから生じた文字かどうか。
     continues: bool,
-    /// 英字入力の文字かどうか。英字入力の記号と数字は、表記を変えない。表記を固定する記号と、
-    /// 利用者が追加したローマ字の割り当てで入力した文字も、英字入力として扱う。
-    is_latin: bool,
+    notation: Notation,
 }
 
 /// 1 回の変換の対象になる、入力中の文字列。
@@ -224,9 +233,9 @@ impl Composition {
             if run.iter().copied().all(is_kana) {
                 composition.insert_kana(&text);
             } else if text == "ー" {
-                composition.insert_elements("-", "-", false);
+                composition.insert_elements("-", "-", Notation::Styled);
             } else {
-                composition.insert_elements(&text, &without_style(&text), true);
+                composition.insert_elements(&text, &without_style(&text), Notation::Fixed);
             }
         }
         (composition.reading(TextStyle::default()) == reading).then_some(composition)
@@ -246,7 +255,7 @@ impl Composition {
         }
         // 「っっ」のように、続けて入力すると別の文字になる綴りがある。
         for character in kana.chars().map(String::from) {
-            self.insert_elements(&character, &romaji::spell(&character), false);
+            self.insert_elements(&character, &romaji::spell(&character), Notation::Styled);
         }
     }
 
@@ -277,7 +286,8 @@ impl Composition {
             self.is_latin = true;
         }
         if self.is_latin {
-            self.insert_elements(&character.to_string(), &character.to_string(), true);
+            let text = character.to_string();
+            self.insert_elements(&text, &text, Notation::Latin);
             return;
         }
         let step = self.table.advance(&self.pending, character);
@@ -289,7 +299,12 @@ impl Composition {
     /// ローマ字から変換したかなを入力する。利用者が追加した割り当ての記号は、表記を固定する。
     fn insert_converted(&mut self, converted: Vec<Converted>) {
         for converted in converted {
-            self.insert_elements(&converted.kana, &converted.spelling, converted.is_custom);
+            let notation = if converted.is_custom {
+                Notation::Fixed
+            } else {
+                Notation::Styled
+            };
+            self.insert_elements(&converted.kana, &converted.spelling, notation);
         }
     }
 
@@ -313,7 +328,7 @@ impl Composition {
         self.resolve_pending();
         self.end_latin();
         if !self.combine_mark(kana, key) {
-            self.insert_elements(&kana.to_string(), &key.to_string(), false);
+            self.insert_elements(&kana.to_string(), &key.to_string(), Notation::Styled);
         }
     }
 
@@ -350,7 +365,8 @@ impl Composition {
             self.elements.remove(self.cursor);
         }
         // 英字をすべて削除した場合は、かなの入力に戻る。
-        self.is_latin &= self.cursor > 0 && self.elements[self.cursor - 1].is_latin;
+        self.is_latin &=
+            self.cursor > 0 && self.elements[self.cursor - 1].notation == Notation::Latin;
     }
 
     /// 挿入位置の直後の 1 文字を削除する。
@@ -475,7 +491,9 @@ impl Composition {
         if count < self.elements.len() {
             self.split_group(count);
             // 前の数字を取り除いた後も、区切りの記号の表記を変えない。
-            self.elements[count].is_latin |= self.separates_digits(count);
+            if self.separates_digits(count) && self.elements[count].notation == Notation::Styled {
+                self.elements[count].notation = Notation::Fixed;
+            }
         }
         self.elements.drain(..count);
         self.cursor = self.cursor.saturating_sub(count);
@@ -488,7 +506,7 @@ impl Composition {
         }
     }
 
-    fn insert_elements(&mut self, text: &str, spelling: &str, is_latin: bool) {
+    fn insert_elements(&mut self, text: &str, spelling: &str, notation: Notation) {
         if self
             .elements
             .get(self.cursor)
@@ -505,7 +523,7 @@ impl Composition {
                     String::new()
                 },
                 continues: index > 0,
-                is_latin,
+                notation,
             };
             self.elements.insert(self.cursor, element);
             self.cursor += 1;
@@ -536,7 +554,7 @@ impl Composition {
             .iter()
             .enumerate()
             .map(move |(index, element)| {
-                if element.is_latin || self.separates_digits(index) {
+                if element.notation != Notation::Styled || self.separates_digits(index) {
                     element.character
                 } else {
                     style.apply(element.character)
@@ -635,6 +653,38 @@ mod tests {
         // 追加した割り当ては、英字入力を始めない。
         composition.insert('a');
         assert_eq!(composition.text(STYLE), "あ，!？くあ");
+    }
+
+    #[test]
+    fn returns_to_kana_after_deleting_the_latin_letters() {
+        let mut rules = CustomRules::default();
+        assert_eq!(rules.import("la\tら\n").added, 1);
+        let mut added = Composition::new();
+        added.set_table(rules.table());
+        for character in "la".chars() {
+            added.insert(character);
+        }
+        // 数字を取り除いた後の区切りの記号も、表記だけを固定する。
+        let mut separated = typed("2026/1");
+        separated.remove_front(4);
+        separated.move_to_start();
+        separated.move_forward();
+        for (mut composition, expected) in [
+            (added, "らか"),
+            (Composition::from_reading("1！").unwrap(), "1！か"),
+            (separated, "/か1"),
+        ] {
+            for character in "Rust".chars() {
+                composition.insert(character);
+            }
+            for _ in 0..4 {
+                composition.delete_backward();
+            }
+            for character in "ka".chars() {
+                composition.insert(character);
+            }
+            assert_eq!(composition.text(STYLE), expected);
+        }
     }
 
     /// かな入力のキーを順に押す。

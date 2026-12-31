@@ -4,6 +4,7 @@
 
 - **言語:** Kasane は、Rust で書かれた macOS のネイティブアプリである。
 - **画面:** [GPUI](https://gpui.rs) が、候補ウィンドウと設定画面を GPU で描画する。
+- **部品:** 設定画面は、[GPUI Kit](https://crates.io/crates/gpui-kit) の部品で作る。
 - **変換:** 変換エンジンは macOS の API に依存しない。言語モデルは llama.cpp で動く。
 - **内部の構造:** [設計](docs/architecture.md)に記載する。
 
@@ -139,6 +140,10 @@ nightly とリリースのワークフローは、macOS 15、26、27 で試験�
 | パス | 内容 |
 | --- | --- |
 | `crates/kasane` | アプリ。InputMethodKit への接続、候補ウィンドウ、設定画面 |
+| `crates/kasane/src/settings_window` | 設定画面と、入力ソースに追加する手順のパネル |
+| `crates/kasane/src/ui` | 画面の部品。GPUI Kit の部品の設定と、自作の部品 |
+| `crates/kasane/src/theme.rs` | 配色。GPUI Kit の部品にも同じ配色を渡す |
+| `crates/kasane/assets/theme.json` | GPUI Kit だけが使う配色と、角の丸み |
 | `crates/kasane_engine` | 変換エンジン。macOS の API に依存しない |
 | `crates/kasane_neural` | 言語モデルによる変換の検証 |
 | `crates/kasane_dictionary_builder` | 変換辞書を作るコマンド |
@@ -148,6 +153,7 @@ nightly とリリースのワークフローは、macOS 15、26、27 で試験�
 | `script/install` | 作成したアプリを設置し、macOS に登録する |
 | `script/test-input-source` | 入力ソースに追加したアプリで、実際のアプリに入力する |
 | `script/third-party-licenses` | アプリに含まれる、第三者のソフトウェアとデータのライセンスを出力する |
+| `script/Apache-2.0.txt` | ライセンスの文を含まない crate のために、上のコマンドが出力する文 |
 | `.github/workflows/ci.yml` | プルリクエストと `develop` のコミットを検査する |
 | `.github/workflows/build.yml` | nightly とリリースのために、テストとビルドを行う |
 | `.github/workflows/input-source.yml` | nightly とリリースのために、実際のアプリへの入力を試験する |
@@ -165,6 +171,7 @@ Rust のコードは、次の公式の指針に従う。
 | [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) | レビューと `cargo doc` |
 
 - **使い方の例:** 変換エンジンの公開するモジュールには、使い方の例を付ける。`cargo test` が、例をテストとして実行する。
+- **設定画面の部品:** GPUI Kit に同じ役割の部品がある場合は、GPUI Kit の部品を使う。自作する場合は、理由をコメントに書く。
 - **専用の型:** 番号のように、整数で表す値には専用の型を作る。
 - **フィールド:** 値の条件を保つ型は、フィールドを公開しない。
 - **panic の条件:** 添字の範囲外で panic する公開関数は、条件を `# Panics` に書く。

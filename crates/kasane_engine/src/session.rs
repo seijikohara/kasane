@@ -85,10 +85,23 @@ impl AutoCommit {
     }
 }
 
+/// 入力の方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputStyle {
+    /// ローマ字入力
+    #[default]
+    Romaji,
+    /// かな入力
+    Kana,
+}
+
 /// 入力の設定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// 入力の方式。
+    pub input_style: InputStyle,
     /// 入力の途中で変換結果を表示する。
     pub live_conversion: bool,
     /// 先頭の文節の自動確定。
@@ -107,6 +120,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            input_style: InputStyle::Romaji,
             live_conversion: true,
             auto_commit: AutoCommit::Off,
             suggestions: true,
@@ -161,6 +175,9 @@ pub enum Key {
 pub struct KeyEvent {
     /// キー。
     pub key: Key,
+    /// かな入力で、キーが表す文字。句読点、かぎ括弧、中点、長音記号は、ローマ字入力と同じ ASCII の
+    /// 記号で表す。かなの割り当てがないキーでは `None` にする。
+    pub kana: Option<char>,
     /// Shift キーが押されているかどうか。
     pub shift: bool,
     /// Control キーが押されているかどうか。
@@ -175,9 +192,19 @@ impl KeyEvent {
     pub const fn new(key: Key) -> Self {
         Self {
             key,
+            kana: None,
             shift: false,
             control: false,
             command: false,
+        }
+    }
+
+    /// かな入力で、キーが表す文字を加える。
+    #[must_use]
+    pub const fn with_kana(self, kana: char) -> Self {
+        Self {
+            kana: Some(kana),
+            ..self
         }
     }
 
@@ -524,7 +551,7 @@ impl<B: Backend> Session<B> {
     fn handle_idle(&mut self, event: KeyEvent) -> Outcome {
         match event.key {
             Key::Character(character) if !event.control && !event.command => {
-                self.type_character(character)
+                self.type_character(character, event.kana)
             }
             Key::Space if !event.control && !event.command => {
                 // Shift キーは、設定と逆の幅を選ぶ。
@@ -561,9 +588,9 @@ impl<B: Backend> Session<B> {
         };
         match key {
             Key::Character(character) if self.suggestions.selected.is_some() => {
-                return self.commit_and_type(character);
+                return self.commit_and_type(character, event.kana);
             }
-            Key::Character(character) => return self.type_character(character),
+            Key::Character(character) => return self.type_character(character, event.kana),
             Key::Space => self.start_conversion(),
             Key::Down if self.suggestions.items.is_empty() => self.start_conversion(),
             Key::Enter => return Outcome::commit(self.commit()),
@@ -646,22 +673,29 @@ impl<B: Backend> Session<B> {
             Key::Character(digit @ '1'..='9') if self.is_list_open() => {
                 return self.choose_by_digit(digit);
             }
-            Key::Character(character) => return self.commit_and_type(character),
+            Key::Character(character) => return self.commit_and_type(character, event.kana),
             Key::Delete | Key::Function(_) | Key::Kana => {}
         }
         Outcome::handled()
     }
 
-    fn type_character(&mut self, character: char) -> Outcome {
-        self.composition.insert(character);
+    /// 文字のキーを入力する。`kana` は、かな入力でキーが表す文字である。
+    fn type_character(&mut self, character: char, kana: Option<char>) -> Outcome {
+        match self.settings.input_style {
+            InputStyle::Romaji => self.composition.insert(character),
+            // テンキーの数字のように、かなの割り当てがないキーは、文字のまま入力する。
+            InputStyle::Kana => self
+                .composition
+                .insert_kana_key(kana.unwrap_or(character), character),
+        }
         self.update();
         Outcome::commit(self.commit_stable_segments())
     }
 
     /// 選んだ候補を確定し、新しい入力を始める。
-    fn commit_and_type(&mut self, character: char) -> Outcome {
+    fn commit_and_type(&mut self, character: char, kana: Option<char>) -> Outcome {
         let committed = self.commit();
-        let outcome = self.type_character(character);
+        let outcome = self.type_character(character, kana);
         Outcome::commit(committed + &outcome.committed)
     }
 

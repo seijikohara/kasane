@@ -19,7 +19,7 @@ use gpui::{
 };
 use kasane_engine::{
     composition::{Punctuation, Width},
-    session::AutoCommit,
+    session::{AutoCommit, InputStyle},
 };
 use objc2_app_kit::NSApplication;
 use objc2_foundation::MainThreadMarker;
@@ -598,6 +598,8 @@ impl SettingsWindow {
     fn input(&self, theme: &Theme, cx: &Context<Self>) -> Div {
         let input = self.preferences.input;
         card(theme)
+            .child(self.input_style(theme, cx))
+            .child(divider(theme))
             .child(setting_row(
                 "ライブ変換",
                 "入力の途中で、スペースキーを押さずに変換する。",
@@ -686,6 +688,34 @@ impl SettingsWindow {
             ))
             .child(divider(theme))
             .child(self.keyboard_layout(theme, cx))
+    }
+
+    fn input_style(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+        let selected = self.preferences.input.input_style;
+        setting_row(
+            "入力の方式",
+            match selected {
+                InputStyle::Romaji => "英字の綴りで、かなを入力する。",
+                InputStyle::Kana => "JIS 配列のかなの位置で、かなを入力する。",
+            },
+            radio_group(
+                Choice {
+                    label: "入力の方式",
+                    options: &[InputStyle::Romaji, InputStyle::Kana],
+                    selected,
+                    option_label: |value| match value {
+                        InputStyle::Romaji => "ローマ字入力",
+                        InputStyle::Kana => "かな入力",
+                    },
+                    is_enabled: true,
+                },
+                theme,
+                Self::setter(cx, |preferences, value| {
+                    preferences.input.input_style = value;
+                }),
+            ),
+            theme,
+        )
     }
 
     fn keyboard_layout(&self, theme: &Theme, cx: &Context<Self>) -> Div {
@@ -1028,8 +1058,12 @@ mod tests {
     fn saves_a_changed_setting(cx: &mut TestAppContext) {
         let (_directory, storage, _window, cx) = open(Section::General, cx);
         assert!(storage.preferences().unwrap().input.live_conversion);
-        // 分類の一覧の次に、最初のスイッチがある。
-        cx.simulate_keystrokes("tab tab space");
+        // 分類の一覧の次に、入力の方式がある。
+        cx.simulate_keystrokes("tab tab right");
+        let input = storage.preferences().unwrap().input;
+        assert_eq!(input.input_style, InputStyle::Kana);
+        // 次に、最初のスイッチがある。
+        cx.simulate_keystrokes("tab space");
         // クリックは、キーを離した時に成立する。
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("space").unwrap(),
@@ -1054,8 +1088,8 @@ mod tests {
         window.update(cx, |window, cx| {
             window.set_layout_source(move |_| vec![KeyboardLayout::default(), dvorak.clone()], cx);
         });
-        // 分類の一覧と 4 つの設定の次に、キー配列がある。
-        cx.simulate_keystrokes("tab tab tab tab tab tab right");
+        // 分類の一覧と 5 つの設定の次に、キー配列がある。
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab right");
         assert_eq!(storage.preferences().unwrap().keyboard_layout, DVORAK);
         cx.simulate_keystrokes("left");
         let layout = storage.preferences().unwrap().keyboard_layout;

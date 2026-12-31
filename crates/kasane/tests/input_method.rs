@@ -17,6 +17,7 @@ use kasane::{
     input_method,
     storage::{Document, Storage},
 };
+use kasane_engine::session::InputStyle;
 use objc2::{
     AllocAnyThread as _, DefinedClass as _, define_class, msg_send,
     rc::Retained,
@@ -571,6 +572,40 @@ async fn changes_the_character_form(cx: &AsyncApp) {
     field.commit();
 }
 
+/// かな入力の設定では、キーの位置のかなを入力する。
+async fn types_kana(cx: &AsyncApp, storage: &Storage) {
+    const NONE: NSEventModifierFlags = NSEventModifierFlags::empty();
+    const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
+    // 「きょうはがっこう、」のキーコード、英字の配列の文字、Shift キーの有無。
+    const KEYS: [(u16, &str, NSEventModifierFlags); 10] = [
+        (0x05, "g", NONE),
+        (0x19, "(", SHIFT),
+        (0x15, "4", NONE),
+        (0x03, "f", NONE),
+        (0x11, "t", NONE),
+        (0x21, "[", NONE),
+        (0x06, "Z", SHIFT),
+        (0x0B, "b", NONE),
+        (0x15, "4", NONE),
+        (0x2B, "<", SHIFT),
+    ];
+    let set = |style| {
+        storage
+            .change_preferences(|preferences| preferences.input.input_style = style)
+            .unwrap();
+    };
+    set(InputStyle::Kana);
+    let mut field = Field::new(cx);
+    for (code, text, flags) in KEYS {
+        assert!(field.press(code, text, flags).await);
+    }
+    field.wait(SETTLE_TIME).await;
+    assert_eq!(field.marked(), "今日は学校、");
+    field.press_key(ENTER).await;
+    assert_eq!(field.text(), "今日は学校、");
+    set(InputStyle::Romaji);
+}
+
 async fn switches_modes(cx: &AsyncApp) {
     let mut field = Field::new(cx);
     field.type_text("ka").await;
@@ -655,6 +690,7 @@ fn main() {
             converts_a_selected_text_again(cx).await;
             keeps_a_selected_text_without_a_reading(cx).await;
             changes_the_character_form(cx).await;
+            types_kana(cx, &preferences).await;
             switches_modes(cx).await;
             uses_the_chosen_layout(cx, &preferences).await;
             report(responses);

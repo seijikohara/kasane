@@ -155,6 +155,11 @@ pub(crate) fn without_style(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// 濁点のキーが入力する文字。
+const DAKUTEN: char = '゛';
+/// 半濁点のキーが入力する文字。
+const HANDAKUTEN: char = '゜';
+
 /// 数字の間で区切りとして働く記号かどうかを返す。
 const fn is_number_separator(character: char) -> bool {
     matches!(character, ',' | '.' | '-' | '/' | ':')
@@ -271,6 +276,50 @@ impl Composition {
             self.insert_elements(&converted.kana, &converted.spelling, false);
         }
         self.pending = step.pending;
+    }
+
+    /// 挿入位置に、かな入力のキーが表す 1 文字を入力する。`key` は、キーが英字の配列で表す文字で
+    /// あり、入力したキーの列に加える。
+    ///
+    /// `kana` の記号は、[`Self::insert`] と同じく ASCII で表す。濁点と半濁点は、直前の文字に
+    /// 付ける。付かない場合は、1 文字として入力する。
+    ///
+    /// ```
+    /// use kasane_engine::composition::{Composition, TextStyle};
+    ///
+    /// let mut composition = Composition::new();
+    /// for (kana, key) in [('か', 't'), ('゛', '['), (',', '<')] {
+    ///     composition.insert_kana_key(kana, key);
+    /// }
+    /// assert_eq!(composition.text(TextStyle::default()), "が、");
+    /// assert_eq!(composition.spelling(), "t[<");
+    /// ```
+    pub fn insert_kana_key(&mut self, kana: char, key: char) {
+        self.resolve_pending();
+        self.end_latin();
+        if !self.combine_mark(kana, key) {
+            self.insert_elements(&kana.to_string(), &key.to_string(), false);
+        }
+    }
+
+    /// 濁点または半濁点を直前の文字に付ける。付かない場合は、何もせずに `false` を返す。
+    fn combine_mark(&mut self, mark: char, key: char) -> bool {
+        let combine = match mark {
+            DAKUTEN => kana::with_dakuten,
+            HANDAKUTEN => kana::with_handakuten,
+            _ => return false,
+        };
+        let Some(index) = self.cursor.checked_sub(1) else {
+            return false;
+        };
+        let Some(combined) = combine(self.elements[index].character) else {
+            return false;
+        };
+        self.split_group(index);
+        let element = &mut self.elements[index];
+        element.character = combined;
+        element.spelling.push(key);
+        true
     }
 
     /// 英字入力を終える。次の小文字は、ローマ字として扱う。
@@ -561,6 +610,65 @@ mod tests {
         composition.resolve_pending();
         assert_eq!(composition.text(STYLE), "ほん");
         assert_eq!(composition.spelling(), "hon");
+    }
+
+    /// かな入力のキーを順に押す。
+    fn typed_kana(keys: &[(char, char)]) -> Composition {
+        let mut composition = Composition::new();
+        for &(kana, key) in keys {
+            composition.insert_kana_key(kana, key);
+        }
+        composition
+    }
+
+    #[test]
+    fn combines_voicing_marks_with_the_previous_kana() {
+        for (base, marks, expected) in [
+            ("うかきくけこさしすせそ", '゛', "ゔがぎぐげござじずぜぞ"),
+            ("たちつてとはひふへほ", '゛', "だぢづでどばびぶべぼ"),
+            ("はひふへほ", '゜', "ぱぴぷぺぽ"),
+            // 付かない文字の後では、1 文字として入力する。
+            ("あがっ", '゛', "あ゛が゛っ゛"),
+            ("かば", '゜', "か゜ば゜"),
+        ] {
+            let mut composition = Composition::new();
+            for character in base.chars() {
+                composition.insert_kana_key(character, 'x');
+                composition.insert_kana_key(marks, '[');
+            }
+            assert_eq!(composition.text(STYLE), expected);
+            assert_eq!(composition.spelling(), "x[".repeat(base.chars().count()));
+        }
+        assert_eq!(typed_kana(&[('゛', '[')]).text(STYLE), "゛");
+    }
+
+    #[test]
+    fn combines_a_voicing_mark_at_the_cursor() {
+        let mut composition = typed_kana(&[('か', 't'), ('く', 'h')]);
+        composition.move_backward();
+        composition.insert_kana_key('゛', '[');
+        assert_eq!(composition.text(STYLE), "がく");
+        assert_eq!(composition.cursor(), 1);
+        composition.delete_backward();
+        assert_eq!(composition.text(STYLE), "く");
+
+        // 1 つの綴りから生じた文字は、個別の綴りに分ける。
+        let mut composition = typed("sho");
+        composition.move_backward();
+        composition.insert_kana_key('゛', '[');
+        assert_eq!(composition.text(STYLE), "じょ");
+        assert_eq!(composition.spelling(), "si[lyo");
+    }
+
+    #[test]
+    fn applies_the_style_to_the_symbols_of_kana_keys() {
+        let composition = typed_kana(&[(',', '<'), ('.', '>'), ('[', '{'), (']', '|'), ('/', '?')]);
+        assert_eq!(composition.text(STYLE), "、。「」・");
+        let style = TextStyle {
+            punctuation: Punctuation::CommaPeriod,
+            ..STYLE
+        };
+        assert_eq!(composition.text(style), "，．「」・");
     }
 
     #[test]

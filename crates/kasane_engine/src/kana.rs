@@ -182,6 +182,46 @@ pub fn to_full_width_katakana(text: &str) -> String {
     converted
 }
 
+/// 濁点を付けたひらがなを返す。濁点の付かない文字では `None` を返す。
+pub(crate) const fn with_dakuten(character: char) -> Option<char> {
+    Some(match character {
+        'う' => 'ゔ',
+        'か' => 'が',
+        'き' => 'ぎ',
+        'く' => 'ぐ',
+        'け' => 'げ',
+        'こ' => 'ご',
+        'さ' => 'ざ',
+        'し' => 'じ',
+        'す' => 'ず',
+        'せ' => 'ぜ',
+        'そ' => 'ぞ',
+        'た' => 'だ',
+        'ち' => 'ぢ',
+        'つ' => 'づ',
+        'て' => 'で',
+        'と' => 'ど',
+        'は' => 'ば',
+        'ひ' => 'び',
+        'ふ' => 'ぶ',
+        'へ' => 'べ',
+        'ほ' => 'ぼ',
+        _ => return None,
+    })
+}
+
+/// 半濁点を付けたひらがなを返す。半濁点の付かない文字では `None` を返す。
+pub(crate) const fn with_handakuten(character: char) -> Option<char> {
+    Some(match character {
+        'は' => 'ぱ',
+        'ひ' => 'ぴ',
+        'ふ' => 'ぷ',
+        'へ' => 'ぺ',
+        'ほ' => 'ぽ',
+        _ => return None,
+    })
+}
+
 /// ひらがなまたは長音記号かどうかを返す。
 #[must_use]
 pub const fn is_hiragana(character: char) -> bool {

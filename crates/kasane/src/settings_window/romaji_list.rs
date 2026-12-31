@@ -24,7 +24,7 @@ use crate::{
     ui::{
         components::{button, caption, card, empty_message, once},
         list::{Command, ListState, Row, row_button},
-        text_input::{Redo, TextChanged, TextInput, TextSubmitted, Undo},
+        text_field::{Redo, TextChanged, TextField, TextSubmitted, Undo},
     },
 };
 
@@ -62,8 +62,8 @@ impl Item {
 pub(super) struct RomajiList {
     storage: Storage,
     rules: CustomRules,
-    spelling: Entity<TextInput>,
-    kana: Entity<TextInput>,
+    spelling: Entity<TextField>,
+    kana: Entity<TextField>,
     /// 編集している割り当ての、編集の前の綴り。
     editing: Option<String>,
     /// 入力欄の内容の誤り。
@@ -75,9 +75,9 @@ pub(super) struct RomajiList {
 }
 
 impl RomajiList {
-    pub(super) fn new(storage: Storage, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(storage: Storage, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let [spelling, kana] = [("綴り", "例: la"), ("かな", "例: ら")].map(|(label, example)| {
-            let input = cx.new(|cx| TextInput::new(label, example, cx));
+            let input = cx.new(|cx| TextField::new(label, example, window, cx));
             cx.subscribe_in(&input, window, |this, _, _: &TextSubmitted, window, cx| {
                 this.register(window, cx);
             })
@@ -197,7 +197,7 @@ impl RomajiList {
     }
 
     /// 直前の変更を取り消す。
-    pub(super) fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.undo.pop() else {
             return;
         };
@@ -219,7 +219,7 @@ impl RomajiList {
     }
 
     /// 取り消した変更をやり直す。
-    pub(super) fn redo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.redo.pop() else {
             return;
         };
@@ -242,7 +242,10 @@ impl RomajiList {
 
     /// 入力欄の内容を登録する。編集している割り当てがある場合は、割り当てを更新する。
     fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rule = CustomRule::new(self.spelling.read(cx).text(), self.kana.read(cx).text());
+        let rule = CustomRule::new(
+            &self.spelling.read(cx).text(cx),
+            &self.kana.read(cx).text(cx),
+        );
         let rule = match rule {
             Ok(rule) => rule,
             Err(error) => return self.report_form_error(&error, window, cx),
@@ -294,13 +297,13 @@ impl RomajiList {
         self.list.focus_handle.focus(window, cx);
     }
 
-    fn finish_editing(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.fill("", "", window, cx);
         cx.notify();
     }
 
-    fn fill(&mut self, spelling: &str, kana: &str, window: &Window, cx: &mut Context<Self>) {
+    fn fill(&mut self, spelling: &str, kana: &str, window: &mut Window, cx: &mut Context<Self>) {
         for (input, text) in [(&self.spelling, spelling), (&self.kana, kana)] {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
         }
@@ -384,13 +387,13 @@ impl RomajiList {
         let is_editing = self.editing.is_some();
         let has_steps = [&self.spelling, &self.kana]
             .iter()
-            .any(|input| input.read(cx).has_steps());
+            .any(|input| input.read(cx).has_steps(cx));
         let register = if is_editing {
             button("register", "更新")
         } else {
             button("register", "登録").icon(Icon::new(IconName::Plus))
         };
-        let field = |label: &'static str, input: &Entity<TextInput>| {
+        let field = |label: &'static str, input: &Entity<TextField>| {
             div()
                 .flex_1()
                 .min_w_0()
@@ -665,10 +668,10 @@ mod tests {
         assert_eq!(saved(&storage), "la\tらあ\n");
 
         for expected in ["la\tらあ\nli\tり\n", "la\tら\nli\tり\n", "la\tら\n", ""] {
-            list.update_in(cx, |list, window, cx| list.undo(window, cx));
+            list.update_in(cx, RomajiList::undo);
             assert_eq!(saved(&storage), expected);
         }
-        list.update_in(cx, |list, window, cx| list.redo(window, cx));
+        list.update_in(cx, RomajiList::redo);
         assert_eq!(saved(&storage), "la\tら\n");
         list.read_with(cx, |list, _| assert!(list.can_undo() && list.can_redo()));
     }
@@ -734,7 +737,7 @@ mod tests {
             list.remove(0, window, cx);
         });
         assert_eq!(saved(&storage), "la\tら\nli\tり\nx\n");
-        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+        list.update_in(cx, RomajiList::undo);
         assert_eq!(saved(&storage), "la\tら\nli\tり\nkax\tかっ\nx\n");
         // 使えない行の後に、新しい割り当てを先に並べる。
         list.update_in(cx, |list, window, cx| list.remove(2, window, cx));
@@ -765,7 +768,7 @@ mod tests {
             }
             assert!(!text.contains("ほかに"), "{text}");
         });
-        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+        list.update_in(cx, RomajiList::undo);
         assert_eq!(saved(&storage), "li\tり\n");
 
         fs::write(&file, "x\n".repeat(MAX_LISTED_ERRORS + 2)).unwrap();

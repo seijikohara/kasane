@@ -9,16 +9,17 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, EmptyView, FocusHandle, Hsla,
+    AnyElement, App, BoxShadow, ClickEvent, Context, Div, ElementId, EmptyView, FocusHandle, Hsla,
     KeyDownEvent, MouseButton, Pixels, Role, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, Window, component::tooltip::Tooltip, div, prelude::*, px, relative,
+    StyleRefinement, UniformListScrollHandle, Window, component::tooltip::Tooltip, div, prelude::*,
+    px, relative,
 };
 
 use crate::{
     assets::IconName,
     theme::{CAPTION, Theme},
     ui::{
-        components::{focus_ring, icon_button, index_for_key, once},
+        components::{icon_button, index_for_key, once},
         shortened_text::shortened_text,
     },
 };
@@ -30,6 +31,8 @@ const LEADING_RATIO: f32 = 0.25;
 const MAX_LEADING_WIDTH: Pixels = px(170.);
 /// Page Up キーと Page Down キーで移る行の数。
 const PAGE_ROWS: usize = 10;
+/// 操作の対象を示す線のうち、一覧の外側に描く部分の太さ。
+const FOCUS_RING_WIDTH: Pixels = px(2.);
 /// 吹き出しの幅の上限。
 const MAX_TOOLTIP_WIDTH: Pixels = px(360.);
 
@@ -237,6 +240,20 @@ pub fn row_button(
         .when_some(tint, Styled::text_color)
         .on_click(once(on_click))
         .into_any_element()
+}
+
+/// キーボードの操作の対象であることを、一覧の外側に描く線で示す。`color` が `None` の場合は
+/// 描かない。
+///
+/// GPUI Kit の線は、内容のはみ出しを隠す部品では見えないため、影で描く。GPUI は、影を部品の内側にも
+/// 塗る。内側を隠すため、一覧の背景を `background` で必ず塗る。
+fn focus_ring(style: StyleRefinement, color: Option<Hsla>, background: Hsla) -> StyleRefinement {
+    let Some(color) = color else {
+        return style;
+    };
+    let mut ring = BoxShadow::new(px(0.), px(0.), color);
+    ring.spread_radius = FOCUS_RING_WIDTH;
+    style.bg(background).border_color(color).shadow(vec![ring])
 }
 
 /// 列に収まらない文字列の末尾を省略し、続きを吹き出しで表示する列を作る。

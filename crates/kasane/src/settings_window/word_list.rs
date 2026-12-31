@@ -24,7 +24,7 @@ use crate::{
     ui::{
         components::{button, caption, card, choice, empty_message, group, once},
         list::{Command, ListState, Row, row_button},
-        text_input::{Redo, TextChanged, TextInput, TextSubmitted, Undo},
+        text_field::{Redo, TextChanged, TextField, TextSubmitted, Undo},
     },
 };
 
@@ -54,11 +54,11 @@ pub(super) struct WordList {
     dictionary: UserDictionary,
     /// 表示する単語の、辞書の中での添字。
     visible: Vec<usize>,
-    reading: Entity<TextInput>,
-    surface: Entity<TextInput>,
+    reading: Entity<TextField>,
+    surface: Entity<TextField>,
     class: WordClass,
     editing: Option<Editing>,
-    search: Entity<TextInput>,
+    search: Entity<TextField>,
     /// 入力欄の内容の誤り。
     form_error: Option<Notice>,
     notice: Option<Notice>,
@@ -68,13 +68,13 @@ pub(super) struct WordList {
 }
 
 impl WordList {
-    pub(super) fn new(storage: Storage, window: &Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("検索", "検索", cx).for_search());
+    pub(super) fn new(storage: Storage, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::for_search(window, cx));
         cx.subscribe(&search, |this, _, _: &TextChanged, cx| this.filter(cx))
             .detach();
         let [reading, surface] =
             [("読み", "例: かさね"), ("単語", "例: 襲")].map(|(label, example)| {
-                let input = cx.new(|cx| TextInput::new(label, example, cx));
+                let input = cx.new(|cx| TextField::new(label, example, window, cx));
                 cx.subscribe_in(&input, window, |this, _, _: &TextSubmitted, window, cx| {
                     this.register(window, cx);
                 })
@@ -142,7 +142,8 @@ impl WordList {
 
     /// 検索の語を含む単語を選ぶ。新しい単語を先に並べる。
     fn filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).text();
+        let query = self.search.read(cx).text(cx);
+        let query = query.as_str();
         self.visible = self
             .dictionary
             .words()
@@ -203,7 +204,7 @@ impl WordList {
     }
 
     /// 直前の変更を取り消す。
-    pub(super) fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.undo.pop() else {
             return;
         };
@@ -223,7 +224,7 @@ impl WordList {
     }
 
     /// 取り消した変更をやり直す。
-    pub(super) fn redo(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(step) = self.redo.pop() else {
             return;
         };
@@ -252,7 +253,7 @@ impl WordList {
     }
 
     /// 編集している単語が辞書にない場合に、編集を終える。
-    fn leave_missing_word(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn leave_missing_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .editing
             .as_ref()
@@ -264,14 +265,17 @@ impl WordList {
 
     /// 入力欄の内容を登録する。編集している単語がある場合は、単語を更新する。
     fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (reading, surface) = (self.reading.read(cx).text(), self.surface.read(cx).text());
+        let (reading, surface) = (
+            self.reading.read(cx).text(cx),
+            self.surface.read(cx).text(cx),
+        );
         let original = self
             .editing
             .as_ref()
             .map(|editing| editing.original.clone());
         let comment = original.as_ref().map_or("", UserWord::comment);
-        let word =
-            UserWord::new(reading, surface, self.class).and_then(|word| word.with_comment(comment));
+        let word = UserWord::new(&reading, &surface, self.class)
+            .and_then(|word| word.with_comment(comment));
         let word = match word {
             Ok(word) => word,
             Err(error) => {
@@ -344,7 +348,7 @@ impl WordList {
         self.list.focus_handle.focus(window, cx);
     }
 
-    fn finish_editing(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = self.editing.take() {
             self.class = editing.previous_class;
         }
@@ -352,7 +356,7 @@ impl WordList {
         cx.notify();
     }
 
-    fn fill(&mut self, reading: &str, surface: &str, window: &Window, cx: &mut Context<Self>) {
+    fn fill(&mut self, reading: &str, surface: &str, window: &mut Window, cx: &mut Context<Self>) {
         for (input, text) in [(&self.reading, reading), (&self.surface, surface)] {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
         }
@@ -459,13 +463,13 @@ impl WordList {
         let is_editing = self.editing.is_some();
         let has_steps = [&self.reading, &self.surface]
             .iter()
-            .any(|input| input.read(cx).has_steps());
+            .any(|input| input.read(cx).has_steps(cx));
         let register = if is_editing {
             button("register", "更新")
         } else {
             button("register", "登録").icon(Icon::new(IconName::Plus))
         };
-        let field = |label: &'static str, input: &Entity<TextInput>| {
+        let field = |label: &'static str, input: &Entity<TextField>| {
             div()
                 .flex_1()
                 .min_w_0()
@@ -759,7 +763,7 @@ mod tests {
         cx.simulate_input("かさね");
         list.read_with(cx, |list, cx| {
             assert!(!has_error(list));
-            assert_eq!(list.reading.read(cx).text(), "かさね");
+            assert_eq!(list.reading.read(cx).text(cx), "かさね");
         });
     }
 
@@ -791,7 +795,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(storage.user_dictionary().unwrap().words().len(), 1);
         list.read_with(cx, |list, cx| {
-            assert_eq!(list.reading.read(cx).text(), "うみ");
+            assert_eq!(list.reading.read(cx).text(cx), "うみ");
         });
     }
 
@@ -819,7 +823,7 @@ mod tests {
         cx.dispatch_action(Cancel);
         list.read_with(cx, |list, cx| {
             assert!(list.editing.is_none());
-            assert_eq!(list.reading.read(cx).text(), "");
+            assert_eq!(list.reading.read(cx).text(cx), "");
         });
         cx.simulate_keystrokes("backspace");
         assert_eq!(words().len(), 1);
@@ -827,7 +831,7 @@ mod tests {
     }
 
     fn undo(list: &Entity<WordList>, cx: &mut VisualTestContext) {
-        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+        list.update_in(cx, WordList::undo);
     }
 
     #[gpui_kit::test]

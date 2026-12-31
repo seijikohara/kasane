@@ -22,7 +22,7 @@ use crate::{
     ui::{
         components::{button, empty_message, once},
         list::{Command, ListState, Row, row_button},
-        text_input::{TextChanged, TextInput},
+        text_field::{TextChanged, TextField},
     },
 };
 
@@ -43,7 +43,7 @@ pub(super) struct HistoryList {
     /// 表示する変換。最近使った順に並べる。
     visible: Vec<HistoryEntry>,
     is_history_empty: bool,
-    search: Entity<TextInput>,
+    search: Entity<TextField>,
     notice: Option<Notice>,
     list: ListState,
     /// 実行した削除。最後の削除から順に、元に戻す。
@@ -53,8 +53,8 @@ pub(super) struct HistoryList {
 }
 
 impl HistoryList {
-    pub(super) fn new(storage: Storage, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("検索", "検索", cx).for_search());
+    pub(super) fn new(storage: Storage, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::for_search(window, cx));
         cx.subscribe(&search, |this, _, _: &TextChanged, cx| this.reload(cx))
             .detach();
         let mut this = Self {
@@ -99,7 +99,8 @@ impl HistoryList {
 
     fn show(&mut self, history: &History, cx: &mut Context<Self>) {
         self.is_history_empty = history.is_empty();
-        let query = self.search.read(cx).text();
+        let query = self.search.read(cx).text(cx);
+        let query = query.as_str();
         self.visible = history
             .iter()
             .filter(|entry| entry.reading().contains(query) || entry.surface().contains(query))
@@ -416,7 +417,7 @@ mod tests {
         cx.update(|cx| super::super::init(Theme::dark(), cx));
         let (list, cx) = {
             let storage = storage.clone();
-            super::super::open_view(cx, |_, cx| HistoryList::new(storage, cx))
+            super::super::open_view(cx, |window, cx| HistoryList::new(storage, window, cx))
         };
         (directory, storage, list, cx)
     }

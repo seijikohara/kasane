@@ -5,12 +5,14 @@
     reason = "GPUI の `actions!` が作る型である"
 )]
 
-use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui_kit::{
+    App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions, component::input,
+};
 use objc2::sel;
 use objc2_app_kit::NSApplication;
 use objc2_foundation::{MainThreadMarker, NSString, NSUserDefaults, ns_string};
 
-use crate::ui::text_input;
+use crate::ui::text_field;
 
 /// 設定画面のキーの割り当てが有効な範囲。
 pub(super) const WINDOW_CONTEXT: &str = "Settings";
@@ -68,7 +70,7 @@ pub(super) fn disable_automatic_full_screen_item() {
 
 /// コマンド、キーの割り当て、メニューを登録する。
 pub(super) fn init(cx: &mut App) {
-    text_input::init(cx);
+    text_field::init(cx);
 
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -102,13 +104,13 @@ pub(super) fn init(cx: &mut App) {
             MenuItem::action("設定画面を終了", Quit),
         ]),
         Menu::new("編集").items([
-            MenuItem::os_action("取り消す", text_input::Undo, OsAction::Undo),
-            MenuItem::os_action("やり直す", text_input::Redo, OsAction::Redo),
+            MenuItem::os_action("取り消す", text_field::Undo, OsAction::Undo),
+            MenuItem::os_action("やり直す", text_field::Redo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::os_action("カット", text_input::Cut, OsAction::Cut),
-            MenuItem::os_action("コピー", text_input::Copy, OsAction::Copy),
-            MenuItem::os_action("ペースト", text_input::Paste, OsAction::Paste),
-            MenuItem::os_action("すべてを選択", text_input::SelectAll, OsAction::SelectAll),
+            MenuItem::os_action("カット", input::Cut, OsAction::Cut),
+            MenuItem::os_action("コピー", input::Copy, OsAction::Copy),
+            MenuItem::os_action("ペースト", input::Paste, OsAction::Paste),
+            MenuItem::os_action("すべてを選択", input::SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
             MenuItem::action("検索", Find),
         ]),

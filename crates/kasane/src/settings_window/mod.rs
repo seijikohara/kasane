@@ -58,7 +58,7 @@ use crate::{
     theme::{self, ActiveTheme as _, BODY, TITLE, Theme},
     ui::{
         components::{button, caption, choice, index_for_key, once, setting_row, settings, switch},
-        text_input::{Redo, Undo},
+        text_field::{Redo, Undo},
     },
 };
 
@@ -70,6 +70,9 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// 第三者のライセンスのファイル名。`script/bundle` が、アプリのバンドルに入れる。
 const LICENSES: &str = "ThirdPartyLicenses.txt";
+
+/// GPUI Kit の部品が使う名前の言語。
+const LANGUAGE: &str = "ja";
 
 /// ウィンドウの大きさ。
 pub const WINDOW_SIZE: Size<Pixels> = size(px(780.), px(560.));
@@ -240,6 +243,7 @@ fn show_permission_request(main_thread: MainThreadMarker, cx: &App) {
 /// 入力メソッドのプロセスは、部品を使わないため、呼び出さない。
 pub fn init(theme: Theme, cx: &mut App) {
     gpui_kit::init(cx);
+    gpui_kit::component::set_locale(LANGUAGE);
     theme::init(theme, cx);
     actions::init(cx);
     cx.on_window_closed(|cx, _| {
@@ -323,7 +327,7 @@ impl SettingsWindow {
             preferences: Preferences::default(),
             romaji: cx.new(|cx| RomajiList::new(storage.clone(), window, cx)),
             words: cx.new(|cx| WordList::new(storage.clone(), window, cx)),
-            history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
+            history: cx.new(|cx| HistoryList::new(storage.clone(), window, cx)),
             storage,
             section,
             layout_source: Box::new(|_| vec![KeyboardLayout::default()]),
@@ -998,7 +1002,7 @@ impl Render for Page {
 
 /// 部品を、実際の画面と同じく GPUI Kit の土台に置いて開く。
 #[cfg(test)]
-fn open_view<V: Render>(
+pub(crate) fn open_view<V: Render>(
     cx: &mut gpui_kit::TestAppContext,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
 ) -> (Entity<V>, &'static mut gpui_kit::VisualTestContext) {

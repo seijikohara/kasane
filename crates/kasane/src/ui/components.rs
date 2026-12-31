@@ -1,8 +1,8 @@
 //! 複数の画面が使う、状態を持たない部品。
 
 use gpui_kit::{
-    App, BoxShadow, ClickEvent, Div, ElementId, Hsla, Keystroke, Pixels, Role, SharedString,
-    Stateful, StyleRefinement, Window,
+    App, ClickEvent, Div, ElementId, Keystroke, Pixels, Role, SharedString, Stateful,
+    StyleRefinement, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -24,9 +24,6 @@ use crate::{
 
 /// 小さいボタンの高さ。
 pub const CONTROL_HEIGHT: Pixels = px(24.);
-
-/// 操作の対象を示す線のうち、部品の外側に描く部分の太さ。
-const FOCUS_RING_WIDTH: Pixels = px(2.);
 
 /// 文字を表示するボタンを作る。
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
@@ -185,25 +182,6 @@ pub fn empty_message(icon: IconName, text: &'static str) -> Empty {
                     .child(gpui_kit::text!(text)),
             ),
     )
-}
-
-/// キーボードの操作の対象であることを、部品の外側に描く線で示す。部品の色に近い線でも、周りの
-/// 面との違いで見分けられる。`color` が `None` の場合は描かない。
-///
-/// GPUI は、影を部品の内側にも塗る。内側を隠すため、部品の背景を `background` で必ず塗る。背景を
-/// 持たない部品では、部品を置く面の色を渡す。
-#[must_use]
-pub fn focus_ring(
-    style: StyleRefinement,
-    color: Option<Hsla>,
-    background: Hsla,
-) -> StyleRefinement {
-    let Some(color) = color else {
-        return style;
-    };
-    let mut ring = BoxShadow::new(px(0.), px(0.), color);
-    ring.spread_radius = FOCUS_RING_WIDTH;
-    style.bg(background).border_color(color).shadow(vec![ring])
 }
 
 /// 並んだ項目の中で、キーが選ぶ項目の添字を返す。項目を選ばないキーでは `None` を返す。

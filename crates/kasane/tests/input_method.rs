@@ -610,14 +610,17 @@ async fn types_kana(cx: &AsyncApp, storage: &Storage) {
 async fn uses_added_romaji_rules(cx: &AsyncApp, storage: &Storage) {
     let mut field = Field::new(cx);
     storage
-        .change_romaji_rules(|rules| assert_eq!(rules.import("kz\tかん\n").added, 1))
+        .change_romaji_rules(|rules| rules.import("kz\tかん\n").added == 1)
         .unwrap();
     field.type_text("kzjiwo").await;
     field.wait(SETTLE_TIME).await;
     assert_eq!(field.marked(), "漢字を");
     field.commit();
     storage
-        .change_romaji_rules(|rules| rules.remove("kz"))
+        .change_romaji_rules(|rules| {
+            rules.remove("kz");
+            true
+        })
         .unwrap();
     field.type_text("kz").await;
     // 規則のない「k」は、記号の幅の設定に従う。

@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
     Render, Window, div, prelude::*, uniform_list,
 };
-use kasane_engine::romaji::{CustomRule, CustomRules, Import, RuleError};
+use kasane_engine::romaji::{CustomRule, CustomRules, Import, RuleError, UnusableLine};
 
 use super::{
     actions::Cancel,
@@ -34,6 +34,24 @@ struct Step {
     description: String,
     before: CustomRules,
     after: CustomRules,
+}
+
+/// 一覧の行の内容。
+#[derive(Clone, Debug)]
+enum Item {
+    /// 追加した割り当て。
+    Rule(CustomRule),
+    /// 保存したファイルの、使えない行。
+    Unusable(UnusableLine),
+}
+
+impl Item {
+    fn spelling(&self) -> String {
+        match self {
+            Self::Rule(rule) => rule.spelling().to_owned(),
+            Self::Unusable(line) => line.spelling(),
+        }
+    }
 }
 
 /// 追加した割り当ての一覧と、登録の入力欄。
@@ -126,21 +144,22 @@ impl RomajiList {
     }
 
     /// 割り当てを変更して保存し、変更の前の一覧を返す。保存できない場合は、エラーを表示する。
+    /// `change` が、変更しなかったことを表す `false` を返した場合は、ファイルを書き込まない。
     fn save(
         &mut self,
-        change: impl FnOnce(&mut CustomRules),
+        change: impl FnOnce(&mut CustomRules) -> bool,
         cx: &mut Context<Self>,
     ) -> Option<CustomRules> {
         let mut before = CustomRules::default();
         let result = self.storage.change_romaji_rules(|rules| {
             before.clone_from(rules);
-            change(rules);
+            change(rules)
         });
         match result {
             Ok(changed) => {
                 self.rules = changed.value;
                 self.notice = None;
-                self.list.limit(self.rules.rules().len());
+                self.list.limit(self.count());
                 cx.notify();
                 Some(before)
             }
@@ -178,10 +197,11 @@ impl RomajiList {
         let Some(step) = self.undo.pop() else {
             return;
         };
-        if self
-            .save(|rules| rules.clone_from(&step.before), cx)
-            .is_none()
-        {
+        let restore = |rules: &mut CustomRules| {
+            rules.clone_from(&step.before);
+            true
+        };
+        if self.save(restore, cx).is_none() {
             self.undo.push(step);
             return;
         }
@@ -199,10 +219,11 @@ impl RomajiList {
         let Some(step) = self.redo.pop() else {
             return;
         };
-        if self
-            .save(|rules| rules.clone_from(&step.after), cx)
-            .is_none()
-        {
+        let restore = |rules: &mut CustomRules| {
+            rules.clone_from(&step.after);
+            true
+        };
+        if self.save(restore, cx).is_none() {
             self.redo.push(step);
             return;
         }
@@ -235,6 +256,7 @@ impl RomajiList {
                 Some(original) => rules.replace(&original, rule),
                 None => rules.add(rule),
             };
+            result.is_ok()
         };
         let Some(before) = self.save(change, cx) else {
             return;
@@ -250,7 +272,8 @@ impl RomajiList {
 
     /// 割り当てを入力欄に読み込む。
     fn edit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rule) = self.rule(index).cloned() else {
+        // 使えない行は、入力欄の決まりに合わない内容を持つことがあるため、編集の対象にしない。
+        let Some(Item::Rule(rule)) = self.item(index) else {
             return;
         };
         self.list.select(Some(index));
@@ -280,24 +303,42 @@ impl RomajiList {
         self.clear_form_error(cx);
     }
 
-    /// 一覧の行の割り当てを返す。新しい割り当てを先に並べる。
-    fn rule(&self, index: usize) -> Option<&CustomRule> {
-        self.rules.rules().iter().rev().nth(index)
+    /// 一覧の行の内容を返す。使えない行を先頭に置き、続けて、新しい割り当てを先に並べる。
+    fn item(&self, index: usize) -> Option<Item> {
+        let unusable = self.rules.unusable();
+        if let Some(line) = unusable.get(index) {
+            return Some(Item::Unusable(line.clone()));
+        }
+        let mut rules = self.rules.rules().iter().rev();
+        Some(Item::Rule(rules.nth(index - unusable.len())?.clone()))
+    }
+
+    /// 一覧の行の数を返す。
+    fn count(&self) -> usize {
+        self.rules.unusable().len() + self.rules.rules().len()
     }
 
     fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(spelling) = self.rule(index).map(|rule| rule.spelling().to_owned()) else {
+        let Some(item) = self.item(index) else {
             return;
         };
-        let Some(before) = self.save(|rules| rules.remove(&spelling), cx) else {
+        let spelling = item.spelling();
+        let remove = |rules: &mut CustomRules| {
+            match &item {
+                Item::Rule(rule) => rules.remove(rule.spelling()),
+                Item::Unusable(line) => rules.remove_unusable(line.text()),
+            }
+            true
+        };
+        let Some(before) = self.save(remove, cx) else {
             return;
         };
         self.record(format!("「{spelling}」の削除"), before);
         self.report(Kind::Removal, format!("「{spelling}」を削除した。"), cx);
-        if self.editing.as_ref() == Some(&spelling) {
+        if matches!(item, Item::Rule(_)) && self.editing.as_ref() == Some(&spelling) {
             self.finish_editing(window, cx);
         }
-        let count = self.rules.rules().len();
+        let count = self.count();
         self.list
             .select(index.checked_sub(usize::from(index >= count)));
         self.list.focus_handle.focus(window, cx);
@@ -309,7 +350,11 @@ impl RomajiList {
             Err(text) => return self.report(Kind::Error, text, cx),
         };
         let mut import = Import::default();
-        let Some(before) = self.save(|rules| import = rules.import(&text), cx) else {
+        let add = |rules: &mut CustomRules| {
+            import = rules.import(&text);
+            import.added > 0
+        };
+        let Some(before) = self.save(add, cx) else {
             return;
         };
         if import.added > 0 {
@@ -324,7 +369,7 @@ impl RomajiList {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match self.list.handle_key(event, self.rules.rules().len()) {
+        match self.list.handle_key(event, self.count()) {
             Some(Command::Open(index)) => self.edit(index, window, cx),
             Some(Command::Remove(index)) => self.remove(index, window, cx),
             None => cx.notify(),
@@ -385,38 +430,45 @@ impl RomajiList {
     }
 
     fn row(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let Some(rule) = self.rule(index) else {
+        let Some(item) = self.item(index) else {
             return gpui::Empty.into_any_element();
         };
-        let note = rule
-            .default_kana()
-            .map_or_else(|| "既定: なし".to_owned(), |kana| format!("既定: {kana}"));
+        let spelling = item.spelling();
+        let (text, note) = match &item {
+            Item::Rule(rule) => (
+                rule.kana().to_owned(),
+                rule.default_kana()
+                    .map_or_else(|| "既定: なし".to_owned(), |kana| format!("既定: {kana}")),
+            ),
+            Item::Unusable(line) => (describe_unusable(line), "使えない".to_owned()),
+        };
         let row = Row {
             index,
-            count: self.rules.rules().len(),
-            leading: rule.spelling().to_owned().into(),
-            text: rule.kana().to_owned().into(),
+            count: self.count(),
+            leading: spelling.clone().into(),
+            text: text.into(),
             note: note.into(),
         };
         let buttons = |tint| {
-            vec![
+            let edit = matches!(item, Item::Rule(_)).then(|| {
                 Button::icon_only(
                     ("edit", index),
-                    format!("「{}」を編集", rule.spelling()),
+                    format!("「{spelling}」を編集"),
                     Icon::Pencil,
                 )
                 .in_list(tint)
                 .on_click(cx.listener(move |this, _, window, cx| this.edit(index, window, cx)))
-                .into_any_element(),
-                Button::icon_only(
-                    ("remove", index),
-                    format!("「{}」を削除", rule.spelling()),
-                    Icon::Trash,
-                )
-                .in_list(tint)
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
-                .into_any_element(),
-            ]
+                .into_any_element()
+            });
+            let remove = Button::icon_only(
+                ("remove", index),
+                format!("「{spelling}」を削除"),
+                Icon::Trash,
+            )
+            .in_list(tint)
+            .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
+            .into_any_element();
+            edit.into_iter().chain([remove]).collect()
         };
         row.render(&self.list, window, &theme::for_window(window, cx), buttons)
             .on_mouse_down(
@@ -441,7 +493,7 @@ impl Render for RomajiList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &*theme::for_window(window, cx);
         let this = cx.weak_entity();
-        let count = self.rules.rules().len();
+        let count = self.count();
         div()
             .flex()
             .flex_col()
@@ -495,6 +547,16 @@ impl Render for RomajiList {
                     }));
                 },
             ))
+    }
+}
+
+/// 使えない行のかなと、使えない理由を返す。
+fn describe_unusable(line: &UnusableLine) -> String {
+    let (kana, error) = (line.kana(), line.error());
+    if kana.is_empty() {
+        error.to_string()
+    } else {
+        format!("{kana}({error})")
     }
 }
 
@@ -630,6 +692,51 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(saved(&storage), "la\tら\n");
         list.read_with(cx, |list, _| assert_eq!(list.undo.len(), 1));
+    }
+
+    #[gpui::test]
+    fn lists_the_unusable_lines_of_the_file(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("romaji_rules.tsv");
+        let content = "# 注釈\nkax\tかっ\nla\tら\nx\n";
+        fs::write(&file, content).unwrap();
+        let storage = Storage::new(directory.path().to_owned());
+        cx.update(|cx| super::super::init(Theme::dark(), cx));
+        let (list, cx) = {
+            let storage = storage.clone();
+            cx.add_window_view(|window, cx| RomajiList::new(storage, window, cx))
+        };
+        list.read_with(cx, |list, _| {
+            assert_eq!(list.count(), 3);
+            let lines = list.rules.unusable().iter().map(describe_unusable);
+            assert_eq!(
+                lines.collect::<Vec<_>>(),
+                [
+                    "かっ(途中の「ka」が先に「か」になるため、入力できない)",
+                    "綴りとかなを、タブで区切る必要がある",
+                ]
+            );
+        });
+
+        // 登録できない場合は、ファイルを書き込まない。
+        add(&list, "kay", "かい", cx);
+        assert_ne!(form_error(&list, cx), "");
+        assert_eq!(fs::read_to_string(&file).unwrap(), content);
+
+        add(&list, "li", "り", cx);
+        assert_eq!(saved(&storage), "la\tら\nli\tり\nkax\tかっ\nx\n");
+        list.update_in(cx, |list, window, cx| {
+            // 使えない行は編集できない。
+            list.edit(0, window, cx);
+            assert_eq!(list.editing, None);
+            list.remove(0, window, cx);
+        });
+        assert_eq!(saved(&storage), "la\tら\nli\tり\nx\n");
+        list.update_in(cx, |list, window, cx| list.undo(window, cx));
+        assert_eq!(saved(&storage), "la\tら\nli\tり\nkax\tかっ\nx\n");
+        // 使えない行の後に、新しい割り当てを先に並べる。
+        list.update_in(cx, |list, window, cx| list.remove(2, window, cx));
+        assert_eq!(saved(&storage), "la\tら\nkax\tかっ\nx\n");
     }
 
     #[gpui::test]

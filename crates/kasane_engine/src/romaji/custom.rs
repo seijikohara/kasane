@@ -18,7 +18,7 @@
 //! # }
 //! ```
 
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use thiserror::Error;
 
@@ -219,13 +219,55 @@ pub struct Import {
     pub errors: Vec<LineError>,
 }
 
-/// 行の最初の列を、綴りの長さの上限まで返す。
-fn first_column(line: &str) -> String {
-    let column = line.split('\t').next().unwrap_or_default();
+/// 保存したファイルの、使えない行。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UnusableLine {
+    text: String,
+    error: RuleError,
+}
+
+impl UnusableLine {
+    /// 行の内容を返す。
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// 綴りの列を返す。長い場合は、先頭の部分だけを返す。
+    #[must_use]
+    pub fn spelling(&self) -> String {
+        column(&self.text, 0)
+    }
+
+    /// かなの列を返す。長い場合は、先頭の部分だけを返す。列がない場合は、空の文字列を返す。
+    #[must_use]
+    pub fn kana(&self) -> String {
+        column(&self.text, 1)
+    }
+
+    /// 使えない理由を返す。
+    #[must_use]
+    pub const fn error(&self) -> &RuleError {
+        &self.error
+    }
+}
+
+/// 行の `index` 番目の列を、綴りとかなの長さの上限まで返す。
+fn column(line: &str, index: usize) -> String {
+    let column = line.split('\t').nth(index).unwrap_or_default();
     match column.char_indices().nth(MAX_LENGTH) {
         Some((end, _)) => format!("{}…", &column[..end]),
         None => column.to_owned(),
     }
+}
+
+/// 空の行と注釈の行を除く、行の番号と内容を返す。番号は 0 から始まる。
+fn rule_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let is_comment = |line: &str| line.starts_with(COMMENT_MARK) && !line.contains('\t');
+    text.trim_start_matches('\u{FEFF}')
+        .lines()
+        .enumerate()
+        .filter(move |(_, line)| !line.trim().is_empty() && !is_comment(line))
 }
 
 /// 読み込める行の扱い。
@@ -241,9 +283,29 @@ enum Line {
 /// 追加した割り当ての一覧。
 ///
 /// 既定の割り当てより優先する。綴りの重なりがなく、どの綴りも、別の綴りの途中に一致しない。
+///
+/// 保存したファイルから読む場合は、使えない行を捨てずに、割り当てと別に保持する。書き込む時は、
+/// 割り当ての後に同じ内容で残す。割り当てを変えると、使えない行をもう一度調べる。
+///
+/// ```
+/// use kasane_engine::romaji::CustomRules;
+///
+/// # fn main() -> Result<(), std::convert::Infallible> {
+/// let mut rules: CustomRules = "la\tら\nla\tらあ\n".parse()?;
+/// assert_eq!(rules.unusable()[0].kana(), "らあ");
+/// assert_eq!(rules.to_string(), "la\tら\nla\tらあ\n");
+///
+/// // 矛盾する割り当てがなくなると、残した行を使う。
+/// rules.remove("la");
+/// assert_eq!(rules.rules()[0].kana(), "らあ");
+/// assert!(rules.unusable().is_empty());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CustomRules {
     rules: Vec<CustomRule>,
+    unusable: Vec<UnusableLine>,
 }
 
 impl CustomRules {
@@ -251,6 +313,12 @@ impl CustomRules {
     #[must_use]
     pub fn rules(&self) -> &[CustomRule] {
         &self.rules
+    }
+
+    /// 保存したファイルの、使えない行を返す。
+    #[must_use]
+    pub fn unusable(&self) -> &[UnusableLine] {
+        &self.unusable
     }
 
     /// 割り当てを追加する。
@@ -264,9 +332,30 @@ impl CustomRules {
     /// - 綴りの途中が、別の割り当てに一致する。
     /// - 別の割り当ての綴りの途中に一致する。
     pub fn add(&mut self, rule: CustomRule) -> Result<(), RuleError> {
+        self.insert(rule)?;
+        self.review_unusable();
+        Ok(())
+    }
+
+    /// 割り当てを追加する。使えない行は調べない。
+    fn insert(&mut self, rule: CustomRule) -> Result<(), RuleError> {
         self.check(&rule)?;
         self.rules.push(rule);
         Ok(())
+    }
+
+    /// 使えない行をもう一度調べる。使える行を割り当てに移し、残りの行の理由を更新する。
+    fn review_unusable(&mut self) {
+        for line in std::mem::take(&mut self.unusable) {
+            self.read_line(line.text);
+        }
+    }
+
+    /// 保存したファイルの行を読む。使えない行を残す。
+    fn read_line(&mut self, text: String) {
+        if let Err(error) = self.import_line(&text) {
+            self.unusable.push(UnusableLine { text, error });
+        }
     }
 
     /// 綴りが `spelling` である割り当てを、同じ位置で `rule` に置き換える。割り当てがない場合は
@@ -277,18 +366,25 @@ impl CustomRules {
     /// [`Self::add`] と同じ場合に、変更せずにエラーを返す。
     pub fn replace(&mut self, spelling: &str, rule: CustomRule) -> Result<(), RuleError> {
         let mut changed = self.clone();
-        changed.remove(spelling);
+        changed.rules.retain(|rule| rule.spelling != spelling);
         changed.check(&rule)?;
         match self.rules.iter_mut().find(|old| old.spelling == spelling) {
             Some(old) => *old = rule,
             None => self.rules.push(rule),
         }
+        self.review_unusable();
         Ok(())
     }
 
     /// 綴りが `spelling` である割り当てを削除する。
     pub fn remove(&mut self, spelling: &str) {
         self.rules.retain(|rule| rule.spelling != spelling);
+        self.review_unusable();
+    }
+
+    /// 内容が `text` である、使えない行を削除する。
+    pub fn remove_unusable(&mut self, text: &str) {
+        self.unusable.retain(|line| line.text != text);
     }
 
     /// 既定の割り当てに、追加した割り当てを加える。
@@ -325,22 +421,19 @@ impl CustomRules {
     /// ```
     pub fn import(&mut self, text: &str) -> Import {
         let mut import = Import::default();
-        for (index, line) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
-            let is_comment = line.starts_with(COMMENT_MARK) && !line.contains('\t');
-            if line.trim().is_empty() || is_comment {
-                continue;
-            }
+        for (index, line) in rule_lines(text) {
             match self.import_line(line) {
                 Ok(Line::Added) => import.added += 1,
                 Ok(Line::Registered) => import.registered += 1,
                 Ok(Line::Default) => import.defaults += 1,
                 Err(error) => import.errors.push(LineError {
                     line: index + 1,
-                    spelling: first_column(line),
+                    spelling: column(line, 0),
                     error,
                 }),
             }
         }
+        self.review_unusable();
         import
     }
 
@@ -359,7 +452,7 @@ impl CustomRules {
         if self.rules.contains(&rule) {
             return Ok(Line::Registered);
         }
-        self.add(rule).map(|()| Line::Added)
+        self.insert(rule).map(|()| Line::Added)
     }
 
     fn find(&self, spelling: &str) -> Option<&CustomRule> {
@@ -409,7 +502,23 @@ impl fmt::Display for CustomRules {
         for rule in &self.rules {
             writeln!(formatter, "{}\t{}", rule.spelling, rule.kana)?;
         }
+        for line in &self.unusable {
+            writeln!(formatter, "{}", line.text)?;
+        }
         Ok(())
+    }
+}
+
+impl FromStr for CustomRules {
+    type Err = std::convert::Infallible;
+
+    /// 保存したファイルの内容を読む。使えない行を残し、空の行と注釈の行を無視する。
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut rules = Self::default();
+        for (_, line) in rule_lines(text) {
+            rules.read_line(line.to_owned());
+        }
+        Ok(rules)
     }
 }
 
@@ -527,6 +636,48 @@ mod tests {
         assert_eq!(rules.rules()[0], rule("la", "らあ"));
         rules.remove("la");
         assert_eq!(rules.rules(), [rule("li", "り")]);
+    }
+
+    #[test]
+    fn keeps_the_unusable_lines_of_a_saved_file() {
+        let text = "kax\tかっ\tk\nla\tら\nla\tらあ\n\tり\nx\n";
+        let mut rules: CustomRules = text.parse().unwrap();
+        assert_eq!(rules.rules(), [rule("la", "ら")]);
+        let lines = |rules: &CustomRules| -> Vec<(String, String, String)> {
+            let lines = rules.unusable().iter();
+            lines
+                .map(|line| (line.spelling(), line.kana(), line.error().to_string()))
+                .collect()
+        };
+        let line = |spelling: &str, kana: &str, error: &str| {
+            (spelling.to_owned(), kana.to_owned(), error.to_owned())
+        };
+        let missing_column = "綴りとかなを、タブで区切る必要がある";
+        let next_input = "3 列目の、変換の後に残す綴り「k」に対応しない";
+        assert_eq!(
+            lines(&rules),
+            [
+                line("kax", "かっ", next_input),
+                line("la", "らあ", "同じ綴りを「ら」に割り当て済みである"),
+                line("", "り", "綴りを入力する必要がある"),
+                line("x", "", missing_column),
+            ]
+        );
+        // 使えない行は、書き込んだ後も同じ内容で残る。
+        rules.add(rule("li", "り")).unwrap();
+        let saved = "la\tら\nli\tり\nkax\tかっ\tk\nla\tらあ\n\tり\nx\n";
+        assert_eq!(rules.to_string(), saved);
+        assert_eq!(saved.parse(), Ok(rules.clone()));
+
+        rules.remove_unusable("\tり");
+        // 割り当ての置き換えは、使えない行の影響を受けない。
+        rules.replace("la", rule("la", "らー")).unwrap();
+        assert_eq!(lines(&rules)[1].2, "同じ綴りを「らー」に割り当て済みである");
+        // 矛盾する割り当てがなくなると、残した行を使う。
+        rules.remove("la");
+        assert_eq!(rules.rules(), [rule("li", "り"), rule("la", "らあ")]);
+        assert_eq!(rules.to_string(), "li\tり\nla\tらあ\nkax\tかっ\tk\nx\n");
+        assert_eq!(rules.to_string().parse(), Ok(rules));
     }
 
     #[test]

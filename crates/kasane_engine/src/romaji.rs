@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-pub use self::custom::{CustomRule, CustomRules, Import, LineError, RuleError};
+pub use self::custom::{CustomRule, CustomRules, Import, LineError, RuleError, UnusableLine};
 
 /// 母音の順序。[`ROWS`] のかなは、この順序で並ぶ。
 const VOWELS: [&str; 5] = ["a", "i", "u", "e", "o"];

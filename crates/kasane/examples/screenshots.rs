@@ -210,9 +210,7 @@ fn main() -> Result<()> {
         .map(|(reading, surface, class)| UserWord::new(reading, surface, class))
         .collect::<Result<Vec<_>, _>>()?;
     storage.change_user_dictionary(|dictionary| *dictionary = UserDictionary::from_iter(words))?;
-    storage.change_romaji_rules(|rules| {
-        rules.import(ROMAJI_RULES);
-    })?;
+    storage.change_romaji_rules(|rules| rules.import(ROMAJI_RULES).added > 0)?;
     let lines: Vec<String> = (0_u64..)
         .zip(HISTORY)
         .map(|(last_used, (reading, surface, count))| {

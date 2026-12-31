@@ -127,11 +127,15 @@ fn parse_preferences(text: &str) -> Option<Preferences> {
     Some(preferences)
 }
 
-/// ローマ字の追加の割り当てを読む。使えない行を無視する。
+/// ローマ字の追加の割り当てを読む。使えない行は、割り当てと別に保持する。
 fn parse_romaji_rules(text: &str) -> CustomRules {
-    let mut rules = CustomRules::default();
-    for error in rules.import(text).errors {
-        log::warn!("ローマ字の割り当てを読めない: {error}");
+    let Ok(rules) = text.parse::<CustomRules>();
+    for line in rules.unusable() {
+        log::warn!(
+            "ローマ字の割り当て「{}」を使えない: {}",
+            line.spelling(),
+            line.error()
+        );
     }
     rules
 }
@@ -143,6 +147,14 @@ pub struct Changed<T> {
     pub value: T,
     /// ファイルを書き込んだ時刻。
     pub modified: Option<SystemTime>,
+}
+
+/// 必ず書き込む変更を作る。
+fn always<T>(change: impl FnOnce(&mut T)) -> impl FnOnce(&mut T) -> bool {
+    |value| {
+        change(value);
+        true
+    }
 }
 
 /// データの保存場所。
@@ -198,7 +210,7 @@ impl Storage {
             Document::Preferences,
             parse_preferences,
             |preferences| Ok(serde_json::to_string_pretty(preferences)?),
-            change,
+            always(change),
         )
     }
 
@@ -211,14 +223,15 @@ impl Storage {
         Ok(parse_romaji_rules(&self.read(Document::RomajiRules)?))
     }
 
-    /// ローマ字の追加の割り当てを変更する。
+    /// ローマ字の追加の割り当てを変更する。`change` が、変更しなかったことを表す `false` を返した
+    /// 場合は、ファイルを書き込まない。
     ///
     /// # Errors
     ///
     /// ファイルを読み書きできない場合にエラーを返す。変更は保存されない。
     pub fn change_romaji_rules(
         &self,
-        change: impl FnOnce(&mut CustomRules),
+        change: impl FnOnce(&mut CustomRules) -> bool,
     ) -> io::Result<Changed<CustomRules>> {
         self.change(
             Document::RomajiRules,
@@ -251,7 +264,7 @@ impl Storage {
             Document::UserDictionary,
             |text| text.parse().ok(),
             |dictionary| Ok(dictionary.to_string()),
-            change,
+            always(change),
         )
     }
 
@@ -277,7 +290,7 @@ impl Storage {
             Document::History,
             |text| Some(History::from_json_lines(text)),
             |history| Ok(history.to_json_lines()),
-            change,
+            always(change),
         )
     }
 
@@ -306,7 +319,8 @@ impl Storage {
         self.file(Document::ModelError).exists()
     }
 
-    /// ファイルを読み直して変更し、書き込む。別のプロセスの変更を待つ。
+    /// ファイルを読み直して変更し、書き込む。別のプロセスの変更を待つ。`change` が `false` を返した
+    /// 場合は、書き込まない。
     ///
     /// 壊れたファイルは、読み取れた部分だけを引き継ぎ、元の内容を別のファイルに残す。
     fn change<T: Default>(
@@ -314,13 +328,21 @@ impl Storage {
         document: Document,
         parse: impl FnOnce(&str) -> Option<T>,
         format: impl FnOnce(&T) -> io::Result<String>,
-        change: impl FnOnce(&mut T),
+        change: impl FnOnce(&mut T) -> bool,
     ) -> io::Result<Changed<T>> {
         let _lock = self.lock()?;
         let bytes = self.read_bytes(document)?;
         let text = String::from_utf8_lossy(&bytes);
         let parsed = parse(&text);
-        if parsed.is_none() || matches!(text, Cow::Owned(_)) {
+        let is_damaged = parsed.is_none() || matches!(text, Cow::Owned(_));
+        let mut value = parsed.unwrap_or_default();
+        if !change(&mut value) {
+            return Ok(Changed {
+                value,
+                modified: self.modified(document),
+            });
+        }
+        if is_damaged {
             let file = self.file(document);
             let backup = self
                 .directory
@@ -328,8 +350,6 @@ impl Storage {
             fs::copy(&file, &backup)?;
             log::warn!("壊れたファイルを {} に残した", backup.display());
         }
-        let mut value = parsed.unwrap_or_default();
-        change(&mut value);
         self.write(document, &format(&value)?)?;
         Ok(Changed {
             value,
@@ -430,7 +450,7 @@ mod tests {
         assert_eq!(storage.preferences().unwrap(), changed.value);
 
         let changed = storage
-            .change_romaji_rules(|rules| assert_eq!(rules.import("la\tら\n").added, 1))
+            .change_romaji_rules(|rules| rules.import("la\tら\n").added == 1)
             .unwrap();
         assert_eq!(storage.romaji_rules().unwrap(), changed.value);
         assert_eq!(changed.value.rules().len(), 1);
@@ -499,6 +519,35 @@ mod tests {
         assert!(storage.preferences().is_err());
         storage.change_preferences(|_| {}).unwrap();
         assert_eq!(storage.preferences().unwrap(), Preferences::default());
+    }
+
+    #[test]
+    fn keeps_the_unusable_lines_of_the_romaji_rules() {
+        let (_directory, storage) = storage();
+        write(
+            &storage,
+            Document::RomajiRules,
+            "kax\tかっ\nla\tら\n".as_bytes(),
+        );
+        assert_eq!(storage.romaji_rules().unwrap().rules().len(), 1);
+        storage
+            .change_romaji_rules(|rules| rules.import("li\tり\n").added == 1)
+            .unwrap();
+        let saved = fs::read_to_string(storage.file(Document::RomajiRules)).unwrap();
+        assert_eq!(saved, "la\tら\nli\tり\nkax\tかっ\n");
+    }
+
+    #[test]
+    fn does_not_write_a_rejected_change_of_the_romaji_rules() {
+        let (_directory, storage) = storage();
+        let content = b"# \xFF\r\nla\t\xE3\x82\x89\r\n";
+        write(&storage, Document::RomajiRules, content);
+        let changed = storage.change_romaji_rules(|_| false).unwrap();
+        assert_eq!(changed.value, storage.romaji_rules().unwrap());
+        assert_eq!(changed.modified, storage.modified(Document::RomajiRules));
+        let saved = fs::read(storage.file(Document::RomajiRules)).unwrap();
+        assert_eq!(saved, content);
+        assert!(!storage.directory.join("romaji_rules.tsv.bak").exists());
     }
 
     #[test]

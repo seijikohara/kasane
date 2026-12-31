@@ -30,6 +30,21 @@ pub(super) enum Input {
     Other,
 }
 
+impl Input {
+    /// 文字を入力するキーかどうかを返す。空白のキーは、変換にも使うため含めない。
+    pub(super) const fn types_a_character(self) -> bool {
+        matches!(
+            self,
+            Self::Key(KeyEvent {
+                key: Key::Character(_),
+                control: false,
+                command: false,
+                ..
+            })
+        )
+    }
+}
+
 /// キー入力の内容。
 #[derive(Clone, Copy, Debug)]
 struct RawKey<'a> {
@@ -231,6 +246,21 @@ mod tests {
                     .with_shift()
             )
         );
+    }
+
+    #[test]
+    fn finds_the_keys_that_type_a_character() {
+        let with = |flags, raw| RawKey { flags, ..raw };
+        assert!(translate(raw(0x00, "a")).types_a_character());
+        let shifted = with(NSEventModifierFlags::Shift, raw(0x00, "A"));
+        assert!(translate(shifted).types_a_character());
+        for flags in [NSEventModifierFlags::Control, NSEventModifierFlags::Command] {
+            assert!(!translate(with(flags, raw(0x00, "a"))).types_a_character());
+        }
+        // return、tab、space、delete、esc、左の矢印、英数、かな。
+        for code in [0x24, 0x30, 0x31, 0x33, 0x35, 0x7B, EISU, KANA] {
+            assert!(!translate(raw(code, " ")).types_a_character(), "{code:#X}");
+        }
     }
 
     #[test]

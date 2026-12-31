@@ -123,17 +123,28 @@ impl Client {
         (text.encode_utf16().count() == range.length).then_some((text, range))
     }
 
-    /// 未確定の文字列を `text` に変えた後も、置き換えるはずの `range` に `text` が残っているか
-    /// どうかを返す。範囲の置き換えに対応しない入力先は、`text` を別の位置に加える。
-    pub(super) fn has_kept(&self, range: NSRange, text: &str) -> bool {
+    /// `range` にある `text` を `view` の表示で置き換えるように依頼した後も、`text` が残っているか
+    /// どうかを返す。範囲の置き換えに対応しない入力先は、`view` の表示を別の位置に加える。
+    ///
+    /// 残っていることを確かめられない場合は `false` を返す。呼び出し元は、残っている場合に未確定の
+    /// 文字列を空にする。置き換えに成功した入力先で空にすると、`text` が消えるためである。未確定の
+    /// 文字列の範囲を返さない入力先も、置き換えたと判断する。文字列が二重に入る方が、消えるより害が
+    /// 少ない。
+    pub(super) fn has_kept(&self, range: NSRange, text: &str, view: &View) -> bool {
         let marked = self
             .marked_range()
             .filter(|marked| marked.location != ANYWHERE.location);
         marked.is_some_and(|marked| {
             let is_apart = marked.location >= range.location + range.length
                 || marked.location + marked.length <= range.location;
-            let contains = |range| self.text_in(range).is_some_and(|found| found == text);
-            is_apart && contains(marked) && contains(range)
+            // 更新を遅れて反映する入力先は、反映するまで、以前の未確定の範囲と選択範囲を返す。
+            // 以前の範囲に同じ文字列があることもあるため、挿入位置で反映を確かめる。
+            let cursor = NSRange::new(marked.location + view.cursor, 0);
+            let contains = |range, text: &str| self.text_in(range).is_some_and(|it| it == text);
+            is_apart
+                && self.selection() == Some(cursor)
+                && contains(marked, &view.text())
+                && contains(range, text)
         })
     }
 

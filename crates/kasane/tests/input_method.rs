@@ -49,7 +49,15 @@ struct TextField {
     selected: Cell<usize>,
     /// 範囲の置き換えに対応しない入力欄かどうか。
     keeps_selection: Cell<bool>,
+    /// 更新を遅らせて反映する入力欄かどうか。
+    is_delayed: Cell<bool>,
+    /// 反映していない更新。
+    updates: RefCell<Vec<Update>>,
+    /// 更新を反映するまで返す、以前の未確定の文字列の範囲。
+    old_marked_range: Cell<Option<NSRange>>,
     marked: RefCell<String>,
+    /// 未確定の文字列の中での挿入位置(UTF-16)。
+    cursor: Cell<usize>,
     /// 未確定の文字列の、文節ごとの下線の太さ。
     underlines: RefCell<Vec<(String, isize)>>,
     mode: RefCell<String>,
@@ -57,6 +65,19 @@ struct TextField {
     layout: RefCell<String>,
     /// 縦書きの入力欄かどうか。
     is_vertical: Cell<bool>,
+}
+
+/// 入力メソッドが依頼した更新。
+enum Update {
+    /// 文字列の確定。
+    Insert { text: String, range: NSRange },
+    /// 未確定の文字列の表示。
+    Mark {
+        text: String,
+        underlines: Vec<(String, isize)>,
+        cursor: usize,
+        range: NSRange,
+    },
 }
 
 define_class!(
@@ -69,26 +90,36 @@ define_class!(
     impl Client {
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, text: &NSString, range: NSRange) {
-            self.remove(range);
-            self.ivars().marked.borrow_mut().clear();
-            self.ivars().text.borrow_mut().push_str(&text.to_string());
+            self.request(Update::Insert {
+                text: text.to_string(),
+                range,
+            });
         }
 
         #[unsafe(method(setMarkedText:selectionRange:replacementRange:))]
-        fn set_marked_text(&self, text: &NSAttributedString, _cursor: NSRange, range: NSRange) {
-            self.remove(range);
-            *self.ivars().marked.borrow_mut() = text.string().to_string();
-            *self.ivars().underlines.borrow_mut() = underlines(text);
+        fn set_marked_text(&self, text: &NSAttributedString, cursor: NSRange, range: NSRange) {
+            self.request(Update::Mark {
+                text: text.string().to_string(),
+                underlines: underlines(text),
+                cursor: cursor.location,
+                range,
+            });
         }
 
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
+            if !self.ivars().marked.borrow().is_empty() {
+                return NSRange::new(self.length() + self.ivars().cursor.get(), 0);
+            }
             let selected = self.ivars().selected.get();
             NSRange::new(self.length() - selected, selected)
         }
 
         #[unsafe(method(markedRange))]
         fn marked_range(&self) -> NSRange {
+            if let Some(range) = self.ivars().old_marked_range.get() {
+                return range;
+            }
             let length = self.ivars().marked.borrow().encode_utf16().count();
             if length == 0 {
                 NSRange::new(NSNotFound.cast_unsigned(), 0)
@@ -144,6 +175,40 @@ impl Client {
         let this = Self::alloc().set_ivars(TextField::default());
         // SAFETY: `NSObject` の指定初期化子である。
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// 更新を受け取る。遅らせる入力欄では、[`Self::deliver`] まで反映しない。
+    fn request(&self, update: Update) {
+        self.ivars().updates.borrow_mut().push(update);
+        if !self.ivars().is_delayed.get() {
+            self.deliver();
+        }
+    }
+
+    /// 受け取った更新を反映する。
+    fn deliver(&self) {
+        let field = self.ivars();
+        field.old_marked_range.take();
+        for update in field.updates.take() {
+            match update {
+                Update::Insert { text, range } => {
+                    self.remove(range);
+                    field.marked.borrow_mut().clear();
+                    field.text.borrow_mut().push_str(&text);
+                }
+                Update::Mark {
+                    text,
+                    underlines,
+                    cursor,
+                    range,
+                } => {
+                    self.remove(range);
+                    field.marked.replace(text);
+                    field.underlines.replace(underlines);
+                    field.cursor.set(cursor);
+                }
+            }
+        }
     }
 
     /// 確定した文字列の、末尾の範囲を取り除く。範囲がない場合は、選択した範囲を取り除く。
@@ -528,12 +593,50 @@ async fn keeps_a_selected_text_without_a_reading(cx: &AsyncApp) {
         );
         assert_eq!(field.state(), (format!("昨日の{selected}"), String::new()));
     }
-    // 選択を置き換えない入力欄では、変換を始めない。
-    field.select("昨日の", "記者");
+}
+
+/// 選択を置き換えない入力欄では、次のキーで変換をやめ、選択した文字列を残す。
+async fn stops_converting_a_text_that_the_field_keeps(cx: &AsyncApp) {
+    const SHIFT_CONTROL: NSEventModifierFlags =
+        NSEventModifierFlags(NSEventModifierFlags::Control.0 | NSEventModifierFlags::Shift.0);
+    let mut field = Field::new(cx);
     field.client.ivars().keeps_selection.set(true);
-    assert!(!field.press(R, "R", shift_control).await);
-    assert_eq!(field.state(), ("昨日の記者".to_owned(), String::new()));
-    assert!(panel().is_none());
+    // 文字を入力しないキーは、文字列を消さないように、入力先に渡さない。
+    for (key, text, marked) in [(ESCAPE, "", ""), (BACKSPACE, "", ""), (0, "a", "あ")] {
+        field.select("昨日の", "記者");
+        assert!(field.press(R, "R", SHIFT_CONTROL).await);
+        assert_eq!(field.state(), ("昨日の記者".to_owned(), "記者".to_owned()));
+        assert!(field.press(key, text, NSEventModifierFlags::empty()).await);
+        assert_eq!(field.state(), ("昨日の記者".to_owned(), marked.to_owned()));
+        assert!(panel().is_none(), "変換をやめた後の候補ウィンドウ");
+    }
+    field.commit();
+    assert!(!field.press_key(BACKSPACE).await, "次のキーは入力先に渡す");
+}
+
+/// 更新を遅れて反映する入力欄でも、選択した文字列を失わない。
+///
+/// 更新を反映するまで、入力欄は以前の未確定の範囲を返す。範囲には、選択と同じ文字列がある。
+async fn keeps_a_selected_text_of_a_delayed_field(cx: &AsyncApp) {
+    const SHIFT_CONTROL: NSEventModifierFlags =
+        NSEventModifierFlags(NSEventModifierFlags::Control.0 | NSEventModifierFlags::Shift.0);
+    const TEXT: &str = "記者は昨日の記者";
+    for is_delivered in [true, false] {
+        let mut field = Field::new(cx);
+        field.select("記者は昨日の", "記者");
+        field.client.ivars().is_delayed.set(true);
+        let old_range = NSRange::new(0, "記者".encode_utf16().count());
+        field.client.ivars().old_marked_range.set(Some(old_range));
+        assert!(field.press(R, "R", SHIFT_CONTROL).await);
+        if is_delivered {
+            field.client.deliver();
+            let expected = ("記者は昨日の".to_owned(), "記者".to_owned());
+            assert_eq!(field.state(), expected);
+        }
+        assert!(field.press_key(ESCAPE).await);
+        field.client.deliver();
+        assert_eq!(field.state(), (TEXT.to_owned(), String::new()));
+    }
 }
 
 /// 入力中と、確定した文字列を読みに戻した後に、文字種を変える。
@@ -718,6 +821,8 @@ fn main() {
             reverts_a_committed_text(cx).await;
             converts_a_selected_text_again(cx).await;
             keeps_a_selected_text_without_a_reading(cx).await;
+            keeps_a_selected_text_of_a_delayed_field(cx).await;
+            stops_converting_a_text_that_the_field_keeps(cx).await;
             changes_the_character_form(cx).await;
             types_kana(cx, &preferences).await;
             uses_added_romaji_rules(cx, &preferences).await;

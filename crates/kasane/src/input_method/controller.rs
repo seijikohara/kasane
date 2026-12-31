@@ -15,7 +15,7 @@ use objc2::{
     rc::{Allocated, Retained, Weak},
     runtime::AnyObject,
 };
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSMenu};
+use objc2_app_kit::{NSBeep, NSEvent, NSEventMask, NSEventType, NSMenu};
 use objc2_foundation::{NSRange, NSString};
 use objc2_input_method_kit::{IMKInputController, IMKServer};
 
@@ -39,6 +39,15 @@ thread_local! {
     static ACTIVE: RefCell<Option<Weak<Controller>>> = const { RefCell::new(None) };
 }
 
+/// 選択した文字列を置き換えたかどうかを確かめていない、変換し直し。
+#[derive(Debug)]
+struct Reconversion {
+    /// 選択していた範囲。
+    range: NSRange,
+    /// 選択していた文字列。
+    text: String,
+}
+
 /// コントローラの内部の状態。
 #[derive(Default)]
 pub(super) struct Ivars {
@@ -52,6 +61,9 @@ pub(super) struct Ivars {
     is_marked: Cell<bool>,
     /// 直前にかなキーを押した時刻(秒)。ほかのキーを押すと消える。
     last_kana_press: Cell<Option<f64>>,
+    /// 確かめていない変換し直し。次のキー入力で確かめる。確定、取り消し、入力先の切り替えで
+    /// 消える。
+    unconfirmed: RefCell<Option<Reconversion>>,
 }
 
 define_class!(
@@ -218,6 +230,7 @@ impl Controller {
         ACTIVE.set(Some(Weak::from_retained(&self.retain())));
         let client = client.map(|client| Client::new(client.retain()));
         self.ivars().client.replace(client.clone());
+        self.ivars().unconfirmed.take();
         let Some(server) = Server::get() else { return };
         server.host.refresh();
         // `activateServer:` の中で入力先を同期的に呼び出すと、入力先の処理を止める。
@@ -241,6 +254,7 @@ impl Controller {
     /// 何もしない。
     fn resign_active(&self) {
         self.ivars().client.take();
+        self.ivars().unconfirmed.take();
         if self.is_active() {
             ACTIVE.set(None);
             if let Some(server) = Server::get() {
@@ -259,6 +273,7 @@ impl Controller {
 
     /// 未確定の文字列を確定する。
     fn commit(&self, client: Option<&AnyObject>) {
+        self.ivars().unconfirmed.take();
         let (Some(server), Some((_, session))) = (Server::get(), self.ivars().session.get()) else {
             return;
         };
@@ -280,6 +295,10 @@ impl Controller {
         };
         let ivars = self.ivars();
         let last_kana_press = ivars.last_kana_press.take();
+        if self.stop_failed_reconversion(&server, client) && !input.types_a_character() {
+            // 入力先に渡すと、残っている文字列を消すことがある。
+            return true;
+        }
         match input {
             Input::Eisu => {
                 self.commit(Some(client.object()));
@@ -393,12 +412,29 @@ impl Controller {
             return false;
         }
         let view = session.borrow().view();
+        // 入力先は、置き換えを遅れて反映することがある。次のキー入力で、結果を確かめる。
+        self.ivars()
+            .unconfirmed
+            .replace(Some(Reconversion { range, text }));
         self.display(server, client, &view, range);
-        if client.has_kept(range, &text) {
-            session.borrow_mut().reset();
-            self.display(server, client, &View::default(), ANYWHERE);
+        true
+    }
+
+    /// 入力先が選択した文字列を残したまま、未確定の文字列を別の位置に加えていた場合に、変換を
+    /// やめて `true` を返す。警告音で、変換できないことを知らせる。
+    fn stop_failed_reconversion(&self, server: &Server, client: &Client) -> bool {
+        let Some(Reconversion { range, text }) = self.ivars().unconfirmed.take() else {
+            return false;
+        };
+        // 入力先を呼び出している間は、変換の状態を借用しない。
+        let session = self.session(server);
+        let view = session.borrow().view();
+        if !self.is_active() || !client.has_kept(range, &text, &view) {
             return false;
         }
+        session.borrow_mut().reset();
+        self.display(server, client, &View::default(), ANYWHERE);
+        NSBeep();
         true
     }
 
@@ -417,6 +453,7 @@ impl Controller {
     fn apply(&self, server: &Rc<Server>, client: &Client, committed: &str) {
         let ivars = self.ivars();
         if !committed.is_empty() {
+            ivars.unconfirmed.take();
             ivars.is_marked.set(false);
             client.insert(committed, ANYWHERE);
             if input_source::is_secure_input(self.mtm()) {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     dictionary::{Dictionary, PosId, SpecialPos, builder::DictionaryBuilder},
+    romaji::CustomRules,
     user_dictionary::{UserDictionary, UserWord, WordClass},
 };
 
@@ -66,6 +67,26 @@ fn press<B: Backend>(session: &mut Session<B>, key: Key) -> String {
     outcome.committed
 }
 
+/// かな入力の状態を作る。
+fn kana_session(settings: Settings) -> Session<DictionaryOnly> {
+    session_with(Settings {
+        input_style: InputStyle::Kana,
+        ..settings
+    })
+}
+
+/// かなのキーを順に押し、途中で確定した文字列を返す。キーが英字の配列で表す文字は、すべて「x」に
+/// する。
+fn type_kana<B: Backend>(session: &mut Session<B>, kana: &str) -> String {
+    kana.chars()
+        .map(|kana| {
+            let outcome = session.handle(KeyEvent::new(Key::Character('x')).with_kana(kana));
+            assert!(outcome.is_handled, "{kana}");
+            outcome.committed
+        })
+        .collect()
+}
+
 fn clauses<B: Backend>(session: &Session<B>) -> Vec<(String, bool)> {
     session
         .view()
@@ -95,6 +116,107 @@ fn converts_while_typing() {
     assert_eq!(press(&mut session, Key::Enter), "今日は晴れ");
     assert!(session.is_idle());
     assert_eq!(session.view(), View::default());
+}
+
+#[test]
+fn converts_kana_keys_while_typing() {
+    let mut session = kana_session(Settings {
+        suggestions: false,
+        ..Settings::default()
+    });
+    // 小書きの文字と濁点は、直前までの読みに続けて変換する。
+    type_kana(&mut session, "きょうはかんし");
+    assert_ne!(session.view().text(), "今日は漢字");
+    type_kana(&mut session, "゛");
+    assert_eq!(session.view().text(), "今日は漢字");
+    assert_eq!(press(&mut session, Key::Enter), "今日は漢字");
+
+    // かなの割り当てがないキーと、大文字のキーは、英字入力を始めない。
+    let event = KeyEvent::new(Key::Character('T')).with_kana('か');
+    let _ = session.handle(event.with_shift());
+    press(&mut session, Key::Character('1'));
+    type_kana(&mut session, ",");
+    assert_eq!(session.view().text(), "か1、");
+}
+
+#[test]
+fn ignores_the_kana_of_a_key_in_romaji_input() {
+    let mut session = session();
+    for (key, kana) in "kyou".chars().zip("のんらな".chars()) {
+        let _ = session.handle(KeyEvent::new(Key::Character(key)).with_kana(kana));
+    }
+    assert_eq!(session.view().text(), "今日");
+}
+
+#[test]
+fn converts_with_added_romaji_rules() {
+    let mut rules = CustomRules::default();
+    let import = rules.import("kz\tかん\nq'\tょう\nla\tら\n");
+    assert!(import.errors.is_empty(), "{:?}", import.errors);
+    let mut session = session();
+    session.set_table(rules.table());
+    type_text(&mut session, "kiq'hakzji");
+    assert_eq!(session.view().text(), "今日は漢字");
+    assert_eq!(press(&mut session, Key::Enter), "今日は漢字");
+    // 確定の後と、確定した文字列を戻した後も使う。
+    type_text(&mut session, "kzji");
+    assert_eq!(press(&mut session, Key::Enter), "漢字");
+    assert!(session.revert(Reversion::Reading));
+    type_text(&mut session, "la");
+    assert_eq!(session.view().text(), "かんじら");
+
+    // 入力の途中で割り当てを変えると、次の入力から使う。
+    session.set_table(Table::default());
+    type_text(&mut session, "la");
+    assert_eq!(session.view().text(), "かんじらら");
+    press(&mut session, Key::Enter);
+    type_text(&mut session, "la");
+    assert_eq!(session.view().text(), "ぁ");
+}
+
+#[test]
+fn chooses_a_candidate_with_a_digit_in_kana_input() {
+    let mut session = kana_session(Settings::default());
+    type_kana(&mut session, "かんし゛");
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Space);
+    assert_eq!(candidates(&session).unwrap().0[1], "感じ");
+    // 一覧を表示している間は、数字のキーを番号として扱う。
+    let two = KeyEvent::new(Key::Character('2')).with_kana('ふ');
+    assert_eq!(session.handle(two).committed, "感じ");
+    let _ = session.handle(two);
+    assert_eq!(session.view().text(), "ふ");
+}
+
+#[test]
+fn suggests_and_learns_in_kana_input() {
+    let mut session = kana_session(Settings::default());
+    type_kana(&mut session, "かんし゛");
+    press(&mut session, Key::Space);
+    press(&mut session, Key::Space);
+    assert_eq!(press(&mut session, Key::Enter), "感じ");
+
+    // 学習した変換を、予測とライブ変換で優先する。
+    type_kana(&mut session, "かん");
+    let Some(Panel::Suggestions { items, .. }) = session.view().panel else {
+        panic!("予測がない");
+    };
+    assert_eq!(items[0].surface, "感じ");
+    type_kana(&mut session, "し゛");
+    assert_eq!(session.view().text(), "感じ");
+    press(&mut session, Key::Backspace);
+    press(&mut session, Key::Tab);
+    assert_eq!(press(&mut session, Key::Enter), "感じ");
+}
+
+#[test]
+fn changes_kana_input_to_the_letters_of_the_keys() {
+    let mut session = kana_session(Settings::default());
+    for (key, kana) in "tyd[".chars().zip("かんし゛".chars()) {
+        let _ = session.handle(KeyEvent::new(Key::Character(key)).with_kana(kana));
+    }
+    press(&mut session, Key::Function(10));
+    assert_eq!(session.view().text(), "tyd[");
 }
 
 #[test]
@@ -173,6 +295,42 @@ fn chooses_with_a_digit_and_advances() {
     // 次の文節の一覧を開いたままにするため、番号だけで続けて選べる。
     assert_eq!(candidates(&session).unwrap().1, 0);
     assert_eq!(press(&mut session, Key::Character('2')), "京は腫れ");
+}
+
+/// 「ABC – AZERTY」のように、Shift キーを押しながら数字を入力する配列がある。
+#[test]
+fn chooses_with_a_digit_that_needs_the_shift_key() {
+    let mut session = session();
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    let digit = KeyEvent::new(Key::Character('2')).with_shift();
+    assert_eq!(session.handle(digit).committed, "感じ");
+}
+
+#[test]
+fn follows_the_direction_of_a_vertical_text() {
+    let mut session = session();
+    let press = |session: &mut Session<DictionaryOnly>, event: KeyEvent| {
+        assert!(session.handle(event.for_vertical_text()).is_handled);
+    };
+    type_text(&mut session, "kyouhahare");
+    press(&mut session, KeyEvent::new(Key::Space));
+    press(&mut session, KeyEvent::new(Key::Down));
+    assert_eq!(clauses(&session)[1], ("晴れ".to_owned(), true));
+    press(&mut session, KeyEvent::new(Key::Left));
+    assert_eq!(clauses(&session)[1], ("腫れ".to_owned(), true));
+    press(&mut session, KeyEvent::new(Key::Right));
+    assert_eq!(clauses(&session)[1], ("晴れ".to_owned(), true));
+    press(&mut session, KeyEvent::new(Key::Up));
+    assert_eq!(clauses(&session)[0], ("今日は".to_owned(), true));
+    // Shift キーを加えると、文節の区切りを変える。
+    press(&mut session, KeyEvent::new(Key::Up).with_shift());
+    assert_eq!(clauses(&session)[0].0, "今日");
+    press(&mut session, KeyEvent::new(Key::Down).with_shift());
+    assert_eq!(clauses(&session)[0].0, "今日は");
+    // 文字と、Control キーとの組み合わせの役割は変わらない。
+    let event = KeyEvent::new(Key::Character('n')).with_control();
+    assert_eq!(event.for_vertical_text(), event);
 }
 
 /// Control キーと組み合わせて押し、確定した文字列を返す。
@@ -294,6 +452,87 @@ fn opens_the_candidates_of_a_committed_text() {
     assert!(session.revert(Reversion::Candidates));
     let (items, selected) = candidates(&session).unwrap();
     assert_eq!(items[selected], "漢字");
+}
+
+fn unknown(_: &str) -> Option<String> {
+    None
+}
+
+#[test]
+fn converts_a_selected_text_again() {
+    let mut session = session();
+    assert!(session.reconvert("京は晴れ", &unknown));
+    // 最初の表示は、選択した文字列と同じである。
+    assert_eq!(
+        clauses(&session),
+        [("京は".to_owned(), true), ("晴れ".to_owned(), false)]
+    );
+    let (items, selected) = candidates(&session).unwrap();
+    assert_eq!(items[selected], "京は");
+    assert!(items.contains(&"今日は".to_owned()));
+    press(&mut session, Key::Right);
+    press(&mut session, Key::Space);
+    assert_eq!(press(&mut session, Key::Enter), "京は腫れ");
+    assert_eq!(session.last_commit(), Some("京は腫れ"));
+    assert!(!session.converter.history().is_empty());
+}
+
+#[test]
+fn returns_to_the_selected_text_with_escape() {
+    let mut session = session();
+    for keys in [
+        &[Key::Escape][..],
+        &[Key::Space, Key::Right, Key::Space, Key::Escape],
+        // 読みに戻し、入力を変えた後も、元の文字列に戻す。
+        &[Key::Backspace, Key::Escape],
+        &[Key::Backspace, Key::Character('a'), Key::Escape],
+    ] {
+        assert!(session.reconvert("京は晴れ", &unknown));
+        let committed: String = keys.iter().map(|&key| press(&mut session, key)).collect();
+        assert_eq!(committed, "京は晴れ", "{keys:?}");
+        assert!(session.is_idle());
+        assert_eq!(session.last_commit(), None);
+    }
+    assert!(session.converter.history().is_empty());
+    // 次の入力の取り消しでは、文字列を確定しない。
+    type_text(&mut session, "ka");
+    assert_eq!(press(&mut session, Key::Escape), "");
+    assert!(session.is_idle());
+}
+
+#[test]
+fn does_not_learn_an_unchanged_selected_text() {
+    let mut session = session();
+    assert!(session.reconvert("腫れ", &unknown));
+    assert_eq!(session.commit(), "腫れ");
+    assert!(session.converter.history().is_empty());
+}
+
+#[test]
+fn keeps_a_selected_text_that_cannot_be_converted() {
+    let mut session = session();
+    let long = "晴".repeat(MAX_READING_LENGTH + 1);
+    let read = |text: &str| Some("は".repeat(text.chars().count()));
+    for text in ["", "鱻", "今日\n晴れ", "今日 晴れ", "晴れ😀"] {
+        assert!(!session.reconvert(text, &unknown), "{text}");
+    }
+    // 日本語の文字を含まない文字列は、読みが分かる場合も変換し直さない。
+    for text in [
+        "getUserName",
+        "foo_bar()",
+        "https://example.com",
+        "Ａ１",
+        "ー・、",
+    ] {
+        assert!(!session.reconvert(text, &read), "{text}");
+    }
+    assert!(!session.reconvert(&long, &read));
+    assert!(session.is_idle());
+    assert_eq!(session.view(), View::default());
+    // 入力中は、別の文字列を変換し直さない。
+    type_text(&mut session, "kyou");
+    assert!(!session.reconvert("晴れ", &unknown));
+    assert_eq!(session.view().text(), "今日");
 }
 
 #[test]
@@ -708,6 +947,7 @@ fn keeps_the_reading_for_random_keys() {
     const ROUNDS: usize = 300;
     const MAX_KEYS: usize = 120;
     const CHARACTERS: &str = "aiueokstnhmyrwgzdbpnnaiueokyouhaharekanjiAZ120,.-/[]!?~¥é漢ｶ😀";
+    const KANA: &str = "きょうはれかんし゛゛゜っ,.-/[]";
     const KEYS: [Key; 17] = [
         Key::Space,
         Key::Escape,
@@ -728,6 +968,15 @@ fn keeps_the_reading_for_random_keys() {
         Key::Enter,
     ];
     let characters: Vec<char> = CHARACTERS.chars().collect();
+    let kana: Vec<char> = KANA.chars().collect();
+    let mut rules = CustomRules::default();
+    assert_eq!(
+        rules
+            .import("kk\tきん\nnka\tなか\n1\tいち\n!\t、ー\n")
+            .added,
+        4
+    );
+    let added = rules.table();
     let converter = converter();
     // 失敗を再現できるように、固定した値から始める xorshift を使う。
     let mut state = 0x1234_5678_9ABC_DEF1_u64;
@@ -742,9 +991,13 @@ fn keeps_the_reading_for_random_keys() {
         let settings = Settings {
             auto_commit,
             live_conversion: random(5) != 0,
+            input_style: [InputStyle::Romaji, InputStyle::Kana][random(2)],
             ..Settings::default()
         };
         let mut session = Session::new(converter.clone(), Delayed::default(), settings);
+        if random(2) == 0 {
+            session.set_table(added.clone());
+        }
         let mut keys = Vec::new();
         for _ in 0..random(MAX_KEYS) {
             let mut event = KeyEvent::new(if random(5) == 0 {
@@ -756,6 +1009,7 @@ fn keeps_the_reading_for_random_keys() {
                 event.shift = random(3) == 0;
                 event.control = random(12) == 0;
             }
+            event.kana = (random(4) != 0).then(|| kana[random(kana.len())]);
             keys.push(event);
             let _ = session.handle(event);
             // 言語モデルの結果は、次のキー入力の前に届く場合と、届かない場合がある。

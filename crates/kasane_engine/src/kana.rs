@@ -182,8 +182,77 @@ pub fn to_full_width_katakana(text: &str) -> String {
     converted
 }
 
+/// 濁点を付けたひらがなを返す。濁点の付かない文字では `None` を返す。
+pub(crate) const fn with_dakuten(character: char) -> Option<char> {
+    Some(match character {
+        'う' => 'ゔ',
+        'か' => 'が',
+        'き' => 'ぎ',
+        'く' => 'ぐ',
+        'け' => 'げ',
+        'こ' => 'ご',
+        'さ' => 'ざ',
+        'し' => 'じ',
+        'す' => 'ず',
+        'せ' => 'ぜ',
+        'そ' => 'ぞ',
+        'た' => 'だ',
+        'ち' => 'ぢ',
+        'つ' => 'づ',
+        'て' => 'で',
+        'と' => 'ど',
+        'は' => 'ば',
+        'ひ' => 'び',
+        'ふ' => 'ぶ',
+        'へ' => 'べ',
+        'ほ' => 'ぼ',
+        _ => return None,
+    })
+}
+
+/// 半濁点を付けたひらがなを返す。半濁点の付かない文字では `None` を返す。
+pub(crate) const fn with_handakuten(character: char) -> Option<char> {
+    Some(match character {
+        'は' => 'ぱ',
+        'ひ' => 'ぴ',
+        'ふ' => 'ぷ',
+        'へ' => 'ぺ',
+        'ほ' => 'ぽ',
+        _ => return None,
+    })
+}
+
 /// ひらがなまたは長音記号かどうかを返す。
 #[must_use]
 pub const fn is_hiragana(character: char) -> bool {
     matches!(character, 'ぁ'..='ゖ' | 'ー')
+}
+
+/// ひらがな、カタカナ、漢字のいずれかを 1 文字でも含む場合に `true` を返す。長音記号と句読点は、
+/// 文字として数えない。
+pub(crate) fn contains_japanese(text: &str) -> bool {
+    text.chars().any(|character| {
+        matches!(
+            character,
+            'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ｦ'..='ｯ' | 'ｱ'..='ﾝ'
+            // 漢字。拡張した範囲と、互換漢字を含む。
+            | '々' | '〇' | '㐀'..='䶿' | '一'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{3FFFF}'
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_japanese_characters() {
+        for text in ["か", "ヴ", "ｶ", "漢", "𠮷", "getの", "々"] {
+            assert!(contains_japanese(text), "{text}");
+        }
+        for text in ["", "get", "Ａ１", "ー", "ｰ", "・、。「」", "é", "😀"] {
+            assert!(!contains_japanese(text), "{text}");
+        }
+    }
 }

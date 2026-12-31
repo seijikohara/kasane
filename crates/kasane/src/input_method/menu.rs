@@ -14,7 +14,7 @@ use objc2_foundation::{MainThreadMarker, NSBundle, NSString, ns_string};
 use crate::{bundle, storage::Preferences};
 
 /// メニューを作る。項目の処理は、macOS がコントローラのメソッドとして呼び出す。
-pub(super) fn build(preferences: Preferences, main_thread: MainThreadMarker) -> Retained<NSMenu> {
+pub(super) fn build(preferences: &Preferences, main_thread: MainThreadMarker) -> Retained<NSMenu> {
     let menu = NSMenu::new(main_thread);
     let toggle = |title, action, is_on| {
         let item = item(title, action, main_thread);

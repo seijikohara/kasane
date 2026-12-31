@@ -1,15 +1,16 @@
 //! ユーザー辞書の編集。
 
-use std::{collections::HashSet, fs, io, ops::Range, path::Path};
+use std::{collections::HashSet, fs, ops::Range, path::Path};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, KeyDownEvent, MouseButton,
-    PathPromptOptions, Render, Window, div, prelude::*, px, uniform_list,
+    Render, Window, div, prelude::*, px, uniform_list,
 };
 use kasane_engine::user_dictionary::{Difference, UserDictionary, UserWord, WordClass, WordError};
 
 use super::{
     actions::Cancel,
+    import::{CHOSEN_FILE, choose_file, read_text},
     notice::{Kind, Notice, STORAGE, failure, footer},
 };
 use crate::{
@@ -25,12 +26,6 @@ use crate::{
 
 /// 書き出すファイルの名前。
 const EXPORT_NAME: &str = "Kasane ユーザー辞書.txt";
-
-/// 利用者が選んだファイル。失敗の説明で使う。
-const CHOSEN_FILE: &str = "選んだファイル";
-
-/// UTF-16(リトルエンディアン)のファイルの先頭にある目印。
-const UTF16_MARK: [u8; 2] = [0xFF, 0xFE];
 
 /// 取り消せる変更。
 #[derive(Debug)]
@@ -386,39 +381,11 @@ impl WordList {
         self.list.focus_handle.focus(window, cx);
     }
 
-    fn import(cx: &Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("読み込む".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            // 選択の中止と、ウィンドウを閉じた後の結果は無視する。
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            for file in paths {
-                drop(this.update(cx, |this, cx| this.import_file(&file, cx)));
-            }
-        })
-        .detach();
-    }
-
     fn import_file(&mut self, file: &Path, cx: &mut Context<Self>) {
         let words = match read_dictionary(file) {
             Ok(words) => words,
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                let text = "文字コードを判別できない。ファイルを UTF-8 または UTF-16 で保存する。";
-                self.report(Kind::Error, text.to_owned(), cx);
-                return;
-            }
-            Err(error) => {
-                self.report(
-                    Kind::Error,
-                    failure("ファイルを読み取れない", CHOSEN_FILE, &error),
-                    cx,
-                );
+            Err(text) => {
+                self.report(Kind::Error, text, cx);
                 return;
             }
         };
@@ -646,10 +613,9 @@ impl Render for WordList {
                         div()
                             .flex()
                             .gap_2()
-                            .child(
-                                Button::new("import", "読み込む…")
-                                    .on_click(cx.listener(|_, _, _, cx| Self::import(cx))),
-                            )
+                            .child(Button::new("import", "読み込む…").on_click(
+                                cx.listener(|_, _, _, cx| choose_file(cx, Self::import_file)),
+                            ))
                             .child(
                                 Button::new("export", "書き出す…")
                                     .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
@@ -711,23 +677,9 @@ const fn usage(class: WordClass) -> &'static str {
     }
 }
 
-/// 辞書のファイルを読む。他の IME は、UTF-16 で書き出すことがある。
-fn read_dictionary(file: &Path) -> io::Result<UserDictionary> {
-    let bytes = fs::read(file)?;
-    let text = match bytes.strip_prefix(&UTF16_MARK) {
-        Some(bytes) => {
-            let units: Vec<u16> = bytes
-                .as_chunks()
-                .0
-                .iter()
-                .copied()
-                .map(u16::from_le_bytes)
-                .collect();
-            String::from_utf16(&units).map_err(|_| io::ErrorKind::InvalidData)?
-        }
-        None => String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?,
-    };
-    let Ok(dictionary) = text.trim_start_matches('\u{FEFF}').parse();
+/// 辞書のファイルを読む。読み取れない場合は、利用者に示す説明を返す。
+fn read_dictionary(file: &Path) -> Result<UserDictionary, String> {
+    let Ok(dictionary) = read_text(file)?.parse();
     Ok(dictionary)
 }
 
@@ -1013,24 +965,5 @@ mod tests {
         });
         cx.simulate_input("あ");
         list.read_with(cx, |list, _| assert_eq!(list.visible, [0]));
-    }
-
-    #[test]
-    fn reads_dictionaries_of_other_input_methods() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("words.txt");
-        let text = "あい\t藍\t名詞\r\nかさね\t襲\t固有名詞\r\n";
-        let utf16: Vec<u8> = UTF16_MARK
-            .into_iter()
-            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
-            .collect();
-        for bytes in [
-            text.as_bytes(),
-            format!("\u{FEFF}{text}").as_bytes(),
-            &utf16,
-        ] {
-            fs::write(&file, bytes).unwrap();
-            assert_eq!(read_dictionary(&file).unwrap().words().len(), 2);
-        }
     }
 }

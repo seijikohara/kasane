@@ -15,14 +15,14 @@ use objc2::{
     rc::{Allocated, Retained, Weak},
     runtime::AnyObject,
 };
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSMenu};
+use objc2_app_kit::{NSBeep, NSEvent, NSEventMask, NSEventType, NSMenu};
 use objc2_foundation::{NSRange, NSString};
 use objc2_input_method_kit::{IMKInputController, IMKServer};
 
 use super::{
     client::{ANYWHERE, Client},
     keys::{self, Input},
-    menu,
+    menu, reading,
     server::Server,
 };
 use crate::{
@@ -39,6 +39,15 @@ thread_local! {
     static ACTIVE: RefCell<Option<Weak<Controller>>> = const { RefCell::new(None) };
 }
 
+/// 選択した文字列を置き換えたかどうかを確かめていない、変換し直し。
+#[derive(Debug)]
+struct Reconversion {
+    /// 選択していた範囲。
+    range: NSRange,
+    /// 選択していた文字列。
+    text: String,
+}
+
 /// コントローラの内部の状態。
 #[derive(Default)]
 pub(super) struct Ivars {
@@ -52,6 +61,9 @@ pub(super) struct Ivars {
     is_marked: Cell<bool>,
     /// 直前にかなキーを押した時刻(秒)。ほかのキーを押すと消える。
     last_kana_press: Cell<Option<f64>>,
+    /// 確かめていない変換し直し。次のキー入力で確かめる。確定、取り消し、入力先の切り替えで
+    /// 消える。
+    unconfirmed: RefCell<Option<Reconversion>>,
 }
 
 define_class!(
@@ -155,7 +167,7 @@ define_class!(
             self.guard("menu", || {
                 let server = Server::get()?;
                 server.host.refresh();
-                Some(menu::build(server.host.preferences(), self.mtm()))
+                Some(menu::build(&server.host.preferences(), self.mtm()))
             })
         }
 
@@ -218,13 +230,18 @@ impl Controller {
         ACTIVE.set(Some(Weak::from_retained(&self.retain())));
         let client = client.map(|client| Client::new(client.retain()));
         self.ivars().client.replace(client.clone());
+        self.ivars().unconfirmed.take();
         let Some(server) = Server::get() else { return };
         server.host.refresh();
         // `activateServer:` の中で入力先を同期的に呼び出すと、入力先の処理を止める。
         if let Some(client) = client {
+            let layout = server.host.preferences().keyboard_layout;
+            let main_thread = self.mtm();
             server
                 .app
-                .spawn(async move |_| client.use_latin_layout())
+                .spawn(async move |_| {
+                    client.use_layout(input_source::available_layout(&layout, main_thread));
+                })
                 .detach();
         }
     }
@@ -237,6 +254,7 @@ impl Controller {
     /// 何もしない。
     fn resign_active(&self) {
         self.ivars().client.take();
+        self.ivars().unconfirmed.take();
         if self.is_active() {
             ACTIVE.set(None);
             if let Some(server) = Server::get() {
@@ -255,6 +273,7 @@ impl Controller {
 
     /// 未確定の文字列を確定する。
     fn commit(&self, client: Option<&AnyObject>) {
+        self.ivars().unconfirmed.take();
         let (Some(server), Some((_, session))) = (Server::get(), self.ivars().session.get()) else {
             return;
         };
@@ -276,6 +295,10 @@ impl Controller {
         };
         let ivars = self.ivars();
         let last_kana_press = ivars.last_kana_press.take();
+        if self.stop_failed_reconversion(&server, client) && !input.types_a_character() {
+            // 入力先に渡すと、残っている文字列を消すことがある。
+            return true;
+        }
         match input {
             Input::Eisu => {
                 self.commit(Some(client.object()));
@@ -292,7 +315,9 @@ impl Controller {
                     ivars.last_kana_press.set(last_kana_press);
                 } else if last_kana_press.is_some_and(|last| press.time - last <= double_press()) {
                     let undo = KeyEvent::new(Key::Backspace).with_control();
-                    self.handle_key(&server, undo, client);
+                    // 確定した文字列がない場合は、選択した文字列を変換し直す。
+                    let _ =
+                        self.handle_key(&server, undo, client) || self.reconvert(&server, client);
                 } else {
                     ivars.last_kana_press.set(Some(press.time));
                     self.handle_key(&server, KeyEvent::new(Key::Kana), client);
@@ -324,12 +349,15 @@ impl Controller {
             {
                 let mut session = session.borrow_mut();
                 session.set_settings(server.host.input_settings(is_secure));
+                session.set_table(server.host.romaji_table());
                 session.set_left_context(&context);
             }
             if let Some(reversion) = Reversion::from_event(event) {
-                return self.revert(server, reversion, client);
+                return self.revert(server, reversion, client)
+                    || (reversion == Reversion::Candidates && self.reconvert(server, client));
             }
         }
+        let event = self.follow_the_line(server, event, client);
         let outcome = session.borrow_mut().handle(event);
         let Outcome {
             is_handled,
@@ -339,6 +367,18 @@ impl Controller {
             self.apply(server, client, &committed);
         }
         is_handled
+    }
+
+    /// 入力中の矢印キーの役割を、入力欄の文の向きに合わせる。
+    fn follow_the_line(&self, server: &Server, event: KeyEvent, client: &Client) -> KeyEvent {
+        let vertical = event.for_vertical_text();
+        // 入力先に向きを尋ねるのは、向きで役割が変わるキーだけである。
+        let is_affected = vertical != event && !self.session(server).borrow().is_idle();
+        if is_affected && client.is_vertical() {
+            vertical
+        } else {
+            event
+        }
     }
 
     /// 直前に確定した文字列を、未確定の状態に戻す。挿入位置の直前に確定した文字列がない場合は、
@@ -358,6 +398,46 @@ impl Controller {
         true
     }
 
+    /// 選択した文字列を変換し直す。変換できない場合は、何もせずに `false` を返す。
+    fn reconvert(&self, server: &Rc<Server>, client: &Client) -> bool {
+        // パスワードの入力中は、入力先の文字列を読み取らない。
+        if input_source::is_secure_input(self.mtm()) {
+            return false;
+        }
+        let Some((text, range)) = client.selected_text() else {
+            return false;
+        };
+        let session = self.session(server);
+        if !session.borrow_mut().reconvert(&text, &reading::read) {
+            return false;
+        }
+        let view = session.borrow().view();
+        // 入力先は、置き換えを遅れて反映することがある。次のキー入力で、結果を確かめる。
+        self.ivars()
+            .unconfirmed
+            .replace(Some(Reconversion { range, text }));
+        self.display(server, client, &view, range);
+        true
+    }
+
+    /// 入力先が選択した文字列を残したまま、未確定の文字列を別の位置に加えていた場合に、変換を
+    /// やめて `true` を返す。警告音で、変換できないことを知らせる。
+    fn stop_failed_reconversion(&self, server: &Server, client: &Client) -> bool {
+        let Some(Reconversion { range, text }) = self.ivars().unconfirmed.take() else {
+            return false;
+        };
+        // 入力先を呼び出している間は、変換の状態を借用しない。
+        let session = self.session(server);
+        let view = session.borrow().view();
+        if !self.is_active() || !client.has_kept(range, &text, &view) {
+            return false;
+        }
+        session.borrow_mut().reset();
+        self.display(server, client, &View::default(), ANYWHERE);
+        NSBeep();
+        true
+    }
+
     /// 直前に確定した文字列が挿入位置の直前にある場合に、入力先での範囲を返す。パスワードの
     /// 入力中は、入力先の文字列を読み取らず、`None` を返す。
     fn last_commit_range(&self, server: &Server, client: &Client) -> Option<NSRange> {
@@ -373,6 +453,7 @@ impl Controller {
     fn apply(&self, server: &Rc<Server>, client: &Client, committed: &str) {
         let ivars = self.ivars();
         if !committed.is_empty() {
+            ivars.unconfirmed.take();
             ivars.is_marked.set(false);
             client.insert(committed, ANYWHERE);
             if input_source::is_secure_input(self.mtm()) {

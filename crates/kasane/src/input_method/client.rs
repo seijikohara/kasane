@@ -16,6 +16,9 @@ use objc2_input_method_kit::IMKInputController;
 
 /// 挿入位置の前から読み取る最大の長さ(UTF-16)。
 const MAX_CONTEXT_LENGTH: usize = 40;
+/// 変換し直す選択の最大の長さ(UTF-16)。読みは表記より長くなり、1 回の変換で扱える読みの長さに
+/// 上限がある。
+const MAX_SELECTION_LENGTH: usize = 40;
 
 /// 変換した文字列の強調の種類。Carbon の `kTSMHiliteConvertedText` に対応する。
 const CONVERTED_STYLE: isize = 4;
@@ -109,6 +112,50 @@ impl Client {
         Some(to_text(&text?.string()))
     }
 
+    /// 変換し直せる長さの、選択した文字列と範囲を返す。選択がない場合と、入力先が対応していない
+    /// 場合は `None` を返す。
+    pub(super) fn selected_text(&self) -> Option<(String, NSRange)> {
+        let range = self
+            .selection()
+            .filter(|range| (1..=MAX_SELECTION_LENGTH).contains(&range.length))?;
+        let text = self.text_in(range)?;
+        // 範囲と異なる部分を返す入力先では、置き換える文字列が分からない。
+        (text.encode_utf16().count() == range.length).then_some((text, range))
+    }
+
+    /// `range` にある `text` を `view` の表示で置き換えるように依頼した後も、`text` が残っているか
+    /// どうかを返す。範囲の置き換えに対応しない入力先は、`view` の表示を別の位置に加える。
+    ///
+    /// 残っていることを確かめられない場合は `false` を返す。呼び出し元は、残っている場合に未確定の
+    /// 文字列を空にする。置き換えに成功した入力先で空にすると、`text` が消えるためである。未確定の
+    /// 文字列の範囲を返さない入力先も、置き換えたと判断する。文字列が二重に入る方が、消えるより害が
+    /// 少ない。
+    pub(super) fn has_kept(&self, range: NSRange, text: &str, view: &View) -> bool {
+        let marked = self
+            .marked_range()
+            .filter(|marked| marked.location != ANYWHERE.location);
+        marked.is_some_and(|marked| {
+            let is_apart = marked.location >= range.location + range.length
+                || marked.location + marked.length <= range.location;
+            // 更新を遅れて反映する入力先は、反映するまで、以前の未確定の範囲と選択範囲を返す。
+            // 以前の範囲に同じ文字列があることもあるため、挿入位置で反映を確かめる。
+            let cursor = NSRange::new(marked.location + view.cursor, 0);
+            let contains = |range, text: &str| self.text_in(range).is_some_and(|it| it == text);
+            is_apart
+                && self.selection() == Some(cursor)
+                && contains(marked, &view.text())
+                && contains(range, text)
+        })
+    }
+
+    /// 未確定の文字列の範囲を返す。未確定の文字列がない場合、位置は [`ANYWHERE`] と同じである。
+    fn marked_range(&self) -> Option<NSRange> {
+        // SAFETY: `IMKTextInput` のメソッドと、戻り値の型が一致する。
+        self.call("markedRange", |client| unsafe {
+            msg_send![client, markedRange]
+        })
+    }
+
     /// 挿入位置の直前に `text` がある場合に、`text` の範囲を返す。文字列を選択している場合は、
     /// 挿入位置がないため `None` を返す。
     pub(super) fn range_before_cursor(&self, text: &str) -> Option<NSRange> {
@@ -133,8 +180,9 @@ impl Client {
         )
     }
 
-    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の位置を返す。
-    pub(super) fn line(&self, offset: usize, main_thread: MainThreadMarker) -> Option<Line> {
+    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の範囲と、縦書きかどうかを返す。
+    /// 入力先が対応していない場合は、空の範囲と横書きを返す。
+    fn line_attributes(&self, offset: usize) -> (NSRect, bool) {
         let mut rect = NSRect::ZERO;
         let attributes: Option<Retained<NSDictionary<NSString, AnyObject>>> = self
             .call("attributesForCharacterIndex", |client| {
@@ -157,14 +205,22 @@ impl Client {
                 .and_then(|value| value.downcast::<NSNumber>().ok())
                 .is_some_and(|is_horizontal| !is_horizontal.as_bool())
         });
+        (rect, is_vertical)
+    }
+
+    /// 縦書きの入力欄かどうかを返す。入力先が向きを報告しない場合は、横書きとして扱う。
+    pub(super) fn is_vertical(&self) -> bool {
+        self.line_attributes(0).1
+    }
+
+    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の位置を返す。
+    pub(super) fn line(&self, offset: usize, main_thread: MainThreadMarker) -> Option<Line> {
+        let (rect, is_vertical) = self.line_attributes(offset);
         if is_on_a_screen(rect, is_vertical, main_thread) {
             return Some(Line { rect, is_vertical });
         }
         // `firstRectForCharacterRange:` は、文書の先頭からの位置を受け取る。
-        // SAFETY: `IMKTextInput` のメソッドと、戻り値の型が一致する。
-        let marked: NSRange = self.call("markedRange", |client| unsafe {
-            msg_send![client, markedRange]
-        })?;
+        let marked = self.marked_range()?;
         let start = if marked.location == ANYWHERE.location {
             0
         } else {
@@ -203,17 +259,15 @@ impl Client {
         });
     }
 
-    /// キー配列を英字の配列に固定する。ローマ字の入力に、かな配列などを使わないように
-    /// する。
-    pub(super) fn use_latin_layout(&self) {
+    /// 入力に使うキー配列を指定する。ローマ字の入力に、かな配列などを使わないようにする。
+    ///
+    /// 配列はアプリごとの状態であるため、入力先を通して指定する。入力メソッドのプロセスで
+    /// `TISSetInputMethodKeyboardLayoutOverride` を呼び出しても、入力先の配列は変わらない。
+    pub(super) fn use_layout(&self, identifier: &str) {
+        let identifier = NSString::from_str(identifier);
         self.call("overrideKeyboardWithKeyboardNamed", |client| {
             // SAFETY: `IMKTextInput` のメソッドと、引数の型が一致する。
-            unsafe {
-                let () = msg_send![
-                    client,
-                    overrideKeyboardWithKeyboardNamed: ns_string!("com.apple.keylayout.ABC")
-                ];
-            }
+            let () = unsafe { msg_send![client, overrideKeyboardWithKeyboardNamed: &*identifier] };
         });
     }
 }

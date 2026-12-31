@@ -43,6 +43,7 @@ use crate::{
     converter::{Candidate, Conversion, Converter, Request, Segment, Suggestion},
     history::Learned,
     kana, rewriter,
+    romaji::Table,
 };
 
 /// 1 ページに表示する候補の数。数字キー 1 から 9 で選べる数である。
@@ -85,10 +86,23 @@ impl AutoCommit {
     }
 }
 
+/// 入力の方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputStyle {
+    /// ローマ字入力
+    #[default]
+    Romaji,
+    /// かな入力
+    Kana,
+}
+
 /// 入力の設定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// 入力の方式。
+    pub input_style: InputStyle,
     /// 入力の途中で変換結果を表示する。
     pub live_conversion: bool,
     /// 先頭の文節の自動確定。
@@ -107,6 +121,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            input_style: InputStyle::Romaji,
             live_conversion: true,
             auto_commit: AutoCommit::Off,
             suggestions: true,
@@ -161,6 +176,9 @@ pub enum Key {
 pub struct KeyEvent {
     /// キー。
     pub key: Key,
+    /// かな入力で、キーが表す文字。句読点、かぎ括弧、中点、長音記号は、ローマ字入力と同じ ASCII の
+    /// 記号で表す。かなの割り当てがないキーでは `None` にする。
+    pub kana: Option<char>,
     /// Shift キーが押されているかどうか。
     pub shift: bool,
     /// Control キーが押されているかどうか。
@@ -175,9 +193,19 @@ impl KeyEvent {
     pub const fn new(key: Key) -> Self {
         Self {
             key,
+            kana: None,
             shift: false,
             control: false,
             command: false,
+        }
+    }
+
+    /// かな入力で、キーが表す文字を加える。
+    #[must_use]
+    pub const fn with_kana(self, kana: char) -> Self {
+        Self {
+            kana: Some(kana),
+            ..self
         }
     }
 
@@ -197,6 +225,22 @@ impl KeyEvent {
             control: true,
             ..self
         }
+    }
+
+    /// 縦書きの入力欄で押した矢印キーを、同じ役割を持つ横書きの矢印キーに変える。
+    ///
+    /// 縦書きの文は下へ、行は左へ進む。`↓` を次の文字への移動、`←` を次の候補の選択として
+    /// 扱う。ほかのキーは変えない。
+    #[must_use]
+    pub const fn for_vertical_text(self) -> Self {
+        let key = match self.key {
+            Key::Down => Key::Right,
+            Key::Up => Key::Left,
+            Key::Left => Key::Down,
+            Key::Right => Key::Up,
+            key => key,
+        };
+        Self { key, ..self }
     }
 }
 
@@ -427,6 +471,8 @@ pub struct Session<B> {
     converter: Arc<Converter>,
     backend: B,
     settings: Settings,
+    /// ローマ字の割り当て。
+    table: Table,
     composition: Composition,
     phase: Phase,
     live: Live,
@@ -434,6 +480,8 @@ pub struct Session<B> {
     left_context: String,
     revision: Revision,
     last_commit: Option<Commit>,
+    /// 変換し直している、入力先で選択していた文字列。
+    original: Option<String>,
 }
 
 impl<B: Backend> Session<B> {
@@ -444,6 +492,7 @@ impl<B: Backend> Session<B> {
             converter,
             backend,
             settings,
+            table: Table::default(),
             composition: Composition::new(),
             phase: Phase::default(),
             live: Live::default(),
@@ -451,12 +500,21 @@ impl<B: Backend> Session<B> {
             left_context: String::new(),
             revision: Revision::default(),
             last_commit: None,
+            original: None,
         }
     }
 
     /// 設定を変える。入力中の文字列には、次の入力から反映する。
     pub const fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    /// ローマ字の割り当てを変える。次の入力から使う。
+    pub fn set_table(&mut self, table: Table) {
+        self.table = table;
+        if self.is_idle() {
+            self.composition.set_table(self.table.clone());
+        }
     }
 
     /// 未確定の文字列がない場合に `true` を返す。
@@ -505,7 +563,7 @@ impl<B: Backend> Session<B> {
     fn handle_idle(&mut self, event: KeyEvent) -> Outcome {
         match event.key {
             Key::Character(character) if !event.control && !event.command => {
-                self.type_character(character)
+                self.type_character(character, event.kana)
             }
             Key::Space if !event.control && !event.command => {
                 // Shift キーは、設定と逆の幅を選ぶ。
@@ -542,13 +600,13 @@ impl<B: Backend> Session<B> {
         };
         match key {
             Key::Character(character) if self.suggestions.selected.is_some() => {
-                return self.commit_and_type(character);
+                return self.commit_and_type(character, event.kana);
             }
-            Key::Character(character) => return self.type_character(character),
+            Key::Character(character) => return self.type_character(character, event.kana),
             Key::Space => self.start_conversion(),
             Key::Down if self.suggestions.items.is_empty() => self.start_conversion(),
             Key::Enter => return Outcome::commit(self.commit()),
-            Key::Escape => self.cancel_composing(),
+            Key::Escape => return Outcome::commit(self.cancel_composing()),
             Key::Backspace => {
                 self.composition.delete_backward();
                 self.update();
@@ -593,7 +651,7 @@ impl<B: Backend> Session<B> {
                 }
                 Key::Character('v') => Key::PageDown,
                 Key::Character('r') => Key::PageUp,
-                Key::Backspace => Key::Escape,
+                Key::Backspace => Key::Backspace,
                 key => match control_key(key) {
                     Some(key) => key,
                     None => return Outcome::handled(),
@@ -617,26 +675,39 @@ impl<B: Backend> Session<B> {
             Key::Home => self.move_focus(isize::MIN),
             Key::End => self.move_focus(isize::MAX),
             Key::Enter => return Outcome::commit(self.commit()),
-            Key::Escape | Key::Backspace => self.cancel_conversion(),
+            Key::Escape => {
+                if let Some(original) = self.take_original() {
+                    return Outcome::commit(original);
+                }
+                self.cancel_conversion();
+            }
+            Key::Backspace => self.cancel_conversion(),
             Key::Character(digit @ '1'..='9') if self.is_list_open() => {
                 return self.choose_by_digit(digit);
             }
-            Key::Character(character) => return self.commit_and_type(character),
+            Key::Character(character) => return self.commit_and_type(character, event.kana),
             Key::Delete | Key::Function(_) | Key::Kana => {}
         }
         Outcome::handled()
     }
 
-    fn type_character(&mut self, character: char) -> Outcome {
-        self.composition.insert(character);
+    /// 文字のキーを入力する。`kana` は、かな入力でキーが表す文字である。
+    fn type_character(&mut self, character: char, kana: Option<char>) -> Outcome {
+        match self.settings.input_style {
+            InputStyle::Romaji => self.composition.insert(character),
+            // テンキーの数字のように、かなの割り当てがないキーは、文字のまま入力する。
+            InputStyle::Kana => self
+                .composition
+                .insert_kana_key(kana.unwrap_or(character), character),
+        }
         self.update();
         Outcome::commit(self.commit_stable_segments())
     }
 
     /// 選んだ候補を確定し、新しい入力を始める。
-    fn commit_and_type(&mut self, character: char) -> Outcome {
+    fn commit_and_type(&mut self, character: char, kana: Option<char>) -> Outcome {
         let committed = self.commit();
-        let outcome = self.type_character(character);
+        let outcome = self.type_character(character, kana);
         Outcome::commit(committed + &outcome.committed)
     }
 
@@ -650,7 +721,9 @@ impl<B: Backend> Session<B> {
             .iter()
             .map(|segment| segment.surface.as_str())
             .collect();
-        let learned = if self.settings.learning {
+        // 変換し直さずに確定した文字列は、読みが推定のままである。
+        let is_restored = self.original.as_deref() == Some(&text);
+        let learned = if self.settings.learning && !is_restored {
             self.learn(&segments)
         } else {
             Vec::new()
@@ -740,6 +813,7 @@ impl<B: Backend> Session<B> {
             return false;
         };
         self.composition = commit.composition;
+        self.composition.set_table(self.table.clone());
         self.composition.move_to_end();
         self.composition.end_latin();
         match reversion {
@@ -755,6 +829,69 @@ impl<B: Backend> Session<B> {
             }
         }
         true
+    }
+
+    /// 入力先で選択した文字列を未確定の状態に変え、候補の一覧を開く。変えられない場合は、状態を
+    /// 変えずに `false` を返す。
+    ///
+    /// 呼び出し元は、選択した文字列を [`Self::view`] の表示で置き換える。変換を取り消すと、選択した
+    /// 文字列を確定する。`read` は、[`Converter::restore`] と同じく、辞書にない部分の読みを返す。
+    ///
+    /// ひらがな、カタカナ、漢字を 1 文字も含まない文字列は、変換し直さない。識別子や
+    /// URL を選択した時に、入力先が同じキーに割り当てた操作を妨げないためである。
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use kasane_engine::{
+    /// #     converter::Converter,
+    /// #     dictionary::{Dictionary, PosId, builder::DictionaryBuilder},
+    /// #     session::{DictionaryOnly, Key, KeyEvent, Session, Settings},
+    /// # };
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let noun = PosId::new(1);
+    /// # let mut builder = DictionaryBuilder::new(2);
+    /// # builder.add_word("かんじ", noun, noun, 100, "漢字")?;
+    /// # builder.add_word("かんじ", noun, noun, 200, "感じ")?;
+    /// # let converter = Arc::new(Converter::new(Dictionary::new(builder.build()?)?));
+    /// # let mut session = Session::new(converter, DictionaryOnly, Settings::default());
+    /// assert!(session.reconvert("漢字", &|_| None));
+    /// session.handle(KeyEvent::new(Key::Space));
+    /// assert_eq!(session.view().text(), "感じ");
+    ///
+    /// let outcome = session.handle(KeyEvent::new(Key::Escape));
+    /// assert_eq!(outcome.committed, "漢字");
+    /// assert!(session.is_idle());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn reconvert(&mut self, text: &str, read: &dyn Fn(&str) -> Option<String>) -> bool {
+        if !self.is_idle() || !kana::contains_japanese(text) {
+            return false;
+        }
+        let Some(conversion) = self.converter.restore(text, read) else {
+            return false;
+        };
+        let reading = conversion.reading();
+        let Some(composition) = Composition::from_reading(&reading)
+            .filter(|composition| composition.len() <= MAX_READING_LENGTH)
+        else {
+            return false;
+        };
+        self.forget_commit();
+        self.composition = composition;
+        self.composition.set_table(self.table.clone());
+        self.live.reading = reading;
+        self.live.conversion = conversion;
+        self.original = Some(text.to_owned());
+        self.select_candidates(true);
+        true
+    }
+
+    /// 変換し直す前の文字列を取り出し、未確定の文字列を破棄する。
+    fn take_original(&mut self) -> Option<String> {
+        let original = self.original.take()?;
+        self.reset();
+        Some(original)
     }
 
     /// 確定した文節を学習する。ユーザーが学習を削除した表記は、選び直した場合だけ学習する。
@@ -773,9 +910,11 @@ impl<B: Backend> Session<B> {
     /// 未確定の文字列を破棄する。
     pub fn reset(&mut self) {
         self.composition = Composition::new();
+        self.composition.set_table(self.table.clone());
         self.phase = Phase::Composing;
         self.live = Live::default();
         self.suggestions = Suggestions::default();
+        self.original = None;
         // 実行中の変換の結果を、次の入力に使わないようにする。
         self.revision.advance();
     }
@@ -907,6 +1046,8 @@ impl<B: Backend> Session<B> {
         {
             return String::new();
         }
+        // 一部を確定した後は、全体を元の文字列に戻せない。
+        self.original = None;
         let segment = self.live.conversion.segments.remove(0);
         if self.live.reviewed.segments.first() == Some(&segment) {
             self.live.reviewed.segments.remove(0);
@@ -937,15 +1078,18 @@ impl<B: Backend> Session<B> {
         self.update();
     }
 
-    fn cancel_composing(&mut self) {
+    /// 入力を 1 段階だけ取り消す。変換し直していた場合は、確定する元の文字列を返す。
+    fn cancel_composing(&mut self) -> String {
         if self.suggestions.selected.take().is_some() {
-            return;
+            return String::new();
         }
         if self.shows_live_conversion() {
             self.undo_conversion();
-        } else {
-            self.reset();
+            return String::new();
         }
+        let original = self.take_original();
+        self.reset();
+        original.unwrap_or_default()
     }
 
     /// 入力の途中の変換結果を、ひらがなの読みに戻す。入力した文字は残す。
@@ -987,6 +1131,11 @@ impl<B: Backend> Session<B> {
             self.live.conversion = self.convert(&reading, Purpose::ExplicitConversion);
             self.live.reading = reading;
         }
+        self.select_candidates(was_converted);
+    }
+
+    /// 変換結果の文節ごとに、候補を選ぶ段階に移る。
+    fn select_candidates(&mut self, is_list_open: bool) {
         let segments = self.live.conversion.segments.clone();
         if segments.is_empty() {
             return;
@@ -997,7 +1146,7 @@ impl<B: Backend> Session<B> {
             focus: 0,
             candidates: Vec::new(),
             selected: 0,
-            is_list_open: was_converted,
+            is_list_open,
             forgotten: Vec::new(),
             forgetting: None,
         });

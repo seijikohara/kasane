@@ -256,7 +256,7 @@ fn typed(reading: &str) -> String {
 }
 
 /// キーで入力できる文字かどうかを返す。
-const fn is_typed(character: char) -> bool {
+pub(crate) const fn is_typed(character: char) -> bool {
     kana::is_hiragana(character)
         || character.is_ascii_graphic()
         || matches!(

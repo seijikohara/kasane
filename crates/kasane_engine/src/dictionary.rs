@@ -472,6 +472,101 @@ impl Dictionary {
         predictions
     }
 
+    /// `text` に含まれる表記を持つ単語を、`text` の中の範囲(バイト)と読みと共に返す。
+    ///
+    /// 表記の索引がないため、辞書のすべての単語を調べる。索引を加えると、使う機会の少ない機能の
+    /// ために、辞書のファイルが大きくなる。
+    pub(crate) fn words_in(&self, text: &str) -> Vec<(Range<usize>, String, Word)> {
+        let mut found = self.kana_words_in(text);
+        let ranges = self.surfaces_in(text);
+        for (index, word) in self.word_range(0..self.word_count()).enumerate() {
+            let first = ranges.partition_point(|&(offset, _)| offset < word.surface);
+            let matched = ranges[first..]
+                .iter()
+                .take_while(|&&(offset, _)| offset == word.surface);
+            for (_, range) in matched {
+                found.push((range.clone(), self.reading_at(index), word));
+            }
+        }
+        found
+    }
+
+    /// `text` に含まれる、読みから表記が決まる単語を返す。
+    fn kana_words_in(&self, text: &str) -> Vec<(Range<usize>, String, Word)> {
+        // かなの種類を変えても、文字の位置は変わらない。
+        let readings = kana::to_hiragana(text);
+        let mut found = Vec::new();
+        for (start, _) in readings.char_indices() {
+            let mut cursor = self.start();
+            for (index, character) in readings[start..].char_indices() {
+                let Some(next) = self.advance(cursor, character) else {
+                    break;
+                };
+                cursor = next;
+                let range = start..start + index + character.len_utf8();
+                let (reading, surface) = (&readings[range.clone()], &text[range.clone()]);
+                let words = self.words(cursor).filter(|&word| {
+                    matches!(word.surface, SURFACE_IS_READING | SURFACE_IS_KATAKANA)
+                        && self.surface(word, reading) == surface
+                });
+                found.extend(words.map(|word| (range.clone(), reading.to_owned(), word)));
+            }
+        }
+        found
+    }
+
+    /// `text` に含まれる表記の位置と、`text` の中の範囲を、位置の順に返す。
+    fn surfaces_in(&self, text: &str) -> Vec<(u32, Range<usize>)> {
+        let starts: Vec<usize> = text.char_indices().map(|(start, _)| start).collect();
+        let surfaces = self.surfaces.as_ref();
+        let mut found = Vec::new();
+        let mut position = 0;
+        while let Some(&length) = surfaces.get(position) {
+            let end = position + 1 + usize::from(length);
+            let surface = &surfaces[position + 1..end];
+            // 表記の位置は、単語の記録では 32 ビットである。
+            if let Ok(offset) = u32::try_from(position) {
+                found.extend(
+                    starts
+                        .iter()
+                        .filter(|&&start| text.as_bytes()[start..].starts_with(surface))
+                        .map(|&start| (offset, start..start + surface.len())),
+                );
+            }
+            position = end;
+        }
+        found
+    }
+
+    /// `index` 番目の単語の読みを返す。
+    fn reading_at(&self, index: usize) -> String {
+        let mut reading = String::new();
+        let mut cursor = self.start();
+        loop {
+            let node = self.readings.node(cursor.node);
+            if node.is_final()
+                && unpack_words(cursor.output + node.final_output().value()).contains(&index)
+            {
+                return reading;
+            }
+            // 単語は読みの順に並ぶため、`index` 以前から始まる最後の枝に、単語の読みがある。
+            let next = node
+                .transitions()
+                .take_while(|transition| {
+                    unpack_words(cursor.output + transition.out.value()).start <= index
+                })
+                .last();
+            let Some(transition) = next else {
+                return reading;
+            };
+            reading.extend(decode(transition.inp));
+            cursor = Cursor {
+                node: transition.addr,
+                output: cursor.output + transition.out.value(),
+            };
+        }
+    }
+
     /// 単語の表記を返す。`reading` には、単語の検索に使った読みを渡す。
     ///
     /// # Panics
@@ -679,6 +774,26 @@ mod tests {
             .lookup(reading)
             .map(|word| dictionary.surface(word, reading).into_owned())
             .collect()
+    }
+
+    #[test]
+    fn finds_words_by_surface() {
+        let dictionary = dictionary();
+        let mut found: Vec<_> = dictionary
+            .words_in("京都はパン")
+            .into_iter()
+            .map(|(range, reading, word)| (range, reading, word.cost))
+            .collect();
+        found.sort_by_key(|(range, _, _)| (range.start, range.end));
+        assert_eq!(
+            found,
+            [
+                (0..3, "きょう".to_owned(), 200),
+                (0..6, "きょうと".to_owned(), 300),
+                (6..9, "は".to_owned(), 10),
+                (9..15, "ぱん".to_owned(), 50),
+            ]
+        );
     }
 
     #[test]

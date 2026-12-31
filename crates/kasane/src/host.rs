@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result};
 use kasane_engine::{
     converter::{Converter, Effort},
     dictionary::Dictionary,
+    romaji::Table,
     session::{Session, Settings},
     worker::{BackendId, Completion, Limits, ModelBackend, Worker},
 };
@@ -77,6 +78,7 @@ fn record_model_error(storage: &Storage, error: Option<&str>) {
 #[derive(Debug, Default)]
 struct Synced {
     preferences: Option<SystemTime>,
+    romaji_rules: Option<SystemTime>,
     user_dictionary: Option<SystemTime>,
     history: Option<SystemTime>,
     /// 保存済みの、学習履歴の変更の回数。
@@ -90,6 +92,8 @@ pub struct Host {
     worker: Worker,
     storage: Storage,
     preferences: RefCell<Preferences>,
+    /// ローマ字の割り当て。
+    romaji_table: RefCell<Table>,
     synced: RefCell<Synced>,
 }
 
@@ -127,6 +131,7 @@ impl Host {
             worker,
             storage,
             preferences: RefCell::default(),
+            romaji_table: RefCell::default(),
             synced: RefCell::default(),
         };
         host.refresh();
@@ -149,13 +154,21 @@ impl Host {
         let backend = self.worker.backend();
         let id = backend.id();
         let settings = self.preferences.borrow().input;
-        (id, Session::new(self.converter.clone(), backend, settings))
+        let mut session = Session::new(self.converter.clone(), backend, settings);
+        session.set_table(self.romaji_table());
+        (id, session)
+    }
+
+    /// ローマ字の割り当てを返す。
+    #[must_use]
+    pub fn romaji_table(&self) -> Table {
+        self.romaji_table.borrow().clone()
     }
 
     /// 現在の設定を返す。
     #[must_use]
     pub fn preferences(&self) -> Preferences {
-        *self.preferences.borrow()
+        self.preferences.borrow().clone()
     }
 
     /// 入力に使う設定を返す。パスワードの入力中は、学習しない。
@@ -201,6 +214,12 @@ impl Host {
             match self.storage.preferences() {
                 Ok(preferences) => self.apply(preferences),
                 Err(error) => log::error!("設定を読み取れない: {error}"),
+            }
+        }
+        if is_changed(Document::RomajiRules, &mut synced.romaji_rules) {
+            match self.storage.romaji_rules() {
+                Ok(rules) => *self.romaji_table.borrow_mut() = rules.table(),
+                Err(error) => log::error!("ローマ字の割り当てを読み取れない: {error}"),
             }
         }
         if is_changed(Document::UserDictionary, &mut synced.user_dictionary) {

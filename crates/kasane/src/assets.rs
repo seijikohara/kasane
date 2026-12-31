@@ -30,6 +30,8 @@ macro_rules! icons {
 }
 
 icons! {
+    /// 左右の矢印
+    Arrows => "icons/arrows.svg",
     /// 本
     Book => "icons/book.svg",
     /// 閉じる

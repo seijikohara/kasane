@@ -168,7 +168,7 @@ gh attestation verify Kasane-arm64.zip --repo seijikohara/kasane
 | ひらがなに戻す | <kbd>⌃J</kbd> または <kbd>F6</kbd> を押す |
 | 設定を変える | 入力メニューの**設定…**を選ぶ |
 
-[ユーザーガイド](docs/guide.md)に、すべてのキー操作、設定、ユーザー辞書の説明がある。
+[ユーザーガイド](docs/guide.md)に、入力と変換のすべてのキー操作、設定、ユーザー辞書の説明がある。
 
 ## プライバシー
 

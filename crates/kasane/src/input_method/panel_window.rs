@@ -6,7 +6,7 @@
 //! `NSWindow` の操作は、GPUI の処理を直接呼び出す。GPUI がアプリの状態を更新している間に
 //! 操作すると panic するため、すべての操作を更新の外で行う。
 
-use gpui::{
+use gpui_kit::{
     AppContext as _, AsyncApp, Bounds, Pixels, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
@@ -55,7 +55,7 @@ impl PanelWindow {
     )]
     pub(super) async fn open(
         app: AsyncApp,
-        on_action: impl Fn(Action, &mut gpui::App) + 'static,
+        on_action: impl Fn(Action, &mut gpui_kit::App) + 'static,
     ) -> anyhow::Result<Self> {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(

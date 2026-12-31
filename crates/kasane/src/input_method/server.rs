@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::AsyncApp;
+use gpui_kit::AsyncApp;
 use kasane_engine::session::Panel;
 use objc2_app_kit::NSEvent;
 use objc2_foundation::{MainThreadMarker, NSRect, NSSize};

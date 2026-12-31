@@ -1167,7 +1167,7 @@ impl<B: Backend> Session<B> {
             &selection.segments,
             selection.focus,
             &self.composition.spelling_of(start..start + length),
-            jiff::Zoned::now().datetime(),
+            jiff::ZonedDateTime::now().datetime(),
         );
         selection.selected = 0;
         selection.forgetting = None;

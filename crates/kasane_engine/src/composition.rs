@@ -175,7 +175,7 @@ enum Notation {
     Styled,
     /// 入力したとおりの表記に固定する。
     Fixed,
-    /// 英字入力の文字である。入力したとおりの表記に固定する。
+    /// 続いている英字入力の文字である。入力したとおりの表記に固定する。
     Latin,
 }
 
@@ -353,8 +353,14 @@ impl Composition {
     }
 
     /// 英字入力を終える。次の小文字は、ローマ字として扱う。
-    pub const fn end_latin(&mut self) {
+    pub fn end_latin(&mut self) {
         self.is_latin = false;
+        // 次の英字入力をすべて削除した時に、終えた英字入力の続きとみなさない。
+        for element in &mut self.elements {
+            if element.notation == Notation::Latin {
+                element.notation = Notation::Fixed;
+            }
+        }
     }
 
     /// 挿入位置の直前の 1 文字を削除する。
@@ -365,8 +371,9 @@ impl Composition {
             self.elements.remove(self.cursor);
         }
         // 英字をすべて削除した場合は、かなの入力に戻る。
-        self.is_latin &=
-            self.cursor > 0 && self.elements[self.cursor - 1].notation == Notation::Latin;
+        if self.cursor == 0 || self.elements[self.cursor - 1].notation != Notation::Latin {
+            self.end_latin();
+        }
     }
 
     /// 挿入位置の直後の 1 文字を削除する。
@@ -653,6 +660,23 @@ mod tests {
         // 追加した割り当ては、英字入力を始めない。
         composition.insert('a');
         assert_eq!(composition.text(STYLE), "あ，!？くあ");
+    }
+
+    #[test]
+    fn does_not_resume_the_latin_input_that_has_ended() {
+        let mut composition = typed("Rust");
+        composition.end_latin();
+        for character in "Go".chars() {
+            composition.insert(character);
+        }
+        composition.delete_backward();
+        assert!(composition.is_latin());
+        composition.delete_backward();
+        assert!(!composition.is_latin());
+        for character in "ka".chars() {
+            composition.insert(character);
+        }
+        assert_eq!(composition.text(STYLE), "Rustか");
     }
 
     #[test]

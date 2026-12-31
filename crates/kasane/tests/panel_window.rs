@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use gpui::{
+use gpui_kit::{
     AppContext as _, AsyncApp, Context, Empty, IntoElement, Render, Window, WindowKind,
     WindowOptions,
 };
@@ -52,7 +52,7 @@ async fn closes_a_panel(cx: &mut AsyncApp) {
 
 fn main() {
     env_logger::init();
-    gpui_platform::application().run(|cx| {
+    gpui_kit::application().run(|cx| {
         cx.spawn(async move |cx| {
             closes_a_panel(cx).await;
             println!("パネルを閉じた");

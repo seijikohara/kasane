@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::AsyncApp;
+use gpui_kit::AsyncApp;
 use kasane::{
     host::Resources,
     input_method,

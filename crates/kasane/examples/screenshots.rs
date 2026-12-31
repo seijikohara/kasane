@@ -11,9 +11,9 @@
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc, thread, time::Duration};
 
 use anyhow::{Context as _, Result};
-use gpui::{
+use gpui_kit::{
     AnyWindowHandle, AppContext as _, Context, Entity, HeadlessAppContext, Pixels, Render,
-    SharedString, Window, div, prelude::*, px, relative, size,
+    SharedString, Window, base::Root, div, prelude::*, px, relative, size,
 };
 use image::{
     DynamicImage,
@@ -125,7 +125,7 @@ impl Render for Editor {
         let theme = cx.theme();
         let width = |text: &str| {
             let style = window.text_style();
-            let run = gpui::TextRun {
+            let run = gpui_kit::TextRun {
                 len: text.len(),
                 font: style.font(),
                 color: style.color,
@@ -246,9 +246,9 @@ fn main() -> Result<()> {
 
 /// 画面を使わないアプリを作る。
 fn app(theme: fn() -> Theme) -> HeadlessAppContext {
-    let text_system = gpui_platform::current_platform(true).text_system();
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
-        gpui_platform::current_headless_renderer()
+        gpui_kit::platform::current_headless_renderer()
     });
     cx.update(|cx| settings_window::init(theme(), cx));
     cx
@@ -307,7 +307,7 @@ fn render_settings(
     let mut cx = app(theme);
     let storage = storage.clone();
     let window = cx.open_window(WINDOW_SIZE, |window, cx| {
-        cx.new(|cx| {
+        let settings = cx.new(|cx| {
             let mut settings = SettingsWindow::new(storage, section, window, cx);
             if name == INPUT_SOURCE_GUIDE {
                 let monitor = InputSourceMonitor {
@@ -318,7 +318,8 @@ fn render_settings(
                 settings.guide_until_added(monitor, cx);
             }
             settings
-        })
+        });
+        cx.new(|cx| Root::new(settings, window, cx))
     })?;
     // 手前にあるウィンドウの色で描く。
     cx.update_window(window.into(), |_, window, _| window.activate_window())?;

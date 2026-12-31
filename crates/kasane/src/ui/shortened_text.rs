@@ -3,10 +3,12 @@
 //! GPUI の `truncate` は、1 文字ずつ測った幅の合計から、省略する位置を決める。macOS 27 では、
 //! 句読点を含む文字列の合計が、組んだ後の幅より小さくなり、「…」が範囲の外に切れる。この要素は、
 //! 組んだ後の幅から位置を決める。
+//!
+//! GPUI Kit の部品も GPUI の `truncate` を使い、省略したかどうかを返さないため、自作の要素を使う。
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{
+use gpui_kit::{
     Canvas, Pixels, ShapedLine, Styled as _, TextAlign, TextRun, Window, canvas, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -79,11 +81,11 @@ fn shorten(text: &str, tail: &str, max_width: Pixels, window: &Window) -> (Shape
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Empty, TestAppContext};
+    use gpui_kit::{Empty, TestAppContext};
 
     use super::*;
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn keeps_the_ellipsis_within_the_width(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         cx.update(|window, _| {

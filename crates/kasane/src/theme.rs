@@ -2,20 +2,41 @@
 //!
 //! 主な色は「藍の匂い」から選んだ。匂いは、同じ色の濃淡を重ねる、襲(かさね)の色目の
 //! 1 つである。
+//!
+//! 候補ウィンドウと自作の部品は [`Theme`] を直接使う。設定画面の GPUI Kit の部品には、[`apply`] が
+//! [`Theme`] の色を渡す。`theme.json` は、[`Theme`] にない値だけを持つ。
 #![allow(
     clippy::unreadable_literal,
     reason = "色は、赤・緑・青を 2 桁ずつ並べて書く"
 )]
 
-use std::borrow::Cow;
+use std::{borrow::Cow, rc::Rc};
 
-use gpui::{
-    App, Context, FontFeatures, Global, Hsla, Rgba, Subscription, Window, WindowAppearance, rgb,
+use gpui_kit::{
+    App, Context, FontFeatures, Global, Hsla, Rems, Rgba, SharedString, Subscription, Window,
+    WindowAppearance,
+    component::{self, Colorize as _, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeSet},
+    rems, rgb,
 };
 use objc2_app_kit::{NSColor, NSColorSpace};
 use objc2_foundation::{NSUserDefaults, ns_string};
 
 use crate::accessibility;
+
+/// 分類の見出しの文字の大きさ。
+pub const TITLE: Rems = rems(0.9375);
+/// 本文と部品の文字の大きさ。
+pub const BODY: Rems = rems(0.8125);
+/// 補足の文字の大きさ。
+pub const CAPTION: Rems = rems(0.71875);
+
+/// GPUI Kit の部品の配色のうち、[`Theme`] にない値。
+const COMPONENT_THEMES: &str = include_str!("../assets/theme.json");
+/// 選択した文字の背景の濃さ。
+const SELECTION_OPACITY: f32 = 0.3;
+/// ポインタの下と、押している間の主なボタンの、相対輝度の変化の割合。
+const HOVER_CHANGE: f32 = 0.15;
+const ACTIVE_CHANGE: f32 = 0.3;
 
 /// WCAG 2 が、小さい文字に求めるコントラスト比。
 const MIN_TEXT_CONTRAST: f32 = 4.5;
@@ -157,7 +178,7 @@ impl Theme {
             hover: color(0x2F3942),
             border: color(0x3A4650),
             control_border: color(0x728290),
-            outline: gpui::transparent_black(),
+            outline: gpui_kit::transparent_black(),
             selection: color(0x34404A),
             text: color(0xE9EEF2),
             text_muted: color(0xA3B0BB),
@@ -185,7 +206,7 @@ impl Theme {
             hover: color(0xEDF2F5),
             border: color(0xD5DDE3),
             control_border: color(0x7E8C97),
-            outline: gpui::transparent_black(),
+            outline: gpui_kit::transparent_black(),
             selection: color(0xCBD7DF),
             text: color(0x18222A),
             text_muted: color(0x55646F),
@@ -240,6 +261,111 @@ pub fn refresh(appearance: WindowAppearance, cx: &mut App) {
         cx.set_global(theme);
         cx.refresh_windows();
     }
+}
+
+/// GPUI Kit の部品の、明るい外観と暗い外観の配色。
+struct ComponentThemes {
+    light: ThemeConfig,
+    dark: ThemeConfig,
+}
+
+impl Global for ComponentThemes {}
+
+/// 設定画面の配色を登録する。`gpui_kit::init` の後に、1 回だけ呼び出す。
+pub fn init(theme: Theme, cx: &mut App) {
+    let (light, dark) = load();
+    cx.set_global(ComponentThemes { light, dark });
+    install(&theme, cx);
+    cx.set_global(theme);
+}
+
+/// 現在の配色を、GPUI Kit の部品に反映する。手前にないウィンドウでは、強調の色を灰色に替える。
+pub fn apply(window: &Window, cx: &mut App) {
+    let theme = for_window(window, cx).into_owned();
+    install(&theme, cx);
+}
+
+fn install(theme: &Theme, cx: &mut App) {
+    let themes = cx.global::<ComponentThemes>();
+    let base = if luminance(theme.background) < luminance(theme.text) {
+        &themes.dark
+    } else {
+        &themes.light
+    };
+    let mut config = base.clone();
+    set_colors(&mut config.colors, theme);
+    let config = Rc::new(config);
+    component::Theme::update(cx, |theme| theme.apply_config(&config));
+}
+
+fn load() -> (ThemeConfig, ThemeConfig) {
+    let set: ThemeSet =
+        serde_json::from_str(COMPONENT_THEMES).expect("実行ファイルに含む配色は正しい");
+    let find = |mode| {
+        set.themes
+            .iter()
+            .find(|theme| theme.mode == mode)
+            .expect("ファイルは、両方の外観の配色を含む")
+            .clone()
+    };
+    (find(ThemeMode::Light), find(ThemeMode::Dark))
+}
+
+/// [`Theme`] の色を、GPUI Kit の部品の色に割り当てる。
+fn set_colors(colors: &mut ThemeConfigColors, theme: &Theme) {
+    // 重ねる文字との差が、小さくならない方向に変える。
+    let accent = luminance(theme.accent);
+    let direction = if accent < luminance(theme.on_accent) {
+        -1.
+    } else {
+        1.
+    };
+    let changed = |ratio: f32| {
+        hex(with_luminance(
+            theme.accent,
+            accent * ratio.mul_add(direction, 1.),
+        ))
+    };
+    let ring = theme.focus_ring.unwrap_or(theme.control_border);
+    colors.accent = hex(theme.hover);
+    colors.accent_foreground = hex(theme.text);
+    colors.background = hex(theme.background);
+    colors.border = hex(theme.border);
+    colors.caret = hex(theme.focus_ring.unwrap_or(theme.text));
+    colors.danger = hex(theme.critical);
+    colors.foreground = hex(theme.text);
+    colors.group_box = hex(theme.surface);
+    colors.group_box_foreground = hex(theme.text);
+    colors.input = hex(theme.control_border);
+    colors.link = hex(theme.accent);
+    colors.muted = hex(theme.hover);
+    colors.muted_foreground = hex(theme.text_muted);
+    colors.popover = hex(theme.floating);
+    colors.popover_foreground = hex(theme.text);
+    colors.primary = hex(theme.accent);
+    colors.primary_active = changed(ACTIVE_CHANGE);
+    colors.primary_foreground = hex(theme.on_accent);
+    colors.primary_hover = changed(HOVER_CHANGE);
+    colors.ring = hex(ring);
+    colors.secondary = hex(theme.control);
+    colors.secondary_foreground = hex(theme.text);
+    colors.selection = hex(ring.opacity(SELECTION_OPACITY));
+    colors.sidebar = hex(theme.sidebar);
+    colors.sidebar_accent = hex(theme.selection);
+    colors.sidebar_accent_foreground = hex(theme.text);
+    colors.sidebar_border = hex(theme.border);
+    colors.sidebar_foreground = hex(theme.text);
+    colors.switch = hex(theme.switch_off);
+    colors.switch_thumb = hex(theme.knob);
+}
+
+/// 色を、配色のファイルの形式で表す。
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "配色のファイルの項目は、省略できる型である"
+)]
+fn hex(color: Hsla) -> Option<SharedString> {
+    Some(color.to_hex().into())
 }
 
 /// 数字の幅を揃える。候補を移動した時に、番号と件数の位置が変わらない。
@@ -313,17 +439,21 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+
     use super::*;
 
     /// WCAG 2 が、操作する部品に求めるコントラスト比。
     const MIN_CONTROL_CONTRAST: f32 = 3.;
+    /// GPUI Kit は、色の成分を 256 段階で受け取る。丸めによるコントラスト比の差の上限。
+    const ROUNDING: f32 = 0.05;
 
     /// 既定の配色と、さまざまなアクセントカラーを選んだ時の配色を返す。
     fn themes() -> Vec<Theme> {
         let accents: Vec<Hsla> = (0_u8..12)
             .flat_map(|hue| {
                 [(0., 0.5), (0.5, 0.2), (1., 0.5), (1., 0.8)]
-                    .map(|(s, l)| gpui::hsla(f32::from(hue) / 12., s, l, 1.))
+                    .map(|(s, l)| gpui_kit::hsla(f32::from(hue) / 12., s, l, 1.))
             })
             .collect();
         [Theme::dark(), Theme::light()]
@@ -401,6 +531,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn components_are_readable(cx: &TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(Theme::light(), cx);
+            for theme in themes() {
+                install(&theme, cx);
+                let kit = component::Theme::global(cx);
+                assert_eq!(kit.is_dark(), theme.on_accent == Theme::dark().on_accent);
+                for (text, background) in [
+                    (kit.foreground, kit.background),
+                    (kit.muted_foreground, kit.background),
+                    (kit.muted_foreground, kit.group_box),
+                    (kit.muted_foreground, kit.popover),
+                    (kit.accent_foreground, kit.accent),
+                    (kit.secondary_foreground, kit.secondary_active),
+                    (kit.sidebar_accent_foreground, kit.sidebar_accent),
+                    (kit.sidebar_foreground, kit.sidebar),
+                    (kit.primary_foreground, kit.primary),
+                    (kit.primary_foreground, kit.primary_hover),
+                    (kit.primary_foreground, kit.primary_active),
+                    (kit.danger, kit.group_box),
+                    (kit.danger, kit.background),
+                    (kit.danger_foreground, kit.danger),
+                    (kit.danger_foreground, kit.danger_hover),
+                    (kit.danger_foreground, kit.danger_active),
+                ] {
+                    assert_contrast(text, background, MIN_TEXT_CONTRAST - ROUNDING);
+                }
+                for (part, background) in [
+                    (kit.input, kit.background),
+                    (kit.input, kit.group_box),
+                    (kit.ring, kit.background),
+                    (kit.ring, kit.group_box),
+                    (kit.primary, kit.group_box),
+                    (kit.switch, kit.group_box),
+                    (kit.switch_thumb, kit.switch),
+                    (kit.switch_thumb, kit.primary),
+                ] {
+                    assert_contrast(part, background, MIN_CONTROL_CONTRAST - ROUNDING);
+                }
+            }
+        });
     }
 
     fn assert_contrast(front: Hsla, background: Hsla, min: f32) {

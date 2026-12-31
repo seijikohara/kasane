@@ -185,6 +185,32 @@ fn chooses_with_a_digit_that_needs_the_shift_key() {
     assert_eq!(session.handle(digit).committed, "感じ");
 }
 
+#[test]
+fn follows_the_direction_of_a_vertical_text() {
+    let mut session = session();
+    let press = |session: &mut Session<DictionaryOnly>, event: KeyEvent| {
+        assert!(session.handle(event.for_vertical_text()).is_handled);
+    };
+    type_text(&mut session, "kyouhahare");
+    press(&mut session, KeyEvent::new(Key::Space));
+    press(&mut session, KeyEvent::new(Key::Down));
+    assert_eq!(clauses(&session)[1], ("晴れ".to_owned(), true));
+    press(&mut session, KeyEvent::new(Key::Left));
+    assert_eq!(clauses(&session)[1], ("腫れ".to_owned(), true));
+    press(&mut session, KeyEvent::new(Key::Right));
+    assert_eq!(clauses(&session)[1], ("晴れ".to_owned(), true));
+    press(&mut session, KeyEvent::new(Key::Up));
+    assert_eq!(clauses(&session)[0], ("今日は".to_owned(), true));
+    // Shift キーを加えると、文節の区切りを変える。
+    press(&mut session, KeyEvent::new(Key::Up).with_shift());
+    assert_eq!(clauses(&session)[0].0, "今日");
+    press(&mut session, KeyEvent::new(Key::Down).with_shift());
+    assert_eq!(clauses(&session)[0].0, "今日は");
+    // 文字と、Control キーとの組み合わせの役割は変わらない。
+    let event = KeyEvent::new(Key::Character('n')).with_control();
+    assert_eq!(event.for_vertical_text(), event);
+}
+
 /// Control キーと組み合わせて押し、確定した文字列を返す。
 fn press_control<B: Backend>(session: &mut Session<B>, key: Key) -> String {
     let outcome = session.handle(KeyEvent::new(key).with_control());

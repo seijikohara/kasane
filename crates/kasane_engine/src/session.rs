@@ -198,6 +198,22 @@ impl KeyEvent {
             ..self
         }
     }
+
+    /// 縦書きの入力欄で押した矢印キーを、同じ役割を持つ横書きの矢印キーに変える。
+    ///
+    /// 縦書きの文は下へ、行は左へ進む。`↓` を次の文字への移動、`←` を次の候補の選択として
+    /// 扱う。ほかのキーは変えない。
+    #[must_use]
+    pub const fn for_vertical_text(self) -> Self {
+        let key = match self.key {
+            Key::Down => Key::Right,
+            Key::Up => Key::Left,
+            Key::Left => Key::Down,
+            Key::Right => Key::Up,
+            key => key,
+        };
+        Self { key, ..self }
+    }
 }
 
 /// 確定した文字列を、未確定の状態に戻す方法。

@@ -133,8 +133,9 @@ impl Client {
         )
     }
 
-    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の位置を返す。
-    pub(super) fn line(&self, offset: usize, main_thread: MainThreadMarker) -> Option<Line> {
+    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の範囲と、縦書きかどうかを返す。
+    /// 入力先が対応していない場合は、空の範囲と横書きを返す。
+    fn line_attributes(&self, offset: usize) -> (NSRect, bool) {
         let mut rect = NSRect::ZERO;
         let attributes: Option<Retained<NSDictionary<NSString, AnyObject>>> = self
             .call("attributesForCharacterIndex", |client| {
@@ -157,6 +158,17 @@ impl Client {
                 .and_then(|value| value.downcast::<NSNumber>().ok())
                 .is_some_and(|is_horizontal| !is_horizontal.as_bool())
         });
+        (rect, is_vertical)
+    }
+
+    /// 縦書きの入力欄かどうかを返す。入力先が向きを報告しない場合は、横書きとして扱う。
+    pub(super) fn is_vertical(&self) -> bool {
+        self.line_attributes(0).1
+    }
+
+    /// 未確定の文字列の `offset`(UTF-16)の位置にある、行の位置を返す。
+    pub(super) fn line(&self, offset: usize, main_thread: MainThreadMarker) -> Option<Line> {
+        let (rect, is_vertical) = self.line_attributes(offset);
         if is_on_a_screen(rect, is_vertical, main_thread) {
             return Some(Line { rect, is_vertical });
         }

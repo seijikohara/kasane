@@ -98,6 +98,12 @@ macOS は、渡した配列でキーを文字に変える。`Session` は、キ�
 Text Input Sources の API は、選べる配列の一覧と、配列の有無を調べるためだけに使う。
 `TISSetInputMethodKeyboardLayoutOverride` は使わない。InputMethodKit は、配列の変更を入力先が行う設計であり、入力先に依頼するメソッドを定義するためである。
 
+### 縦書きの矢印キー
+
+`Controller` は、入力中に矢印キーを受け取ると、`attributesForCharacterIndex:lineHeightRectangle:` の `IMKTextOrientationName` で入力欄の文の向きを調べる。
+縦書きの場合は、`KeyEvent::for_vertical_text` で、同じ役割を持つ横書きの矢印キーに変えてから `Session` に渡す。
+`Session` は、文の向きを扱わない。
+
 ## 確定した文字列の取り消し
 
 `Session` は、最後に確定した文字列と、対応する `Composition` を保持する。

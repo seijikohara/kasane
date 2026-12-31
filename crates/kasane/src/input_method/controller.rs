@@ -334,6 +334,7 @@ impl Controller {
                 return self.revert(server, reversion, client);
             }
         }
+        let event = self.follow_the_line(server, event, client);
         let outcome = session.borrow_mut().handle(event);
         let Outcome {
             is_handled,
@@ -343,6 +344,18 @@ impl Controller {
             self.apply(server, client, &committed);
         }
         is_handled
+    }
+
+    /// 入力中の矢印キーの役割を、入力欄の文の向きに合わせる。
+    fn follow_the_line(&self, server: &Server, event: KeyEvent, client: &Client) -> KeyEvent {
+        let vertical = event.for_vertical_text();
+        // 入力先に向きを尋ねるのは、向きで役割が変わるキーだけである。
+        let is_affected = vertical != event && !self.session(server).borrow().is_idle();
+        if is_affected && client.is_vertical() {
+            vertical
+        } else {
+            event
+        }
     }
 
     /// 直前に確定した文字列を、未確定の状態に戻す。挿入位置の直前に確定した文字列がない場合は、

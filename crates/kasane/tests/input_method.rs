@@ -264,6 +264,11 @@ impl Field {
         self.client.ivars().text.borrow().clone()
     }
 
+    /// 未確定の文字列の、文節ごとの文字列と下線の太さを返す。
+    fn clauses(&self) -> Vec<(String, isize)> {
+        self.client.ivars().underlines.borrow().clone()
+    }
+
     fn commit(&self) {
         // SAFETY: `IMKServerInput` のメソッドである。
         let () = unsafe { msg_send![&*self.controller, commitComposition: &*self.client] };
@@ -273,7 +278,10 @@ impl Field {
 const SPACE: u16 = 0x31;
 const ENTER: u16 = 0x24;
 const ESCAPE: u16 = 0x35;
+const LEFT: u16 = 0x7B;
 const RIGHT: u16 = 0x7C;
+const DOWN: u16 = 0x7D;
+const UP: u16 = 0x7E;
 const BACKSPACE: u16 = 0x33;
 const QUOTE: u16 = 0x27;
 const EISU: u16 = 0x66;
@@ -340,6 +348,33 @@ async fn shows_candidates_beside_a_vertical_line(cx: &AsyncApp) {
         "行を隠す: {frame:?}"
     );
     field.commit();
+}
+
+/// 縦書きの入力欄では、文の向きの矢印キーで文節に移り、行の向きの矢印キーで候補を選ぶ。
+async fn follows_the_direction_of_a_vertical_line(cx: &AsyncApp) {
+    // 次の文節、次の候補、前の候補、前の文節の順に押すキー。
+    const HORIZONTAL: [u16; 4] = [RIGHT, DOWN, UP, LEFT];
+    const VERTICAL: [u16; 4] = [DOWN, LEFT, RIGHT, UP];
+    for (is_vertical, keys) in [(false, HORIZONTAL), (true, VERTICAL)] {
+        let mut field = Field::new(cx);
+        field.client.ivars().is_vertical.set(is_vertical);
+        field.type_text("kyouhahare ").await;
+        let mut states = vec![field.clauses()];
+        for key in keys {
+            assert!(field.press_key(key).await);
+            states.push(field.clauses());
+        }
+        let focus = |index: usize| focused(&states[index]);
+        assert_eq!([0, 1, 2, 3, 4].map(focus), [0, 1, 1, 1, 0], "{is_vertical}");
+        assert_ne!(states[1], states[2], "次の候補を選ぶ");
+        assert_eq!(states[1], states[3], "前の候補を選ぶ");
+        field.commit();
+    }
+}
+
+/// 太い下線で示した文節の添字を返す。
+fn focused(clauses: &[(String, isize)]) -> usize {
+    clauses.iter().position(|&(_, style)| style > 1).unwrap()
 }
 
 /// 変換の対象の文節だけを、太い下線で示す。
@@ -538,6 +573,7 @@ fn main() {
             responses.extend(shows_candidates(cx).await);
             underlines_the_focused_segment(cx).await;
             shows_candidates_beside_a_vertical_line(cx).await;
+            follows_the_direction_of_a_vertical_line(cx).await;
             reverts_a_committed_text(cx).await;
             changes_the_character_form(cx).await;
             switches_modes(cx).await;

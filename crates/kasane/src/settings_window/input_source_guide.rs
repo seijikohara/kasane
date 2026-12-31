@@ -12,7 +12,9 @@ use gpui_kit::{
     AppContext as _, AsyncApp, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Render, Size,
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
     WindowOptions,
-    component::{ActiveTheme as _, button::ButtonVariants as _, group_box::GroupBox},
+    component::{
+        ActiveTheme as _, button::ButtonVariants as _, group_box::GroupBox, tooltip::Tooltip,
+    },
     div, point,
     prelude::*,
     px, size, text,
@@ -41,6 +43,9 @@ const PANEL_SIZE: Size<Pixels> = size(px(520.), px(84.));
 const PANEL_MARGIN: f64 = 12.;
 /// 設定画面の案内の、面の縁と内容の間隔。
 const CARD_PADDING: Pixels = px(12.);
+
+/// 案内を閉じるボタンの名前。
+const CLOSE: &str = "案内を閉じる";
 
 /// システム設定と入力メニューに表示される項目の名前。
 #[derive(Debug)]
@@ -233,7 +238,7 @@ pub(super) fn guide_card(stage: Stage, cx: &Context<SettingsWindow>) -> GroupBox
                         .child(caption(cx).child(text!(names.next_step()))),
                 )
                 .child(
-                    icon_button("close-guide", IconName::X, "案内を閉じる")
+                    icon_button("close-guide", IconName::X, CLOSE)
                         .on_click(once(cx.listener(|this, _, _, cx| this.close_guide(cx)))),
                 ),
         ),
@@ -267,6 +272,9 @@ impl GuidePanel {
 
 impl Render for GuidePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // パネルを表示する間、GPUI Kit の強調の色は灰色になる。手前にない設定画面に合わせるため
+        // である。
+        let accent = theme::ActiveTheme::theme(&**cx).accent;
         let theme = cx.theme();
         let names = Names::for_system();
         let lines = match self.stage {
@@ -286,7 +294,7 @@ impl Render for GuidePanel {
             .bg(theme.popover)
             .rounded(CORNER_RADIUS)
             .border_1()
-            .border_color(theme.primary)
+            .border_color(accent)
             .text_color(theme.foreground)
             .text_size(px(12.))
             // システム設定の部品に重なる場合に、利用者がパネルを動かせるようにする。
@@ -309,19 +317,22 @@ impl Render for GuidePanel {
             )
             .child(
                 div()
+                    .id("close")
                     // ボタンを押しても、パネルを動かさない。
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // パネルは GPUI Kit の土台を持たないため、ボタンは吹き出しを表示しない。
+                    .tooltip(|window, cx| Tooltip::new(CLOSE).build(window, cx))
                     .child(
-                        icon_button("close-panel", IconName::X, "案内を閉じる").on_click(once(
-                            cx.listener(|this, _, window, cx| {
+                        icon_button("close-panel", IconName::X, CLOSE).on_click(once(cx.listener(
+                            |this, _, window, cx| {
                                 // 設定画面を閉じた後は、パネルだけを閉じる。
                                 drop(
                                     this.settings
                                         .update(cx, |settings, _| settings.set_guide_panel(false)),
                                 );
                                 window.remove_window();
-                            }),
-                        )),
+                            },
+                        ))),
                     ),
             )
     }
@@ -445,7 +456,40 @@ fn show(panel: WindowHandle<GuidePanel>, cx: &mut AsyncApp) -> anyhow::Result<()
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{TestAppContext, VisualTestContext, test::TestWindowExt as _};
+
     use super::*;
+    use crate::{settings_window::init, theme::Theme};
+
+    /// 吹き出しが表示されるまでの時間。
+    const TOOLTIP_TIME: Duration = Duration::from_secs(1);
+
+    #[gpui_kit::test]
+    fn the_button_of_the_panel_shows_its_name(cx: &mut TestAppContext) {
+        cx.update(|cx| init(Theme::light(), cx));
+        let panel = cx.open_window(PANEL_SIZE, |window, cx| {
+            GuidePanel::new(WeakEntity::new_invalid(), Stage::Adding, window, cx)
+        });
+        VisualTestContext::from_window(panel.into(), cx).simulate_accessibility_activation();
+        let shows_tooltip = |cx: &mut TestAppContext| {
+            cx.update_window(panel.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .debug_a11y_tree_json()
+                    .unwrap()
+                    .contains("\"Tooltip\"")
+            })
+            .unwrap()
+        };
+        assert!(!shows_tooltip(cx));
+        cx.update_window(panel.into(), |_, window, cx| {
+            window.hover("close-panel", cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(TOOLTIP_TIME);
+        cx.run_until_parked();
+        assert!(shows_tooltip(cx));
+    }
 
     #[test]
     fn uses_the_names_in_the_language_of_the_system() {

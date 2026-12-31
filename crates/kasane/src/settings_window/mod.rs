@@ -53,7 +53,7 @@ use crate::{
     VERSION, accessibility,
     assets::{APP_ICON, Assets, IconName},
     bundle,
-    input_source::{self, DEFAULT_LAYOUT, KeyboardLayout},
+    input_source::{self, KeyboardLayout},
     storage::{CandidateSize, Preferences, Storage},
     theme::{self, ActiveTheme as _, BODY, TITLE, Theme},
     ui::{
@@ -692,13 +692,14 @@ impl SettingsWindow {
     }
 
     fn keyboard_layout(&self, cx: &Context<Self>) -> Stateful<Div> {
-        // Mac にない配列を選んでいる間、入力メソッドは既定の配列を使う。
         let selected = &self.preferences.keyboard_layout;
         let is_listed = |layout: &KeyboardLayout| layout.identifier == *selected;
-        let selected = if self.layouts.iter().any(is_listed) {
-            selected.clone()
+        // Mac にない配列を選んでいる間、入力メソッドは既定の配列を使う。既定の配列を選択中にする
+        // と、部品はクリックを受け付けず、選び直せない。
+        let description = if self.layouts.iter().any(is_listed) {
+            "入力に使う配列。システム設定で入力ソースに追加した、英字の配列から選ぶ。"
         } else {
-            DEFAULT_LAYOUT.to_owned()
+            "選んだ配列が Mac にないため、ABC を使っている。"
         };
         let options = self
             .layouts
@@ -706,11 +707,11 @@ impl SettingsWindow {
             .map(|layout| (layout.identifier.clone(), layout.name.clone()));
         setting_row(
             "キー配列",
-            "入力に使う配列。システム設定で入力ソースに追加した、英字の配列から選ぶ。",
+            description,
             choice(
                 "キー配列",
                 options,
-                &selected,
+                selected,
                 Self::setter(cx, |preferences, value| {
                     preferences.keyboard_layout = value;
                 }),
@@ -1030,6 +1031,7 @@ mod tests {
     };
 
     use super::{actions::Cancel, *};
+    use crate::input_source::DEFAULT_LAYOUT;
 
     /// 確認の画面が消えるまでの時間。
     const DIALOG_TIME: Duration = Duration::from_secs(1);
@@ -1104,6 +1106,24 @@ mod tests {
         cx.simulate_keystrokes("tab tab tab tab tab tab tab right");
         assert_eq!(storage.preferences().unwrap().keyboard_layout, DVORAK);
         cx.simulate_keystrokes("left");
+        let layout = storage.preferences().unwrap().keyboard_layout;
+        assert_eq!(layout, DEFAULT_LAYOUT);
+    }
+
+    #[gpui_kit::test]
+    fn replaces_a_keyboard_layout_that_the_mac_does_not_have(cx: &mut TestAppContext) {
+        let (_directory, storage, window, cx) = open(Section::General, cx);
+        storage
+            .change_preferences(|preferences| {
+                preferences.keyboard_layout = "org.example.keylayout.Missing".to_owned();
+            })
+            .unwrap();
+        window.update(cx, |window, cx| {
+            window.set_layout_source(|_| vec![KeyboardLayout::default()], cx);
+        });
+        // 分類の一覧と 5 つの設定の次に、キー配列がある。
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        press("space", cx);
         let layout = storage.preferences().unwrap().keyboard_layout;
         assert_eq!(layout, DEFAULT_LAYOUT);
     }

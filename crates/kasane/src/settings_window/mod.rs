@@ -39,13 +39,14 @@ use self::{
 use crate::{
     VERSION, accessibility,
     assets::{APP_ICON, Assets, Icon},
-    bundle, input_source,
+    bundle,
+    input_source::{self, DEFAULT_LAYOUT, KeyboardLayout},
     storage::{CandidateSize, Preferences, Storage},
     theme::{self, ActiveTheme as _, Theme},
     ui::{
         components::{
-            Button, Choice, caption, card, divider, focus_ring, icon, index_for_key,
-            pointer_control, radio_group, setting_row, switch,
+            Button, Choice, ListedChoice, caption, card, divider, focus_ring, icon, index_for_key,
+            listed_radio_group, pointer_control, radio_group, setting_row, switch,
         },
         text_input::{Redo, Undo},
     },
@@ -66,6 +67,8 @@ pub const WINDOW_SIZE: Size<Pixels> = size(px(780.), px(560.));
 pub const MIN_WINDOW_SIZE: Size<Pixels> = size(px(680.), px(560.));
 
 const SIDEBAR_WIDTH: Pixels = px(184.);
+/// キー配列の選択肢の幅の上限。配列の数に上限がないため、説明の幅を残して折り返す。
+const LAYOUTS_MAX_WIDTH: Pixels = px(220.);
 /// ウィンドウのボタンがある領域の高さ。
 const TITLE_BAR_HEIGHT: Pixels = px(52.);
 
@@ -164,6 +167,10 @@ pub fn run() -> anyhow::Result<()> {
                             .map_or_else(|_| Section::default(), |preferences| preferences.section)
                     };
                     let mut this = SettingsWindow::new(storage, section, window, cx);
+                    this.set_layout_source(
+                        move |selected| input_source::latin_layouts(selected, main_thread),
+                        cx,
+                    );
                     if needs_guide {
                         this.guide_until_added(InputSourceMonitor::for_system(main_thread), cx);
                     }
@@ -221,11 +228,17 @@ pub fn init(theme: Theme, cx: &mut App) {
     .detach();
 }
 
+/// 選べるキー配列を調べる関数。選択している配列の識別子を渡す。
+type LayoutSource = Box<dyn Fn(&str) -> Vec<KeyboardLayout>>;
+
 /// 設定画面の最上位のビュー。
 pub struct SettingsWindow {
     storage: Storage,
     preferences: Preferences,
     section: Section,
+    layout_source: LayoutSource,
+    /// 選べるキー配列。先頭は既定の配列である。
+    layouts: Vec<KeyboardLayout>,
     words: Entity<WordList>,
     history: Entity<HistoryList>,
     /// 入力ソースに追加する手順の案内。
@@ -283,6 +296,8 @@ impl SettingsWindow {
             history: cx.new(|cx| HistoryList::new(storage.clone(), cx)),
             storage,
             section,
+            layout_source: Box::new(|_| vec![KeyboardLayout::default()]),
+            layouts: Vec::new(),
             guide: None,
             awaits_announcement: false,
             error: None,
@@ -293,6 +308,16 @@ impl SettingsWindow {
         };
         this.reload(cx);
         this
+    }
+
+    /// 選べるキー配列を調べる方法を設定する。設定しない場合は、既定の配列だけを選べる。
+    pub fn set_layout_source(
+        &mut self,
+        source: impl Fn(&str) -> Vec<KeyboardLayout> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout_source = Box::new(source);
+        self.reload(cx);
     }
 
     /// 入力ソースに追加されるまで追加の手順を表示し、追加された後は次の操作を表示する。
@@ -357,6 +382,8 @@ impl SettingsWindow {
             }
             Err(error) => self.report("設定を読み取れない", &error),
         }
+        // 利用者は、設定画面を開いたまま、システム設定で配列を追加できる。
+        self.layouts = (self.layout_source)(&self.preferences.keyboard_layout);
         self.has_model_error = self.storage.has_model_error();
         self.history.update(cx, HistoryList::reload);
         cx.notify();
@@ -657,11 +684,46 @@ impl SettingsWindow {
                 ),
                 theme,
             ))
+            .child(divider(theme))
+            .child(self.keyboard_layout(theme, cx))
+    }
+
+    fn keyboard_layout(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+        let options: Vec<(String, SharedString)> = self
+            .layouts
+            .iter()
+            .map(|layout| (layout.identifier.clone(), layout.name.clone().into()))
+            .collect();
+        // Mac にない配列を選んでいる間、入力メソッドは既定の配列を使う。
+        let selected = &self.preferences.keyboard_layout;
+        let selected = if options.iter().any(|(option, _)| option == selected) {
+            selected.clone()
+        } else {
+            DEFAULT_LAYOUT.to_owned()
+        };
+        setting_row(
+            "キー配列",
+            "入力に使う配列。システム設定で入力ソースに追加した、英字の配列から選ぶ。",
+            listed_radio_group(
+                ListedChoice {
+                    label: "キー配列",
+                    options,
+                    selected,
+                    is_enabled: true,
+                },
+                theme,
+                Self::setter(cx, |preferences, value| {
+                    preferences.keyboard_layout = value;
+                }),
+            )
+            .max_w(LAYOUTS_MAX_WIDTH),
+            theme,
+        )
     }
 
     fn language_model(&self, window: &Window, cx: &Context<Self>) -> Div {
         let theme = &*theme::for_window(window, cx);
-        let preferences = self.preferences;
+        let preferences = &self.preferences;
         div()
             .flex()
             .flex_col()
@@ -979,6 +1041,25 @@ mod tests {
         let preferences = storage.preferences().unwrap();
         assert_eq!(preferences.input.auto_commit, AutoCommit::Off);
         assert_eq!(preferences.candidate_size, CandidateSize::Large);
+    }
+
+    #[gpui::test]
+    fn chooses_a_keyboard_layout(cx: &mut TestAppContext) {
+        const DVORAK: &str = "com.apple.keylayout.Dvorak";
+        let (_directory, storage, window, cx) = open(Section::General, cx);
+        let dvorak = KeyboardLayout {
+            identifier: DVORAK.to_owned(),
+            name: "Dvorak".to_owned(),
+        };
+        window.update(cx, |window, cx| {
+            window.set_layout_source(move |_| vec![KeyboardLayout::default(), dvorak.clone()], cx);
+        });
+        // 分類の一覧と 4 つの設定の次に、キー配列がある。
+        cx.simulate_keystrokes("tab tab tab tab tab tab right");
+        assert_eq!(storage.preferences().unwrap().keyboard_layout, DVORAK);
+        cx.simulate_keystrokes("left");
+        let layout = storage.preferences().unwrap().keyboard_layout;
+        assert_eq!(layout, DEFAULT_LAYOUT);
     }
 
     #[gpui::test]

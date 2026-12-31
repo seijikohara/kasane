@@ -12,7 +12,9 @@ use anyhow::{Context as _, Result, ensure};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
 };
-use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CFURL,
+};
 use objc2_foundation::{MainThreadMarker, NSOperatingSystemVersion, NSProcessInfo, NSString};
 
 use crate::bundle;
@@ -21,6 +23,11 @@ use crate::bundle;
 pub const JAPANESE_MODE: &str = "com.apple.inputmethod.Japanese";
 /// 英数入力のモードの識別子。
 pub const ROMAN_MODE: &str = "com.apple.inputmethod.Roman";
+
+/// 既定のキー配列の識別子。すべての Mac にある。
+pub const DEFAULT_LAYOUT: &str = "com.apple.keylayout.ABC";
+/// 既定のキー配列の名前。
+const DEFAULT_LAYOUT_NAME: &str = "ABC";
 
 /// 入力ソースを追加する、システム設定の画面。
 pub const KEYBOARD_SETTINGS: &str =
@@ -42,6 +49,24 @@ const FIRST_VERSION_WITHOUT_PERMISSION: NSOperatingSystemVersion = NSOperatingSy
 /// Text Input Source Services が成功を表す値。
 const NO_ERROR: i32 = 0;
 
+/// 英字を入力できるキー配列。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyboardLayout {
+    /// macOS が付けた識別子。
+    pub identifier: String,
+    /// 画面に表示する名前。
+    pub name: String,
+}
+
+impl Default for KeyboardLayout {
+    fn default() -> Self {
+        Self {
+            identifier: DEFAULT_LAYOUT.to_owned(),
+            name: DEFAULT_LAYOUT_NAME.to_owned(),
+        }
+    }
+}
+
 /// 入力ソース。一覧が有効な間だけ使える。
 #[derive(Clone, Copy)]
 struct InputSource<'a> {
@@ -53,7 +78,12 @@ struct InputSource<'a> {
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISPropertyBundleID: &'static CFString;
+    static kTISPropertyInputSourceID: &'static CFString;
+    static kTISPropertyInputSourceIsASCIICapable: &'static CFString;
     static kTISPropertyInputSourceIsEnabled: &'static CFString;
+    static kTISPropertyInputSourceType: &'static CFString;
+    static kTISPropertyLocalizedName: &'static CFString;
+    static kTISTypeKeyboardLayout: &'static CFString;
 
     fn TISRegisterInputSource(location: &CFURL) -> i32;
     fn TISCreateInputSourceList(
@@ -84,22 +114,57 @@ enum Scope {
     Installed,
 }
 
-/// アプリの入力ソースの一覧。
+/// 条件に一致する入力ソースの一覧。
 struct InputSources(CFRetained<CFArray>);
 
 impl InputSources {
-    fn of_bundle(identifier: &str, scope: Scope, _: MainThreadMarker) -> Option<Self> {
+    /// アプリの入力ソースを返す。
+    fn of_bundle(identifier: &str, scope: Scope, main_thread: MainThreadMarker) -> Option<Self> {
         let identifier = CFString::from_str(identifier);
         // SAFETY: Carbon が定義する定数である。
         let key = unsafe { kTISPropertyBundleID };
         let filter = CFDictionary::from_slices(&[key], &[&*identifier]);
-        // SAFETY: メインスレッドで呼び出す。辞書のキーと値は、API が指定する型である。
+        // SAFETY: アプリの識別子の値は文字列である。
+        unsafe { Self::matching(filter.as_opaque(), scope, main_thread) }
+    }
+
+    /// 英字を入力できるキー配列を返す。`identifier` を指定した場合は、一致する配列だけを返す。
+    fn latin_layouts(
+        identifier: Option<&str>,
+        scope: Scope,
+        main_thread: MainThreadMarker,
+    ) -> Option<Self> {
+        let identifier = identifier.map(CFString::from_str);
+        // SAFETY: Carbon が定義する定数である。
+        let (kind, layout, is_latin, name) = unsafe {
+            (
+                kTISPropertyInputSourceType,
+                kTISTypeKeyboardLayout,
+                kTISPropertyInputSourceIsASCIICapable,
+                kTISPropertyInputSourceID,
+            )
+        };
+        let mut keys = vec![kind, is_latin];
+        let mut values: Vec<&CFType> = vec![layout, CFBoolean::new(true)];
+        if let Some(identifier) = &identifier {
+            keys.push(name);
+            values.push(identifier);
+        }
+        let filter = CFDictionary::from_slices(&keys, &values);
+        // SAFETY: 種類と識別子の値は文字列であり、英字を入力できるかどうかの値は真偽値である。
+        unsafe { Self::matching(filter.as_opaque(), scope, main_thread) }
+    }
+
+    /// 条件に一致する入力ソースを返す。
+    ///
+    /// # Safety
+    ///
+    /// `filter` のキーは入力ソースのプロパティの名前であり、値はプロパティの型である。
+    unsafe fn matching(filter: &CFDictionary, scope: Scope, _: MainThreadMarker) -> Option<Self> {
+        // SAFETY: メインスレッドで呼び出す。辞書のキーと値の型は、呼び出し側が保証する。
         // 戻り値の所有権は、呼び出し側にある。
         unsafe {
-            let list = TISCreateInputSourceList(
-                Some(filter.as_opaque()),
-                u8::from(scope == Scope::Installed),
-            )?;
+            let list = TISCreateInputSourceList(Some(filter), u8::from(scope == Scope::Installed))?;
             Some(Self(CFRetained::from_raw(list)))
         }
     }
@@ -117,6 +182,31 @@ impl InputSources {
 }
 
 impl InputSource<'_> {
+    /// 文字列のプロパティを返す。
+    ///
+    /// # Safety
+    ///
+    /// `key` は、値が文字列であるプロパティの名前である。
+    unsafe fn text(self, key: &CFString, _: MainThreadMarker) -> Option<String> {
+        // SAFETY: メインスレッドで呼び出す。入力ソースは、借用している一覧が保持する。
+        // プロパティの値は、入力ソースが有効な間、有効である。値の型は、呼び出し側が保証する。
+        unsafe {
+            TISGetInputSourceProperty(self.source, key)
+                .map(|value| value.cast::<CFString>().as_ref().to_string())
+        }
+    }
+
+    /// キー配列の識別子と名前を返す。
+    fn layout(self, main_thread: MainThreadMarker) -> Option<KeyboardLayout> {
+        // SAFETY: 識別子と名前のプロパティの値は、文字列である。
+        unsafe {
+            Some(KeyboardLayout {
+                identifier: self.text(kTISPropertyInputSourceID, main_thread)?,
+                name: self.text(kTISPropertyLocalizedName, main_thread)?,
+            })
+        }
+    }
+
     /// 有効かどうかのプロパティを返す。
     ///
     /// macOS は、利用者が追加していない入力モードにも `true` を返す。追加済みかどうかの判定
@@ -143,6 +233,54 @@ pub fn is_installed() -> bool {
     Path::new(&bundle::input_method().bundlePath().to_string())
         .parent()
         .is_some_and(|directory| directory.ends_with(INSTALLATION_DIRECTORY))
+}
+
+/// 選べるキー配列を、既定の配列を先頭にして返す。
+///
+/// 利用者が入力ソースに追加した、英字を入力できる配列が対象である。`selected` の配列は、
+/// 入力ソースから削除した後も、Mac にある間は含める。
+#[must_use]
+pub fn latin_layouts(selected: &str, main_thread: MainThreadMarker) -> Vec<KeyboardLayout> {
+    let find = |identifier, scope| {
+        InputSources::latin_layouts(identifier, scope, main_thread)
+            .iter()
+            .flat_map(InputSources::iter)
+            .filter_map(|source| source.layout(main_thread))
+            .collect::<Vec<_>>()
+    };
+    let mut layouts = find(None, Scope::Enabled);
+    if layouts.iter().all(|layout| layout.identifier != selected) {
+        layouts.extend(find(Some(selected), Scope::Installed));
+    }
+    with_default_first(layouts)
+}
+
+/// 既定のキー配列を先頭に置く。一覧にない場合は加える。
+fn with_default_first(mut layouts: Vec<KeyboardLayout>) -> Vec<KeyboardLayout> {
+    let default = layouts
+        .iter()
+        .position(|layout| layout.identifier == DEFAULT_LAYOUT)
+        .map_or_else(KeyboardLayout::default, |index| layouts.remove(index));
+    layouts.insert(0, default);
+    layouts
+}
+
+/// `identifier` のキー配列が Mac にある場合は同じ識別子を返し、ない場合は既定の配列の識別子を
+/// 返す。
+///
+/// macOS は、識別子が不明な配列を無視する。利用者がファイルを削除した配列を選んだままでも、
+/// 英字の配列を使うためである。
+#[must_use]
+pub fn available_layout(identifier: &str, main_thread: MainThreadMarker) -> &str {
+    let is_available = identifier == DEFAULT_LAYOUT
+        || InputSources::latin_layouts(Some(identifier), Scope::Installed, main_thread)
+            .is_some_and(|sources| sources.iter().next().is_some());
+    if is_available {
+        identifier
+    } else {
+        log::warn!("キー配列「{identifier}」がないため、ABC を使う");
+        DEFAULT_LAYOUT
+    }
 }
 
 /// 利用者が、アプリを入力ソースに追加したかどうかを返す。
@@ -231,4 +369,34 @@ pub fn register(main_thread: MainThreadMarker) -> Result<bool> {
         "登録した入力ソースが見つからない。ログアウトしてから、もう一度実行する"
     );
     Ok(is_added(main_thread))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(identifier: &str, name: &str) -> KeyboardLayout {
+        KeyboardLayout {
+            identifier: identifier.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn lists_the_default_layout_first() {
+        let dvorak = layout("com.apple.keylayout.Dvorak", "Dvorak");
+        let default = KeyboardLayout::default();
+        assert_eq!(
+            with_default_first(Vec::new()),
+            std::slice::from_ref(&default)
+        );
+        assert_eq!(
+            with_default_first(vec![dvorak.clone()]),
+            [default.clone(), dvorak.clone()]
+        );
+        assert_eq!(
+            with_default_first(vec![dvorak.clone(), default.clone()]),
+            [default, dvorak]
+        );
+    }
 }

@@ -155,7 +155,7 @@ define_class!(
             self.guard("menu", || {
                 let server = Server::get()?;
                 server.host.refresh();
-                Some(menu::build(server.host.preferences(), self.mtm()))
+                Some(menu::build(&server.host.preferences(), self.mtm()))
             })
         }
 
@@ -222,9 +222,13 @@ impl Controller {
         server.host.refresh();
         // `activateServer:` の中で入力先を同期的に呼び出すと、入力先の処理を止める。
         if let Some(client) = client {
+            let layout = server.host.preferences().keyboard_layout;
+            let main_thread = self.mtm();
             server
                 .app
-                .spawn(async move |_| client.use_latin_layout())
+                .spawn(async move |_| {
+                    client.use_layout(input_source::available_layout(&layout, main_thread));
+                })
                 .detach();
         }
     }

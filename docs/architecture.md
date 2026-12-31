@@ -90,6 +90,14 @@ sequenceDiagram
 | `Worker` | 言語モデルを専用のスレッドで動かす。 |
 | `Server` | 候補ウィンドウと変換器を、すべてのコントローラで共有する。 |
 
+### キー配列
+
+`Controller` は、入力欄に接続するたびに、設定した配列の識別子を `overrideKeyboardWithKeyboardNamed:` で入力先に渡す。
+macOS は、渡した配列でキーを文字に変える。`Session` は、キーの位置ではなく文字を解釈する。
+
+Text Input Sources の API は、選べる配列の一覧と、配列の有無を調べるためだけに使う。
+`TISSetInputMethodKeyboardLayoutOverride` は使わない。InputMethodKit は、配列の変更を入力先が行う設計であり、入力先に依頼するメソッドを定義するためである。
+
 ## 確定した文字列の取り消し
 
 `Session` は、最後に確定した文字列と、対応する `Composition` を保持する。

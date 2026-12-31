@@ -48,6 +48,8 @@ struct TextField {
     /// 未確定の文字列の、文節ごとの下線の太さ。
     underlines: RefCell<Vec<(String, isize)>>,
     mode: RefCell<String>,
+    /// 入力メソッドが指定したキー配列の識別子。
+    layout: RefCell<String>,
     /// 縦書きの入力欄かどうか。
     is_vertical: Cell<bool>,
 }
@@ -124,7 +126,9 @@ define_class!(
         }
 
         #[unsafe(method(overrideKeyboardWithKeyboardNamed:))]
-        fn override_keyboard(&self, _name: &NSString) {}
+        fn override_keyboard(&self, name: &NSString) {
+            *self.ivars().layout.borrow_mut() = name.to_string();
+        }
     }
 );
 
@@ -480,6 +484,24 @@ async fn switches_modes(cx: &AsyncApp) {
     assert!(!field.press(0, "a", latin).await);
 }
 
+/// 設定で選んだキー配列を、入力先に指定する。Mac にない配列の代わりに、既定の配列を使う。
+async fn uses_the_chosen_layout(cx: &AsyncApp, storage: &Storage) {
+    const DEFAULT: &str = "com.apple.keylayout.ABC";
+    const DVORAK: &str = "com.apple.keylayout.Dvorak";
+    let layout = async || {
+        let field = Field::new(cx);
+        field.wait(TYPING_INTERVAL).await;
+        field.client.ivars().layout.borrow().clone()
+    };
+    assert_eq!(layout().await, DEFAULT);
+    for (chosen, expected) in [(DVORAK, DVORAK), ("unknown", DEFAULT), (DEFAULT, DEFAULT)] {
+        storage
+            .change_preferences(|preferences| preferences.keyboard_layout = chosen.to_owned())
+            .unwrap();
+        assert_eq!(layout().await, expected);
+    }
+}
+
 fn report(mut responses: Vec<Duration>) {
     responses.sort_unstable();
     let at = |percent: usize| responses[(responses.len() - 1) * percent / 100];
@@ -503,6 +525,7 @@ fn main() {
     let directory = tempfile::tempdir().unwrap();
     let storage = Storage::new(directory.path().to_owned());
     let connect = || Ok(());
+    let preferences = storage.clone();
     input_method::serve(&Resources::locate(), storage.clone(), connect, |cx| {
         cx.spawn(async move |cx| {
             // 最初の入力で、言語モデルを読み込む。
@@ -518,6 +541,7 @@ fn main() {
             reverts_a_committed_text(cx).await;
             changes_the_character_form(cx).await;
             switches_modes(cx).await;
+            uses_the_chosen_layout(cx, &preferences).await;
             report(responses);
             cx.update(|cx| cx.quit());
         })

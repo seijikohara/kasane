@@ -21,7 +21,7 @@ use kasane_engine::{history::History, session::Settings, user_dictionary::UserDi
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::settings_window::Section;
+use crate::{input_source::DEFAULT_LAYOUT, settings_window::Section};
 
 /// データを置くディレクトリの名前。
 const DIRECTORY_NAME: &str = "Kasane";
@@ -71,7 +71,7 @@ pub enum CandidateSize {
 }
 
 /// アプリの設定。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     /// 入力の設定。
@@ -83,6 +83,8 @@ pub struct Preferences {
     pub surrounding_text: bool,
     /// 候補ウィンドウの文字の大きさ。
     pub candidate_size: CandidateSize,
+    /// 入力に使うキー配列の識別子。
+    pub keyboard_layout: String,
     /// 設定画面で最後に表示した分類。
     pub section: Section,
 }
@@ -94,6 +96,7 @@ impl Default for Preferences {
             language_model: true,
             surrounding_text: true,
             candidate_size: CandidateSize::default(),
+            keyboard_layout: DEFAULT_LAYOUT.to_owned(),
             section: Section::default(),
         }
     }
@@ -109,7 +112,7 @@ fn parse_preferences(text: &str) -> Option<Preferences> {
     }
     let saved: Map<String, Value> = serde_json::from_str(text).ok()?;
     for (key, value) in saved {
-        let mut fields = serde_json::to_value(preferences).ok()?;
+        let mut fields = serde_json::to_value(&preferences).ok()?;
         fields[&key] = value;
         match serde_json::from_value(fields) {
             Ok(changed) => preferences = changed,
@@ -423,6 +426,8 @@ mod tests {
         );
         let preferences = storage.preferences().unwrap();
         assert!(!preferences.input.learning);
+        // 以前の版のファイルには、キー配列がない。
+        assert_eq!(preferences.keyboard_layout, DEFAULT_LAYOUT);
         assert_eq!(preferences.input.auto_commit, AutoCommit::Off);
         assert!(preferences.input.live_conversion);
     }

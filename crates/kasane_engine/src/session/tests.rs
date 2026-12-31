@@ -175,6 +175,16 @@ fn chooses_with_a_digit_and_advances() {
     assert_eq!(press(&mut session, Key::Character('2')), "京は腫れ");
 }
 
+/// 「ABC – AZERTY」のように、Shift キーを押しながら数字を入力する配列がある。
+#[test]
+fn chooses_with_a_digit_that_needs_the_shift_key() {
+    let mut session = session();
+    type_text(&mut session, "kanji");
+    press(&mut session, Key::Space);
+    let digit = KeyEvent::new(Key::Character('2')).with_shift();
+    assert_eq!(session.handle(digit).committed, "感じ");
+}
+
 /// Control キーと組み合わせて押し、確定した文字列を返す。
 fn press_control<B: Backend>(session: &mut Session<B>, key: Key) -> String {
     let outcome = session.handle(KeyEvent::new(key).with_control());

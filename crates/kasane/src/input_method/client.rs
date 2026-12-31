@@ -203,17 +203,15 @@ impl Client {
         });
     }
 
-    /// キー配列を英字の配列に固定する。ローマ字の入力に、かな配列などを使わないように
-    /// する。
-    pub(super) fn use_latin_layout(&self) {
+    /// 入力に使うキー配列を指定する。ローマ字の入力に、かな配列などを使わないようにする。
+    ///
+    /// 配列はアプリごとの状態であるため、入力先を通して指定する。入力メソッドのプロセスで
+    /// `TISSetInputMethodKeyboardLayoutOverride` を呼び出しても、入力先の配列は変わらない。
+    pub(super) fn use_layout(&self, identifier: &str) {
+        let identifier = NSString::from_str(identifier);
         self.call("overrideKeyboardWithKeyboardNamed", |client| {
             // SAFETY: `IMKTextInput` のメソッドと、引数の型が一致する。
-            unsafe {
-                let () = msg_send![
-                    client,
-                    overrideKeyboardWithKeyboardNamed: ns_string!("com.apple.keylayout.ABC")
-                ];
-            }
+            let () = unsafe { msg_send![client, overrideKeyboardWithKeyboardNamed: &*identifier] };
         });
     }
 }

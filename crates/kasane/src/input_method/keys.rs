@@ -151,6 +151,33 @@ mod tests {
     }
 
     #[test]
+    fn follows_the_characters_of_another_layout() {
+        let key = Input::Key;
+        // Dvorak では、「J」のキーが「h」である。
+        assert_eq!(
+            translate(raw(0x26, "h")),
+            key(KeyEvent::new(Key::Character('h')))
+        );
+        assert_eq!(
+            translate(RawKey {
+                code: 0x26,
+                characters: "\u{8}",
+                unmodified: "h",
+                flags: NSEventModifierFlags::Control,
+            }),
+            key(KeyEvent::new(Key::Character('h')).with_control())
+        );
+        // 「ABC – AZERTY」では、Shift キーを押しながら数字を入力する。
+        assert_eq!(
+            translate(RawKey {
+                flags: NSEventModifierFlags::Shift,
+                ..raw(0x12, "1")
+            }),
+            key(KeyEvent::new(Key::Character('1')).with_shift())
+        );
+    }
+
+    #[test]
     fn reads_special_keys() {
         assert_eq!(
             translate(raw(0x31, " ")),

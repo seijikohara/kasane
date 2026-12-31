@@ -155,7 +155,7 @@ impl Host {
     /// 現在の設定を返す。
     #[must_use]
     pub fn preferences(&self) -> Preferences {
-        *self.preferences.borrow()
+        self.preferences.borrow().clone()
     }
 
     /// 入力に使う設定を返す。パスワードの入力中は、学習しない。

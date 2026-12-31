@@ -78,9 +78,10 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           cat >notes.md <<NOTES
-          \`develop\` ブランチのコミット $GITHUB_SHA のビルドである。
-          \`develop\` に新しいコミットが入ると、ビルドを置き換える。
-          自動テストは成功している。手作業での動作確認は行っていない。
+          - **コミット:** \`develop\` ブランチのコミット $GITHUB_SHA のビルドである。
+          - **置き換え:** \`develop\` に新しいコミットが入ると、ビルドを置き換える。
+          - **テスト:** 単体テストと統合テストは成功している。手作業での動作確認は行っていない。
+          - **実際のアプリへの入力の試験:** 結果を待たずに公開する。
 
           インストールの手順は [README]($GITHUB_SERVER_URL/$GH_REPO#インストール) に記載する。
           NOTES

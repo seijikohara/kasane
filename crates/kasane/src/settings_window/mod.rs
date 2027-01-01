@@ -8,6 +8,7 @@ mod actions;
 mod history_list;
 mod import;
 mod input_source_guide;
+mod instance;
 mod notice;
 mod romaji_list;
 mod word_list;
@@ -157,6 +158,9 @@ impl Section {
 ///
 /// ホームディレクトリが不明な場合と、メインスレッドではない場合にエラーを返す。
 pub fn run() -> anyhow::Result<()> {
+    if instance::show_earlier_instance() {
+        return Ok(());
+    }
     let storage =
         Storage::for_user().ok_or_else(|| anyhow::anyhow!("ホームディレクトリが不明である"))?;
     let main_thread =

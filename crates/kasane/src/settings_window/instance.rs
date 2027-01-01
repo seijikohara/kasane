@@ -15,9 +15,9 @@
 use std::{
     fs::{File, TryLockError},
     io, iter, mem,
-    os::unix::fs::FileExt as _,
+    os::unix::{fs::FileExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -57,21 +57,33 @@ pub(super) fn show_earlier_instance() -> bool {
     let Some(earlier) = find_staying(search, QUIT_LIMIT, runs) else {
         return false;
     };
-    // 動いているアプリを開くと、macOS はウィンドウを手前に表示し、Dock から元に戻す。
-    // `NSWorkspace` は、バンドルが同じ場合に、先に起動したプロセスではなく、実行中のプロセスを
-    // 開く。コマンドは、実行中のプロセスが終わった後にバンドルを開く。
+    // 動いているアプリを開くと、macOS はウィンドウを手前に表示し、Dock から元に戻す。バンドルが
+    // 同じ場合、macOS は、先に起動したプロセスではなく、実行中のプロセスを選ぶことがある。コマンドは、
+    // 実行中のプロセスの終了を待つ。
     let shown = earlier
         .bundleURL()
         .and_then(|url| url.path())
-        .map(|bundle| {
-            Command::new("/usr/bin/open")
-                .arg(bundle.to_string())
-                .spawn()
-        });
-    if let Some(Err(error)) = shown {
-        log::warn!("動いている設定画面を表示できない: {error}");
+        .map(|bundle| after_input("/usr/bin/open").arg(bundle.to_string()).spawn());
+    match shown {
+        // コマンドの入力は、実行中のプロセスと同時に終わる。
+        Some(Ok(command)) => mem::forget(command),
+        Some(Err(error)) => log::warn!("動いている設定画面を表示できない: {error}"),
+        None => {}
     }
     true
+}
+
+/// 入力の終わりを待ってから、プログラムを動かすコマンドを返す。
+///
+/// 終わったプロセスが macOS の一覧から消えるまでには、少し時間がかかる。macOS は、終了するアプリと
+/// 同じグループのプロセスを終わらせることがあるため、コマンドは自分のグループを持つ。
+fn after_input(program: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "read -r _; sleep 0.1; exec \"$@\"", "sh", program])
+        .stdin(Stdio::piped())
+        .process_group(0);
+    command
 }
 
 /// 終了の途中ではないアプリを探す。
@@ -181,7 +193,7 @@ fn lock_or_find<T>(
         match lock.try_lock() {
             Ok(()) => {
                 if let Err(error) = write_id(&lock) {
-                    // 別のプロセスは、上限の時間が過ぎた後に、一覧からアプリを見つける。
+                    // 別のプロセスは、上限の時間まで待ってから、一覧をもう一度調べる。
                     log::error!("設定画面のプロセスの番号を書き込めない: {error}");
                 }
                 // ロックは、ファイルを閉じると終わる。macOS は、異常終了の時も、プロセスの
@@ -227,6 +239,19 @@ mod tests {
     #[test]
     fn an_executable_outside_a_bundle_has_no_earlier_instance() {
         assert!(!show_earlier_instance());
+    }
+
+    #[test]
+    fn a_command_waits_for_the_end_of_its_input() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("file");
+        let mut command = after_input("/usr/bin/touch").arg(&file).spawn().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert!(command.try_wait().unwrap().is_none());
+        assert!(!file.exists());
+        // `wait` は、先に入力を閉じる。
+        assert!(command.wait().unwrap().success());
+        assert!(file.exists());
     }
 
     #[test]

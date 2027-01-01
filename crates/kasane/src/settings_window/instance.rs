@@ -14,7 +14,7 @@
 
 use std::{
     fs::{File, TryLockError},
-    io, mem,
+    io, iter, mem,
     os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
     process::{self, Command},
@@ -28,6 +28,9 @@ use objc2_foundation::{NSBundle, NSComparisonResult, NSDate, NSString, NSTempora
 
 /// 別のプロセスがファイルをロックしてから、動いているアプリの一覧に加わるまでの、最長の時間。
 const START_LIMIT: Duration = Duration::from_secs(10);
+/// 終了する設定画面が、最後のウィンドウを閉じてからプロセスを終えるまでの、最長の時間。GPUI は、残りの
+/// 処理を最大 200 ミリ秒待つ。
+const QUIT_LIMIT: Duration = Duration::from_millis(500);
 const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// 先に起動した設定画面を、手前に表示する。
@@ -44,11 +47,14 @@ pub(super) fn show_earlier_instance() -> bool {
         return false;
     };
     let find = |id| find_instance(&identifier, |app| app.processIdentifier() == id);
-    let earlier = find_running(
-        || find_earlier_instance(&identifier),
-        || lock_or_find(open_lock(&lock_file(&identifier))?, START_LIMIT, find),
-    );
-    let Some(earlier) = earlier else {
+    let search = || {
+        find_running(
+            || find_earlier_instance(&identifier),
+            || lock_or_find(open_lock(&lock_file(&identifier))?, START_LIMIT, find),
+        )
+    };
+    let runs = |app: &Retained<NSRunningApplication>| find(app.processIdentifier()).is_some();
+    let Some(earlier) = find_staying(search, QUIT_LIMIT, runs) else {
         return false;
     };
     // 動いているアプリを開くと、macOS はウィンドウを手前に表示し、Dock から元に戻す。
@@ -68,7 +74,29 @@ pub(super) fn show_earlier_instance() -> bool {
     true
 }
 
-/// 実行中のプロセスの代わりに残るアプリを探す。
+/// 終了の途中ではないアプリを探す。
+///
+/// 終了するアプリは、ウィンドウを閉じた後も、プロセスが終わるまで macOS の一覧に残る。`search` が
+/// 見つけたアプリが `limit` の間に終わった場合は、もう一度探す。実行中のプロセスが、終わったアプリの
+/// 代わりに残れる。
+fn find_staying<T>(
+    search: impl Fn() -> Option<T>,
+    limit: Duration,
+    runs: impl Fn(&T) -> bool,
+) -> Option<T> {
+    iter::from_fn(search).find(|app| {
+        let start = Instant::now();
+        while runs(app) {
+            if start.elapsed() >= limit {
+                return true;
+            }
+            thread::sleep(CHECK_INTERVAL);
+        }
+        false
+    })
+}
+
+/// すでに動いているアプリを探す。
 ///
 /// `find` は、macOS の一覧を調べる。`lock` は、一覧にまだないアプリも見つける。
 fn find_running<T>(
@@ -215,6 +243,37 @@ mod tests {
         assert!(is_earlier(Some(&date), None));
         assert!(is_earlier(None, Some(&date)));
         assert!(is_earlier(None, None));
+    }
+
+    #[test]
+    fn a_process_takes_the_place_of_an_app_that_quits() {
+        let instances = Cell::new(vec!["quits"]);
+        let search = || {
+            let mut rest = instances.take();
+            let app = rest.pop();
+            instances.set(rest);
+            app
+        };
+        let checks = Cell::new(0);
+        let runs = |_: &_| {
+            checks.set(checks.get() + 1);
+            checks.get() < 3
+        };
+        assert_eq!(find_staying(search, QUIT_LIMIT, runs), None);
+        assert_eq!(checks.get(), 3);
+    }
+
+    #[test]
+    fn an_instance_that_runs_until_the_limit_stays() {
+        let limit = Duration::from_millis(1);
+        assert_eq!(find_staying(|| Some("runs"), limit, |_| true), Some("runs"));
+        // 終了するアプリの代わりに、別のプロセスが残った。
+        let searches = Cell::new(0);
+        let search = || {
+            searches.set(searches.get() + 1);
+            Some(searches.get())
+        };
+        assert_eq!(find_staying(search, limit, |id| *id == 2), Some(2));
     }
 
     #[test]
